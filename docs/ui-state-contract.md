@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.56.0: 音声の前後の切り取り（ADR-0003 §7.3）。`TrimAudio { keep }` は残す範囲を決める（`null` か全体なら切り取りをやめる。残す音声は 0.5 秒以上）。録音中・利用者が始めた認識の間は `Locked` で拒否する。保存までは音声・本文・時刻を変えず、`DocumentView.trim`（`TrimView { keep, discarded }`、`discarded` は保存すると消える文字）で示し、Undo / Redo で戻せる。変わったときは `DocumentSnapshot` を送る。再生は残す範囲だけ。`Save`・`SaveAs` で切り取り、短くなった文書を `DocumentSnapshot` で送って Undo 履歴を消す。戻せないので、UI は保存の前に確かめる。`trim` がある間は自動保存せず、`StartRecognition` と `ExportAudio` は `UnsavedChanges` で拒否する（UI は確かめて保存してから続ける）。
+
 契約 v0.55.0: 音声の書き出しの形式。`ExportAudio` に `format`（`wav` / `flac` / `mp3` / `aac`）を足した。原本が同じ形式ならそのまま写す。`aac` は Windows の変換を使うため、ほかの OS では `FeatureUnavailable` で拒否する。
 
 契約 v0.54.0: 時刻のある文字が無い発話の分割（ADR-0002 I-22）。`SplitSegment`・`BreakParagraph`（`speakers` 付きも）・`ExtractChunk` は、使える文字時刻がひとつも無いとき、前後の文字の長さの割合で境界を見積もって発話と Chunk を分け、`Notice` `splitTimeEstimated`（info）を出す。文字の時刻は作らない。`SplitTimeUndetermined` と `paragraphOnly` は、音の長さが足りず見積もれないときだけになる。

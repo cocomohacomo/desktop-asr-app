@@ -29,6 +29,9 @@ export type ShortcutAction =
   | "chunkStartLater"
   | "chunkEndEarlier"
   | "chunkEndLater"
+  | "trimBefore"
+  | "trimAfter"
+  | "cancelTrim"
   | "startRecognition"
   | "recognizeAsChunk"
   | "reRecognizeSelection"
@@ -443,6 +446,9 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "再生・認識",
     defaults: [],
   },
+  { action: "trimBefore", label: "カーソルより前の音声を切り取る", category: "再生・認識", defaults: [] },
+  { action: "trimAfter", label: "カーソルより後ろの音声を切り取る", category: "再生・認識", defaults: [] },
+  { action: "cancelTrim", label: "音声の切り取りをやめる", category: "再生・認識", defaults: [] },
   { action: "cancelReRecognition", label: "再認識を取り消す", category: "再生・認識", defaults: [] },
   { action: "newRecording", label: "新しい文書で録音を始める", category: "再生・認識", defaults: [], when: "app" },
   { action: "toggleRecording", label: "録音を始める / 止める", category: "再生・認識", defaults: [] },

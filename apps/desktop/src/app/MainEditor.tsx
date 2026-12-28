@@ -27,6 +27,7 @@ import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
+import { TrimBar } from "../components/TrimBar.tsx";
 import { FindBar } from "../components/FindBar.tsx";
 import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
@@ -76,6 +77,7 @@ import { useSpaceKey } from "./useSpaceKey.ts";
 import { usePlaybackCommands } from "./usePlaybackCommands.ts";
 import { useProofreading } from "./useProofreading.ts";
 import { useSpeakerCommands } from "./useSpeakerCommands.ts";
+import { trimCommands } from "./trimCommands.ts";
 import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
 
@@ -103,6 +105,8 @@ export interface MainEditorProps {
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
   /** どの画面でも効く操作（開く・新規作成・ほかの画面への移動など）。 */
   onAppCommand?: (action: AppAction) => void;
+  /** 切り取った音声があれば、確認して保存する（音声の全体を使う操作の前）。やめたら false。 */
+  settleTrim?: () => Promise<boolean>;
 }
 
 /** 段落の分かれ目だけが要る所で使う（話者名は見ない）。 */
@@ -110,6 +114,11 @@ const PENDING_EDIT: CommandResult = {
   status: "rejected",
   code: "PendingEdit",
   message: "入力を文書に入れられませんでした",
+};
+const TRIM_KEPT: CommandResult = {
+  status: "rejected",
+  code: "UnsavedChanges",
+  message: "切り取った音声を保存していません",
 };
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -133,6 +142,7 @@ export function MainEditor({
   commitDraftsRef,
   noticeBadge,
   onAppCommand,
+  settleTrim = () => Promise.resolve(true),
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
@@ -261,7 +271,9 @@ export function MainEditor({
       command.type === "ReRecognizeRange" ||
       command.type === "RequestReRecognition" ||
       command.type === "RecoverAsrJournal";
-    return replaces && !(await commitDrafts()) ? PENDING_EDIT : session.run(command);
+    if (replaces && !(await commitDrafts())) return PENDING_EDIT;
+    if (command.type === "StartRecognition" && !(await settleTrim())) return TRIM_KEPT;
+    return session.run(command);
   };
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
   const paused = recordingState === "paused";
@@ -381,6 +393,31 @@ export function MainEditor({
     latestDocument,
     commitDrafts,
   });
+  const trimBlocked = readOnly
+    ? "読み取り専用です"
+    : recording
+      ? "録音中は切り取れません"
+      : asrRunning
+        ? "認識中は切り取れません"
+        : saving
+          ? "保存中です"
+          : hasAudio
+            ? null
+            : "音声がありません";
+  const { trimTo, runTrim } = trimCommands({
+    backend,
+    session,
+    blocked: trimBlocked,
+    latestDocument,
+    textApi,
+    commitDrafts,
+  });
+  /** 書き出しの画面を開く。切り取った音声があれば、先に保存する。 */
+  const openExport = () => {
+    void commitDrafts().then(async (ok) => {
+      if (ok && (await settleTrim())) setExportOpen(true);
+    });
+  };
   const saveBanner = useSaveBanner(session.status);
   /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
   const leftAt = useRef<BodySelection | null>(null);
@@ -556,7 +593,12 @@ export function MainEditor({
         if (!saving) onSaveAs();
         return;
       case "exportText":
-        if (session.document) setExportOpen(true);
+        if (session.document) openExport();
+        return;
+      case "trimBefore":
+      case "trimAfter":
+      case "cancelTrim":
+        void runTrim(action);
         return;
       case "projectInfo":
         if (session.project) setInfoOpen(true);
@@ -906,7 +948,7 @@ export function MainEditor({
           }
           onSave={onSave}
           onSaveAs={onSaveAs}
-          onExport={session.document ? () => setExportOpen(true) : undefined}
+          onExport={session.document ? openExport : undefined}
           onUndo={() => runHistory("undo")}
           onRedo={() => runHistory("redo")}
           onGoHome={onGoHome}
@@ -934,6 +976,13 @@ export function MainEditor({
           readOnly={readOnly}
           onCommand={runAfterDrafts}
         />
+        {session.document?.trim && (
+          <TrimBar
+            document={session.document}
+            disabled={trimBlocked !== null}
+            onCancel={() => void trimTo(null)}
+          />
+        )}
         <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
           {find.open && <FindBar {...find.barProps} />}
           <PlayingHighlight store={stream} segments={segments} active={playing} />
@@ -985,6 +1034,8 @@ export function MainEditor({
                 ? result.message || "境界を動かせません"
                 : null;
             }}
+            trimBlocked={trimBlocked}
+            onTrim={(keep) => void trimTo(keep)}
             onEnterBoundary={leaveText}
             onExitBoundary={() => {
               returnToText(activeSegmentId);
@@ -1135,7 +1186,13 @@ export function MainEditor({
               setPendingVoiceprint({ segmentId, displayName })
             }
             onMerge={setConfirmMerge}
-            onExport={() => setExportOpen(true)}
+            onExport={openExport}
+            trimBlocked={trimBlocked}
+            onTrim={(action) => {
+              closeCaretMenu();
+              // 本文の選択が戻ってから、その位置で切り取る。
+              queueMicrotask(() => void runTrim(action));
+            }}
           />
         )}
         {historyFor && (

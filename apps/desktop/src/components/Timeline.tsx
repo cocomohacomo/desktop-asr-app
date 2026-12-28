@@ -2,6 +2,7 @@ import type {
   ChunkEdge,
   DocumentView,
   RecognitionLock,
+  SampleSpan,
 } from "@desktop-asr/contract";
 import { Minus, Plus } from "lucide-react";
 import {
@@ -19,6 +20,7 @@ import type React from "react";
 import { flushSync } from "react-dom";
 import { formatShort } from "../app/format.ts";
 import { type CaretTimeStore, useCaretPosition } from "../app/caretTime.ts";
+import { movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
   adjacentBoundary,
@@ -55,7 +57,10 @@ import {
 } from "../app/timelineView.ts";
 import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
+import { CaretMenu } from "./CaretMenu.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { MenuItems } from "./PopoverButton.tsx";
+import { TimelineTrim } from "./TimelineTrim.tsx";
 import styles from "./Timeline.module.css";
 
 /** タイムラインの最小の幅（px）。拡大・縮小のボタンが並ぶ幅。 */
@@ -82,6 +87,10 @@ export interface TimelineProps {
   onMoveBoundary: (chunkId: string, edge: ChunkEdge, to: number) => Promise<string | null>;
   /** 発話境界（同じチャンクの隣り合う発話のあいだ）の時刻を直す（W1-3）。拒否されたら理由を返す。 */
   onMoveSegmentBoundary: (segmentId: string, to: number) => Promise<string | null>;
+  /** 音声の前後を切り取れない理由（録音中・読み取り専用など）。 */
+  trimBlocked: string | null;
+  /** 残す範囲を決める（null は切り取りをやめる）。 */
+  onTrim: (keep: SampleSpan | null) => void;
   /** 境界から本文へ戻る（Esc）。 */
   onExitBoundary: () => void;
   /** 本文から境界へ移る直前。 */
@@ -139,6 +148,8 @@ export function Timeline({
   recognitionLocks,
   onMoveBoundary,
   onMoveSegmentBoundary,
+  trimBlocked,
+  onTrim,
   onExitBoundary,
   onEnterBoundary,
   apiRef,
@@ -385,7 +396,7 @@ export function Timeline({
   const [dragging, setDragging] = useState(false);
   const onDragPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
-    if ((event.target as HTMLElement).closest("[data-boundary-id]")) return;
+    if ((event.target as HTMLElement).closest("[data-boundary-id], [data-trim-edge]")) return;
     const el = scrollRef.current;
     if (!el) return;
     dragMoved.current = false;
@@ -420,6 +431,20 @@ export function Timeline({
     }, 0);
   };
 
+  /** 画面の y（px）の時刻。 */
+  const sampleAt = (clientY: number) => {
+    const el = scrollRef.current;
+    return el
+      ? samplesAtY(clientY - el.getBoundingClientRect().top + el.scrollTop, rate, pps)
+      : 0;
+  };
+  /** 右クリックのメニュー（押した時刻で前後を切り取る）。 */
+  const [menu, setMenu] = useState<{ x: number; y: number; at: number } | null>(null);
+  const trimAt = (edge: TrimEdge, at: number) => {
+    const span = document && movedSpan(document, edge, at);
+    if (span) onTrim(trimTarget(document, span));
+  };
+
   const onBoundaryMouseDown = (
     event: React.MouseEvent<HTMLButtonElement>,
     key: string,
@@ -434,9 +459,7 @@ export function Timeline({
     setBoundaryError(null);
     setDraft(base);
     const move = (e: globalThis.MouseEvent) => {
-      const rect = el.getBoundingClientRect();
-      const at = samplesAtY(e.clientY - rect.top + el.scrollTop, rate, pps);
-      setDraft({ ...base, to: nudgeBoundary(boundary, at, 0, margin) });
+      setDraft({ ...base, to: nudgeBoundary(boundary, sampleAt(e.clientY), 0, margin) });
     };
     const up = () => {
       window.removeEventListener("mousemove", move);
@@ -575,6 +598,11 @@ export function Timeline({
         onPointerMove={onDragPointerMove}
         onPointerUp={onDragPointerEnd}
         onPointerCancel={onDragPointerEnd}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (!document?.audio) return;
+          setMenu({ x: event.clientX, y: event.clientY, at: sampleAt(event.clientY) });
+        }}
         onClickCapture={(event) => {
           // ドラッグでスクロールした直後のクリックは、ジャンプにしない。
           if (dragMoved.current) {
@@ -687,10 +715,55 @@ export function Timeline({
               </span>
             </>
           )}
+          {document?.audio && !compact && (
+            <TimelineTrim
+              document={document}
+              pps={pps}
+              toY={toY}
+              sampleAt={sampleAt}
+              blocked={trimBlocked}
+              onTrim={onTrim}
+              onExit={onExitBoundary}
+            />
+          )}
           <CaretLine store={caretTime} toY={toY} rate={rate} />
           <Playhead store={store} toY={toY} />
         </div>
       </div>
+      {menu && (
+        <CaretMenu
+          x={menu.x}
+          y={menu.y}
+          label={trimBlocked ?? `${formatShort(menu.at, rate)} の位置`}
+          onClose={() => setMenu(null)}
+        >
+          <MenuItems
+            close={() => setMenu(null)}
+            items={[
+              {
+                key: "before",
+                label: "ここより前を切り取る",
+                note: "保存すると廃棄。それまでは元に戻せます",
+                disabled: trimBlocked !== null,
+                onSelect: () => trimAt("start", menu.at),
+              },
+              {
+                key: "after",
+                label: "ここより後ろを切り取る",
+                note: "保存すると廃棄。それまでは元に戻せます",
+                disabled: trimBlocked !== null,
+                onSelect: () => trimAt("end", menu.at),
+              },
+              {
+                key: "cancel",
+                label: "切り取りをやめる",
+                disabled: trimBlocked !== null || !document?.trim,
+                onSelect: () => onTrim(null),
+              },
+            ]}
+          />
+        </CaretMenu>
+      )}
       {edgeDraft && (
         <div className={styles.guide} role="status" aria-live="polite">
           <p className={styles.guideHead}>

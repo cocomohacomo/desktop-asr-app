@@ -5,7 +5,7 @@
 //! 声紋ストア（アプリ共通・他プロジェクトと共有）には触れない。
 
 use contract::{CommandResult, Id16, RejectCode};
-use domain::{SpeakerId, structure};
+use domain::{SampleRange, SpeakerId, structure};
 use editing::{DocumentChange, HeapSize};
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
@@ -42,6 +42,11 @@ pub(crate) enum SpeakerOp {
         before: Option<String>,
         after: Option<String>,
     },
+    /// 音声の前後の切り取り（残す範囲）。話者ではないが、文書の外の変更として同じ所で戻す。
+    Trimmed {
+        before: Option<SampleRange>,
+        after: Option<SampleRange>,
+    },
 }
 
 /// Undo の予算に入れる話者操作のヒープ（GPT-MEM-003A）。
@@ -69,6 +74,7 @@ impl HeapSize for SpeakerOp {
             Self::RoleChanged { before, after, .. } => {
                 before.heap_bytes().saturating_add(after.heap_bytes())
             }
+            Self::Trimmed { .. } => 0,
         }
     }
 }
@@ -260,6 +266,7 @@ impl Core {
     pub(crate) fn apply_speaker_ops(&mut self, ops: &[SpeakerOp]) {
         for op in ops {
             match op {
+                SpeakerOp::Trimmed { after, .. } => self.trim = *after,
                 SpeakerOp::Created(entry) => self.speakers.push(entry.clone()),
                 SpeakerOp::Renamed { id, after, .. } => {
                     if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
@@ -300,6 +307,7 @@ impl Core {
     pub(crate) fn revert_speaker_ops(&mut self, ops: &[SpeakerOp]) {
         for op in ops.iter().rev() {
             match op {
+                SpeakerOp::Trimmed { before, .. } => self.trim = *before,
                 SpeakerOp::Created(entry) => self.speakers.retain(|s| s.id != entry.id),
                 SpeakerOp::Renamed { id, before, .. } => {
                     if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
@@ -345,7 +353,7 @@ impl Core {
     }
 
     /// 本文の変更が無い話者の操作を記録して確定する。
-    fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
+    pub(crate) fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
         self.with_history_op(|core| {
             core.advance_content_epoch();
             let ops = vec![op];

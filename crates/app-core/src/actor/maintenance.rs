@@ -19,6 +19,7 @@ use vdoc::BackupStore;
 
 use super::{Actor, Message};
 use crate::backup::Leftover;
+use crate::playback::PlaybackAction;
 
 type Outcome = (CommandResult, Vec<CoreEvent>);
 
@@ -39,6 +40,12 @@ fn unreadable(message: String) -> Outcome {
         CommandResult::rejected(RejectCode::ProjectUnreadable, message),
         Vec::new(),
     )
+}
+
+/// 切り取る前の音声（[`Actor::trimmed_original`]）。
+pub(super) struct TrimmedOriginal {
+    source: audio::AudioSource,
+    vdoc: Option<PathBuf>,
 }
 
 /// アプリ管理領域のファイル操作の状態。
@@ -318,6 +325,36 @@ impl Actor {
             self.maintenance.backup_interrupted = true;
         }
         self.maintenance.backup_worker.take()
+    }
+
+    /// 音声の前後を切り取って保存できたら、切り取る前の音声の読み出し元と、上書きした .vdoc の場所。
+    pub(super) fn trimmed_original(&self, saved: bool) -> Option<TrimmedOriginal> {
+        self.core.trim().filter(|_| saved)?;
+        Some(TrimmedOriginal {
+            source: self.core.audio_source()?.clone(),
+            vdoc: self.core.project_state().path().map(Path::to_path_buf),
+        })
+    }
+
+    /// 切り取る前の音声を、アプリが持つ写しからも消す。別名で保存したときは、元の .vdoc が
+    /// そのまま残るので、その写しとバックアップも残す。
+    pub(super) fn discard_trimmed(&mut self, original: &TrimmedOriginal) {
+        self.perform(vec![PlaybackAction::Stop]);
+        let project = self.core.project_state();
+        let (Some(vdoc), Some(path)) = (&original.vdoc, project.path()) else {
+            return;
+        };
+        if vdoc != path {
+            return;
+        }
+        if let Some(cache) = &self.maintenance.audio_cache
+            && self.core.audio_source() != Some(&original.source)
+        {
+            cache.forget(&original.source);
+        }
+        if let Some(store) = &self.maintenance.store {
+            store.forget_source(project.project_id(), path);
+        }
     }
 
     /// 周期の合図: 時期なら自動バックアップを始める。

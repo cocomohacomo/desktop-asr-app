@@ -28,6 +28,7 @@ import {
   markProjectDirty,
   projectSnapshotEvents,
 } from "./projectOps.ts";
+import { trimDocument } from "./trimOps.ts";
 import {
   handleRecognitionCommand,
   initialRecognitionBundle,
@@ -795,6 +796,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "SetSpeakerRole" ||
         command.type === "ApplySuggestion" ||
         command.type === "DismissSuggestion" ||
+        command.type === "TrimAudio" ||
         command.type === "Undo" ||
         command.type === "Redo"
       ) {
@@ -871,6 +873,17 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         markDirty,
       });
       if (editResult) return editResult;
+
+      if (command.type === "TrimAudio") {
+        const next = trimDocument(document, command);
+        if ("status" in next) return next;
+        if (!next.trim && !document.trim) return { status: "accepted" };
+        pushHistory(next.trim ? "前後の切り取り" : "切り取りをやめる");
+        document = { ...next, docRevision: document.docRevision + 1 };
+        markDirty();
+        emitAll(snapshot());
+        return { status: "accepted" };
+      }
 
       if (command.type === "StartRecognition") {
         if (status.engines.live === "error") {

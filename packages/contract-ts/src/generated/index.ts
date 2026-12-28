@@ -104,6 +104,8 @@ export type { TextOp } from "./TextOp";
 export type { TextPos } from "./TextPos";
 export type { TextSpan } from "./TextSpan";
 export type { TimePrecisionView } from "./TimePrecisionView";
+export type { TrimView } from "./TrimView";
+export type { TrimmedText } from "./TrimmedText";
 export type { VoiceprintBackupKind } from "./VoiceprintBackupKind";
 export type { VoiceprintBackupView } from "./VoiceprintBackupView";
 export type { VoiceprintLibraryView } from "./VoiceprintLibraryView";
@@ -111,4 +113,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.55.0";
+export const CONTRACT_VERSION = "0.56.0";

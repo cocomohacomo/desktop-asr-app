@@ -767,6 +767,17 @@ impl BackupStore {
         }
     }
 
+    /// `source` の .vdoc から作った世代をすべて消す（音声の前後を切り取って保存した後、切り取る前の
+    /// 音声を残さないため）。
+    pub fn forget_source(&self, project: Id16, source: &Path) {
+        let source = source.display().to_string();
+        for info in self.list(project) {
+            if info.source == source {
+                self.remove(&info, None);
+            }
+        }
+    }
+
     /// 組み立てに使う音声の場所と開始位置。共有の音声が壊れていれば、`others` の .vdoc から同じ音声を探す。
     fn find_audio(&self, info: &BackupInfo, others: &[&Path]) -> Option<(PathBuf, u64)> {
         let shared = info.audio.as_ref()?;

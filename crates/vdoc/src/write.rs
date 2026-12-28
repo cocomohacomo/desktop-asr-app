@@ -19,8 +19,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use audio::AudioSource;
-use domain::TranscriptDocument;
+use audio::{AudioError, AudioReader, AudioSource};
+use domain::{SampleRange, TranscriptDocument};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zip::ZipWriter;
@@ -29,6 +29,7 @@ use zip::{CompressionMethod, ZipArchive};
 
 use crate::Speaker;
 use crate::convert::to_files;
+use crate::encode::Clamped;
 use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
 use crate::flac::Encoded;
 use crate::history::{self, DOCUMENT_FILES, History, REVISIONS, RevisionPlan, blob_name};
@@ -58,6 +59,12 @@ pub enum AudioPayload {
     },
     /// 録音（ジャーナル）を 16 bit の FLAC にして入れる。表せない音なら 32 bit float の WAV にする。
     Recording { source: AudioSource },
+    /// 音声の `keep` だけを、録音と同じ形式で入れる（前後の切り取り）。範囲の外の音はどこにも残さない。
+    Trimmed {
+        source: AudioSource,
+        keep: SampleRange,
+        original_name: Option<String>,
+    },
 }
 
 /// 保存する内容（保存開始の時点で固定した不変の写し, AT-011）。
@@ -354,22 +361,53 @@ impl AudioPayload {
             ),
             Self::Recording { source } => audio::open_source(source)
                 .map_or(0, |reader| pcm16_bytes(reader.frames(), reader.channels())),
+            Self::Trimmed { source, keep, .. } => audio::open_source(source)
+                .map_or(0, |reader| pcm16_bytes(keep.len(), reader.channels())),
         }
+    }
+}
+
+fn open_reader(source: &AudioSource) -> VdocResult<Box<dyn AudioReader>> {
+    audio::open_source(source)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))
+}
+
+/// 音声の `keep` だけを 1 つの音声として読ませる。
+struct Cut {
+    inner: Box<dyn AudioReader>,
+    keep: SampleRange,
+}
+
+impl AudioReader for Cut {
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn frames(&self) -> u64 {
+        self.keep.len()
+    }
+    fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError> {
+        let left = self.keep.len().saturating_sub(start);
+        let max = usize::try_from(left).map_or(max, |left| left.min(max));
+        if max == 0 {
+            return Ok(0);
+        }
+        self.inner.read_at(self.keep.start().0 + start, max, out)
     }
 }
 
 /// 録音を 32 bit float の WAV（4 GB を超えるなら RF64）で書く。書いたフレーム数を返す。
 pub(crate) fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
-    write_wav_within(source, out, u32::MAX)
+    write_wav_within(open_reader(source)?.as_mut(), out, u32::MAX)
 }
 
 fn write_wav_within(
-    source: &AudioSource,
+    reader: &mut dyn AudioReader,
     out: &mut dyn Write,
     riff_limit: u32,
 ) -> VdocResult<(u32, u16, u64)> {
-    let mut reader = audio::open_source(source)
-        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
     let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
     let header = wav_header(rate, channels, frames, riff_limit)?;
     let failed = io_error("録音を書き込めません");
@@ -417,25 +455,41 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
                 original_name: original_name.clone(),
             }
         }
-        AudioPayload::Recording { source } => write_recording(w, source)?,
+        AudioPayload::Recording { source } => {
+            write_recording(w, open_reader(source)?.as_mut(), None)?
+        }
+        AudioPayload::Trimmed {
+            source,
+            keep,
+            original_name,
+        } => {
+            let inner = open_reader(source)?;
+            if keep.end().0 > inner.frames() {
+                return fail(VdocErrorKind::Io, "切り取る範囲が音声の外に出ています。");
+            }
+            let cut = Box::new(Cut { inner, keep: *keep });
+            write_recording(w, &mut Clamped(cut), original_name.clone())?
+        }
     })
 }
 
 /// 録音を FLAC で書く。FLAC で表せない音なら、書きかけを捨てて WAV（4 GB を超えるなら RF64）で書く。
-fn write_recording(w: &mut Writer, source: &AudioSource) -> VdocResult<AudioMeta> {
-    let mut reader = audio::open_source(source)
-        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+fn write_recording(
+    w: &mut Writer,
+    reader: &mut dyn AudioReader,
+    original_name: Option<String>,
+) -> VdocResult<AudioMeta> {
     let mut entry = audio_entry_name("flac");
     let mut encoded = Encoded::Unsupported;
     w.put(&entry, Compression::Stored, |out| {
-        encoded = crate::flac::write(reader.as_mut(), out)?;
+        encoded = crate::flac::write(reader, out)?;
         Ok(())
     })?;
     if encoded == Encoded::Unsupported {
         w.discard_last()?;
         entry = audio_entry_name("wav");
         w.put(&entry, Compression::Stored, |out| {
-            write_wav(source, out).map(drop)
+            write_wav_within(reader, out, u32::MAX).map(drop)
         })?;
     }
     Ok(AudioMeta {
@@ -443,7 +497,7 @@ fn write_recording(w: &mut Writer, source: &AudioSource) -> VdocResult<AudioMeta
         sample_rate: reader.sample_rate(),
         channels: reader.channels(),
         frames: reader.frames(),
-        original_name: None,
+        original_name,
     })
 }
 
@@ -1229,8 +1283,8 @@ mod export_wav_tests {
         let source = AudioSource::file(&path);
         // 上限を小さくして、短い録音で 4 GB を超えたときの経路を通す。
         let (mut small, mut large) = (Vec::new(), Vec::new());
-        write_wav_within(&source, &mut small, u32::MAX).unwrap();
-        write_wav_within(&source, &mut large, 1_000).unwrap();
+        write_wav_within(open_reader(&source).unwrap().as_mut(), &mut small, u32::MAX).unwrap();
+        write_wav_within(open_reader(&source).unwrap().as_mut(), &mut large, 1_000).unwrap();
         assert_eq!((&small[..4], &large[..4]), (&b"RIFF"[..], &b"RF64"[..]));
         assert_eq!(small[58..], large[94..]);
 

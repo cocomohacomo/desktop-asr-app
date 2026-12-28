@@ -54,6 +54,7 @@ pub fn document_view(
             .collect(),
         speakers: speakers.to_vec(),
         locks: Vec::new(),
+        trim: None,
     }
 }
 
@@ -351,6 +352,7 @@ mod diff_tests {
             segments,
             speakers: Vec::new(),
             locks: Vec::new(),
+            trim: None,
         }
     }
 

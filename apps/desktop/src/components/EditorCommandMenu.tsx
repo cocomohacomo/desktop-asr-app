@@ -9,7 +9,7 @@ import type { DocumentSession } from "../app/useDocumentSession.ts";
 import type { usePlaybackCommands } from "../app/usePlaybackCommands.ts";
 import { voiceprintEnrollBlocker } from "../app/voiceprintEligibility.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
-import { CommandMenu, type BodyEditAction } from "./CommandMenu.tsx";
+import { CommandMenu, type BodyEditAction, type TrimAction } from "./CommandMenu.tsx";
 
 /** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
 function currentSpeakerOf(segments: readonly SegmentView[]) {
@@ -45,6 +45,8 @@ export function EditorCommandMenu({
   onVoiceprint,
   onMerge,
   onExport,
+  trimBlocked,
+  onTrim,
 }: {
   document: DocumentView;
   /** 出す位置と、対象の発話。 */
@@ -79,6 +81,9 @@ export function EditorCommandMenu({
   onVoiceprint: (segmentId: string, displayName: string) => void;
   onMerge: (segmentIds: string[]) => void;
   onExport: () => void;
+  /** 音声の前後を切り取れない理由。 */
+  trimBlocked: string | null;
+  onTrim: (action: TrimAction) => void;
 }) {
   const ids = at.segmentIds;
   const commands = segmentCommands({
@@ -145,6 +150,9 @@ export function EditorCommandMenu({
           merge: bindings.mergeSegments[0],
           breakParagraph: bindings.breakParagraph[0],
           splitSpeaker: bindings.splitSpeaker[0],
+          trimBefore: bindings.trimBefore[0],
+          trimAfter: bindings.trimAfter[0],
+          cancelTrim: bindings.cancelTrim[0],
         }}
         onToggleProofread={() => {
           onClose();
@@ -212,6 +220,9 @@ export function EditorCommandMenu({
           if (scope === "all") void exporting.copyAll();
           else commands.copyWithSpeakers();
         }}
+        {...(document.audio
+          ? { trim: { blocked: trimBlocked, active: Boolean(document.trim), run: onTrim } }
+          : {})}
         onExport={() => {
           onClose();
           onExport();

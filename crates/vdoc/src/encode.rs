@@ -89,7 +89,7 @@ fn export_flac(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
 }
 
 /// ±1.0 を超える値と数でない値を、整数で表せる範囲に収める（音割れした録音も書き出せるように）。
-struct Clamped(Box<dyn AudioReader>);
+pub(crate) struct Clamped(pub(crate) Box<dyn AudioReader>);
 
 impl AudioReader for Clamped {
     fn sample_rate(&self) -> u32 {

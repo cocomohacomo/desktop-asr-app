@@ -71,7 +71,7 @@ type HighlightRegistry = Map<string, unknown> & {
 };
 type HighlightCtor = new (...ranges: Range[]) => unknown;
 
-function registry(): { highlights: HighlightRegistry; Highlight: HighlightCtor } | null {
+export function highlightRegistry(): { highlights: HighlightRegistry; Highlight: HighlightCtor } | null {
   const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
   const Highlight = (globalThis as { Highlight?: HighlightCtor }).Highlight;
   if (!css?.highlights || !Highlight) return null;
@@ -113,7 +113,7 @@ export function FindBar({
   const replaceHint = useShortcutHint("置換", "replaceInText");
   const nextKey = useShortcutKeys("findNext");
   useEffect(() => {
-    const reg = registry();
+    const reg = highlightRegistry();
     if (!reg) return;
     const all: Range[] = [];
     for (const match of matches.slice(0, MAX_HIGHLIGHTS)) {

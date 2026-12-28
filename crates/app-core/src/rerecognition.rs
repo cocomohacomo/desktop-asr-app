@@ -177,7 +177,7 @@ impl Core {
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
         }
-        if self.recognition.job.is_some() || self.recording.is_some() {
+        if self.recognition.job.is_some() || self.recording.is_some() || self.saving_trim() {
             return Err(rejected(
                 RejectCode::Locked,
                 "録音中・認識中は再認識できません。終わってからやり直してください。",

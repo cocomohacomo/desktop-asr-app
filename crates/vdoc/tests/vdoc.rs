@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use audio::{AudioSource, JournalFormat, JournalWriter};
 use domain::testing::{aligned, chunk, rate, sp, with_speakers};
-use domain::{Id16, LineageKind, LineageRecord, SegmentMarks, TranscriptDocument};
+use domain::{Id16, LineageKind, LineageRecord, SampleRange, SegmentMarks, TranscriptDocument};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vdoc::{
@@ -292,6 +292,37 @@ fn 録音はflacに圧縮して入れる() {
     vdoc::export_audio(&audio.source(&target), vdoc::AudioFormat::Wav, &wav).unwrap();
     let mut reader = audio::open_audio(&wav).unwrap();
     assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
+}
+
+#[test]
+fn 前後を切り取った音声は残す範囲だけを入れる() {
+    let (dir, target) = saved("trimmed");
+    let audio = open(&target).unwrap().audio.unwrap();
+    let keep = |start, end| SampleRange::new(start, end).unwrap();
+    let trimmed = |keep| {
+        let mut snap = snapshot(Some(AudioPayload::Trimmed {
+            source: audio.source(&target),
+            keep,
+            original_name: audio.meta.original_name.clone(),
+        }));
+        snap.document = domain::trim::trimmed(&snap.document, keep).unwrap();
+        snap
+    };
+    let copy = dir.join("cut.vdoc");
+    save(&copy, &trimmed(keep(1_000, 40_000))).unwrap();
+    let cut = open(&copy).unwrap().audio.unwrap();
+    assert_eq!(cut.meta.entry, "audio/original.flac");
+    assert_eq!(cut.meta.frames, 39_000);
+    assert_eq!(cut.meta.original_name.as_deref(), Some("会議.wav"));
+    let mut reader = audio::open_source(&cut.source(&copy)).unwrap();
+    let expected: Vec<f32> = (1_000..40_000)
+        .map(|i| f32::from(sample(i)) / 32_768.0)
+        .collect();
+    assert_eq!(audio::read_all(reader.as_mut()).unwrap(), expected);
+
+    let before = std::fs::read(&copy).unwrap();
+    save(&copy, &trimmed(keep(0, 48_001))).unwrap_err();
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
 #[test]
@@ -1042,6 +1073,23 @@ fn flip_middle(path: &Path) {
     let at = bytes.len() / 2;
     bytes[at] ^= 0xff;
     std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn 元のファイルのバックアップだけを消せる() {
+    let (dir, target) = saved("forget");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let id = open(&target).unwrap().meta.project_id;
+    create_backup(&store, &target, id);
+    let copy = dir.join("copy.vdoc");
+    std::fs::copy(&target, &copy).unwrap();
+    let kept = create_backup(&store, &copy, id);
+    store.forget_source(id, &target);
+    assert_eq!(store.list(id), vec![kept.clone()]);
+    store.verify(&kept).unwrap();
+    store.forget_source(id, &copy);
+    let left = std::fs::read_dir(store.root().join(id.as_str())).unwrap();
+    assert_eq!(left.count(), 0, "共有していた音声も消す");
 }
 
 #[test]

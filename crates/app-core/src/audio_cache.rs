@@ -122,6 +122,20 @@ impl AudioCache {
         })
     }
 
+    /// この置き場の写しなら消す（音声の前後を切り取って保存した後の、切り取る前の音声）。
+    pub fn forget(&self, source: &AudioSource) {
+        if source.slice.is_some() || source.path.parent() != Some(&self.dir) {
+            return;
+        }
+        let Ok(_process_guard) = self.gate.lock() else {
+            return;
+        };
+        if let Ok(_file_guard) = self.lock_across_processes() {
+            // 消せなければ、使わなくなった写しとして後で片付く。
+            let _ = std::fs::remove_file(&source.path);
+        }
+    }
+
     /// Hold a stable lock-file inode while checking quota, pruning, and copying.
     /// The file is never removed by prune, so all cooperating processes lock the
     /// same inode for the same canonical cache directory.

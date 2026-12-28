@@ -188,8 +188,12 @@ impl Core {
                         "再生する音声がありません。",
                     ));
                 }
+                // 切り取る前後は、保存する前から鳴らさない。
+                let (start, end) = self
+                    .trim
+                    .map_or((0, end), |keep| (keep.start().0, keep.end().0));
                 Ok(Span {
-                    start: 0,
+                    start,
                     end,
                     looping: false,
                 })
@@ -558,6 +562,15 @@ impl Core {
 
     /// 文書が変わった後: 発話ループの対象が替わったら鳴っている所の発話へ移し、範囲が変わったら差し替える。
     pub fn playback_after_change(&mut self) -> (Vec<CoreEvent>, Vec<PlaybackAction>) {
+        if self.playback.loop_mode == LoopMode::Off
+            && self.playback.mode == PlaybackMode::Playing
+            && let Ok(span) = self.loop_span(LoopMode::Off)
+        {
+            let actions = self.retarget(span);
+            if !actions.is_empty() {
+                return (Vec::new(), actions);
+            }
+        }
         let Some(segment) = self.playback.segment else {
             return (Vec::new(), Vec::new());
         };

@@ -16,10 +16,10 @@ use contract::{
     Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
     RevisionView, SaveState, SaveStatus,
 };
-use domain::{Id16, SampleRate, TranscriptDocument};
+use domain::{Id16, SampleRange, SampleRate, TranscriptDocument};
 use vdoc::{
-    AppStamp, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision, RevisionPlan,
-    SaveDurability, SaveOutcome, VdocError, VdocErrorKind,
+    AppStamp, AudioEntry, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision,
+    RevisionPlan, SaveDurability, SaveOutcome, VdocError, VdocErrorKind,
 };
 
 use crate::core::{Core, SpeakerEntry};
@@ -52,6 +52,8 @@ struct SaveJob {
     target: PathBuf,
     /// 写しに入れた音声の読み出し元（保存後に新しいファイル内の位置へ移すため）。
     audio: Option<AudioSource>,
+    /// 音声の前後を切り取って保存している。
+    trimmed: bool,
 }
 
 /// 保存の依頼（アクターが別スレッドで `vdoc::save` する）。
@@ -1196,6 +1198,7 @@ impl Core {
             | Command::MoveChunkBoundary { .. }
             | Command::JoinIntoChunk { .. }
             | Command::ExtractChunk { .. }
+            | Command::TrimAudio { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }
             | Command::SetProjectKnownSpeakers { .. }
@@ -1349,6 +1352,50 @@ impl Core {
         (CommandResult::Accepted, events)
     }
 
+    /// 保存先（`target` が無ければ開いているファイル）。
+    fn save_target(&self, target: Option<&str>) -> Result<PathBuf, CommandResult> {
+        match target {
+            Some(path) if !path.trim().is_empty() => Ok(PathBuf::from(path)),
+            Some(_) => Err(rejected(
+                RejectCode::SaveLocationRequired,
+                "保存先を指定してください。",
+            )),
+            None => match &self.project.path {
+                Some(path) => Ok(path.clone()),
+                None => Err(rejected(
+                    RejectCode::SaveLocationRequired,
+                    "まだ保存していません。保存先を選んでください。",
+                )),
+            },
+        }
+    }
+
+    /// 保存する音声。`trim` があれば、その範囲だけ。
+    fn audio_payload(&self, trim: Option<SampleRange>) -> Option<AudioPayload> {
+        self.recognition.audio.as_ref().map(|track| {
+            let source = track.source.clone();
+            if let Some(keep) = trim {
+                return AudioPayload::Trimmed {
+                    source,
+                    keep,
+                    original_name: self.project.original_name.clone(),
+                };
+            }
+            if is_journal(&source) {
+                AudioPayload::Recording { source }
+            } else {
+                AudioPayload::Original {
+                    extension: original_extension(&source),
+                    source,
+                    sample_rate: track.sample_rate,
+                    channels: track.channels,
+                    frames: track.frames,
+                    original_name: self.project.original_name.clone(),
+                }
+            }
+        })
+    }
+
     /// 保存を始める。写しを作って保存中にする（書き込みはアクターが別スレッドで行う）。
     pub fn begin_save(
         &mut self,
@@ -1363,50 +1410,27 @@ impl Core {
                 "録音中は保存できません。録音を止めてから保存してください（録音は自動で保全しています）。",
             ));
         }
-        let target = match target {
-            Some(path) if !path.trim().is_empty() => PathBuf::from(path),
-            Some(_) => {
-                return Err(rejected(
-                    RejectCode::SaveLocationRequired,
-                    "保存先を指定してください。",
-                ));
-            }
-            None => match &self.project.path {
-                Some(path) => path.clone(),
-                None => {
-                    return Err(rejected(
-                        RejectCode::SaveLocationRequired,
-                        "まだ保存していません。保存先を選んでください。",
-                    ));
-                }
-            },
-        };
+        if self.trim.is_some() && self.recognition.job.is_some() {
+            return Err(rejected(
+                RejectCode::Locked,
+                "認識中は、切り取った音声を保存できません。終わってから保存してください。",
+            ));
+        }
+        let target = self.save_target(target)?;
         // 開いているファイルへの保存なら、開いた後の外部での更新を確かめる。
         let expected = (self.project.path.as_ref() == Some(&target))
             .then_some(self.project.stamp)
             .flatten();
-        let audio = self.recognition.audio.as_ref().map(|track| {
-            let source = track.source.clone();
-            let is_journal = source.slice.is_none()
-                && source
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION));
-            if is_journal {
-                AudioPayload::Recording { source }
-            } else {
-                AudioPayload::Original {
-                    extension: original_extension(&source),
-                    source,
-                    sample_rate: track.sample_rate,
-                    channels: track.channels,
-                    frames: track.frames,
-                    original_name: self.project.original_name.clone(),
-                }
-            }
-        });
+        let trim = self.trim;
+        let document = match trim {
+            None => self.document().clone(),
+            // 時刻を数え直した文書は、前の保存履歴の文書とは別の音声のもの。
+            Some(keep) => domain::trim::trimmed(self.document(), keep)
+                .map_err(|e| rejected(crate::core::reject_code(e.kind), e.message))?,
+        };
         let snapshot = ProjectSnapshot {
             meta: self.project.meta.clone(),
-            document: self.document().clone(),
+            document,
             speakers: self
                 .speakers()
                 .iter()
@@ -1416,7 +1440,7 @@ impl Core {
                     role: s.role.clone(),
                 })
                 .collect(),
-            audio,
+            audio: self.audio_payload(trim),
             settings: self.project.settings.clone(),
             metadata: self.project.metadata.clone(),
             preserved: self.project.preserved.clone(),
@@ -1424,8 +1448,8 @@ impl Core {
             expected,
             revision: RevisionPlan {
                 note: self.project.pending_note.clone(),
-                history: self.project.history.clone(),
-                parent: self.project.base,
+                history: trim.map_or_else(|| self.project.history.clone(), |_| History::default()),
+                parent: self.project.base.filter(|_| trim.is_none()),
                 new_id: self.ids.new_id(&|_| false),
             },
             changes: self.project.changes.clone(),
@@ -1441,6 +1465,7 @@ impl Core {
             edits: self.project.edits,
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
+            trimmed: trim.is_some(),
         });
         Ok((
             SaveRequest {
@@ -1515,7 +1540,16 @@ impl Core {
                     preserved = self.project.preserved.clone();
                 }
                 self.project.failed = None;
-                self.mark_saved(job.edits);
+                let mut events = Vec::new();
+                let mut edits = job.edits;
+                if job.trimmed {
+                    let unchanged = edits == self.project.edits;
+                    events = self.adopt_trimmed(saved.document);
+                    if unchanged {
+                        edits = self.project.edits;
+                    }
+                }
+                self.mark_saved(edits);
                 self.project.path = Some(job.target);
                 self.project.stamp = Some(saved.stamp);
                 self.project.preserved = preserved;
@@ -1524,54 +1558,25 @@ impl Core {
                 self.project.saved_at(&saved.manifest.updated_at);
                 self.project.pending_note = None;
                 self.backups.last_save = std::time::Instant::now();
-                // 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。
-                if let (Some(track), Some(entry)) = (&mut self.recognition.audio, &saved.audio)
-                    && job.audio.as_ref() == Some(&track.source)
-                    && entry.meta.frames == track.frames
-                {
-                    // 録音ファイルは .vdoc に入ったので、もう要らない（録音中でなければ）。
-                    let journal = track.source.slice.is_none()
-                        && track
-                            .source
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION));
-                    let released =
-                        (journal && self.recording.is_none()).then(|| track.source.path.clone());
-                    track.source = cached.unwrap_or_else(|| entry.source(&saved.path));
-                    if let Some(path) = released {
-                        self.release_journal(path);
-                    }
+                if let Some(entry) = &saved.audio {
+                    self.read_saved_audio(
+                        job.audio.as_ref(),
+                        job.trimmed,
+                        entry,
+                        &saved.path,
+                        cached,
+                    );
                 }
-                let dirty = self.project.is_dirty();
-                let synced = !matches!(durability, SaveDurability::Unconfirmed(_));
-                vec![
+                if job.trimmed {
+                    events.extend(self.audio_snapshot());
+                    events.push(self.playback_event());
+                }
+                events.extend([
                     self.status_event(),
                     self.project_event(),
-                    CoreEvent::Notice {
-                        level: if synced {
-                            NoticeLevel::Info
-                        } else {
-                            NoticeLevel::Warning
-                        },
-                        // Keep the stable saved event code for existing clients; the
-                        // warning level and message carry the durability distinction.
-                        code: "saved".into(),
-                        message: match (synced, dirty) {
-                            (true, true) => {
-                                "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
-                                    .into()
-                            }
-                            (true, false) => "保存しました。".into(),
-                            (false, _) => format!(
-                                "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {}",
-                                match durability {
-                                    SaveDurability::Unconfirmed(reason) => reason,
-                                    _ => String::new(),
-                                }
-                            ),
-                        },
-                    },
-                ]
+                    saved_notice(&durability, self.project.is_dirty(), job.trimmed),
+                ]);
+                events
             }
             Err(error) => {
                 let failure = contract::SaveFailure {
@@ -1593,6 +1598,44 @@ impl Core {
                 ]
             }
         })
+    }
+
+    /// 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。
+    /// `before` は保存を始めたときの読み出し元。その後に音声が替わっていたら何もしない。
+    fn read_saved_audio(
+        &mut self,
+        before: Option<&AudioSource>,
+        trimmed: bool,
+        entry: &AudioEntry,
+        saved: &Path,
+        cached: Option<AudioSource>,
+    ) {
+        let Some(track) = &mut self.recognition.audio else {
+            return;
+        };
+        if before != Some(&track.source) || !(trimmed || entry.meta.frames == track.frames) {
+            return;
+        }
+        // 録音ファイルは .vdoc に入ったので、もう要らない（録音中でなければ）。
+        let journal = is_journal(&track.source);
+        let released = (journal && self.recording.is_none()).then(|| track.source.path.clone());
+        track.source = cached.unwrap_or_else(|| entry.source(saved));
+        if trimmed {
+            track.frames = entry.meta.frames;
+            track.asr_samples = None;
+        }
+        if let Some(path) = released {
+            self.release_journal(path);
+        }
+    }
+
+    /// 音声の前後を切り取って保存した文書に替える（時刻が変わったので、元に戻す履歴・再生位置・
+    /// 再認識の待ちは捨てる）。
+    fn adopt_trimmed(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
+        self.recognition.text.clear();
+        self.reset_playback();
+        let speakers = std::mem::take(&mut self.speakers);
+        self.reset(document, speakers)
     }
 
     /// 戻す Revision を確かめる（読み込みはアクターが行う）。読み出し元の .vdoc を返す。
@@ -1640,6 +1683,37 @@ impl Core {
                 .into(),
         });
         (CommandResult::Accepted, events)
+    }
+}
+
+/// 録音ファイル（ジャーナル）をそのまま読んでいる。
+fn is_journal(source: &AudioSource) -> bool {
+    source.slice.is_none()
+        && source
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION))
+}
+
+/// 保存できた知らせ。`dirty` は、保存中に届いた変更がまだ残っている。
+fn saved_notice(durability: &SaveDurability, dirty: bool, trimmed: bool) -> CoreEvent {
+    let level = match durability {
+        SaveDurability::Unconfirmed(_) => NoticeLevel::Warning,
+        _ => NoticeLevel::Info,
+    };
+    let message = match durability {
+        SaveDurability::Unconfirmed(reason) => format!(
+            "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {reason}"
+        ),
+        _ if dirty => "保存しました（保存中に届いた認識結果は、次の保存で保存します）。".into(),
+        _ if trimmed => "保存しました。切り取った前後の音声を廃棄しました。".into(),
+        _ => "保存しました。".into(),
+    };
+    // Keep the stable saved event code for existing clients; the warning level and
+    // message carry the durability distinction.
+    CoreEvent::Notice {
+        level,
+        code: "saved".into(),
+        message,
     }
 }
 

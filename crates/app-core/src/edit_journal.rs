@@ -53,6 +53,9 @@ pub struct EditJournalMeta {
     /// 録音中の文書なら、その録音ファイル（音声はまだ文書に付いていない）。古い記録には無い。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<PathBuf>,
+    /// まだ保存していない、音声の前後の切り取り（残す範囲）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<(u64, u64)>,
     /// Hash of the exact snapshot paired with this metadata (legacy journals omit it).
     #[serde(default)]
     pub snapshot_sha256: Option<String>,
@@ -669,6 +672,7 @@ impl Core {
                 frames: track.frames,
             }),
             recording: self.recording().map(|session| PathBuf::from(&session.path)),
+            trim: self.trim.map(|keep| (keep.start().0, keep.end().0)),
             snapshot_sha256: None,
         };
         let snapshot = ProjectSnapshot {
@@ -774,6 +778,12 @@ impl Core {
         if let Some(item) = self.recovery.edits.iter().find(|r| r.id == id)
             && let Ok(meta) = &item.meta
         {
+            // 切り取りの続きは、同じ音声を開けたときだけ戻す。
+            let frames = self.recognition.audio.as_ref().map_or(0, |a| a.frames);
+            self.trim = meta
+                .trim
+                .and_then(|(start, end)| domain::SampleRange::new(start, end))
+                .filter(|keep| keep.end().0 <= frames);
             self.project.pending_note = Some(format!(
                 "編集の復旧: {}（順序番号 {}、記録 {}、基準 Revision {}、{}）",
                 item.path.display(),

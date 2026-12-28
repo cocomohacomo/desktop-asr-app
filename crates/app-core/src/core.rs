@@ -46,6 +46,8 @@ pub struct Core {
     pub(crate) recording: Option<crate::recording::RecordingSession>,
     /// 録音の末尾でまだジャーナルへ書けていないフレーム数（書けるまで保存しない）。
     pub(crate) audio_tail: Option<u64>,
+    /// 保存すると切り取る、音声の残す範囲（`trim.rs`）。
+    pub(crate) trim: Option<domain::SampleRange>,
     pub(crate) playback: crate::playback::PlaybackState,
     pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
     pub(crate) project: crate::project::ProjectState,
@@ -230,6 +232,7 @@ impl Core {
     pub(crate) fn set_audio(&mut self, track: Option<crate::recognition::AudioTrack>) {
         // 音声が替わったら、前の録音の書けていない末尾は今の文書のものではない。
         self.audio_tail = None;
+        self.trim = None;
         self.recognition.audio = track;
         self.recognition.audio_input_mode = None;
     }
@@ -255,11 +258,13 @@ impl Core {
                 segments: Vec::new(),
                 speakers: Vec::new(),
                 locks: Vec::new(),
+                trim: None,
             },
             ids,
             recognition: RecognitionState::default(),
             recording: None,
             audio_tail: None,
+            trim: None,
             playback: crate::playback::PlaybackState::default(),
             voiceprints: crate::voiceprint::VoiceprintState::default(),
             project,
@@ -309,6 +314,7 @@ impl Core {
         self.speakers = speakers;
         // 位置を進めて、前の文書で覚えた保存の位置に一致しないようにする。
         self.history.clear();
+        self.trim = None;
         self.text_stage.clear();
         self.recent = VecDeque::from([(self.revision, self.document.clone())]);
         self.view = self.project();
@@ -339,6 +345,7 @@ impl Core {
             segments,
             speakers: speaker_views(&self.speakers),
             locks: Vec::new(),
+            trim: self.trim_view(),
         };
         // 使い回した射影が、全体を作り直したものと違わないこと（試験でいつも確かめる）。
         #[cfg(debug_assertions)]
@@ -355,6 +362,7 @@ impl Core {
             &speaker_views(&self.speakers),
         );
         full.audio = self.audio_info();
+        full.trim = self.trim_view();
         for (shown, segment) in full.segments.iter_mut().zip(self.document.segments()) {
             let shown = std::sync::Arc::make_mut(shown);
             let overlay = self.text_stage.overlay(segment);
@@ -760,6 +768,7 @@ impl Core {
                 }
                 Err(e) => reject_error(&e),
             }),
+            Command::TrimAudio { keep } => self.trim_audio(*keep),
             Command::CreateSpeaker { name } => self.create_speaker(name),
             Command::RenameSpeaker { speaker_id, name } => self.rename_speaker(speaker_id, name),
             Command::MergeSpeakers {
@@ -1080,7 +1089,11 @@ impl Core {
             self.recent.pop_front();
         }
         let view = self.project();
-        let event = match crate::projection::diff(&self.view, &view) {
+        // 差分は切り取りを運ばない。
+        let patch = (self.view.trim == view.trim)
+            .then(|| crate::projection::diff(&self.view, &view))
+            .flatten();
+        let event = match patch {
             Some(patch) => CoreEvent::DocumentPatch { patch },
             None => CoreEvent::DocumentSnapshot {
                 document: view.clone(),
@@ -1096,7 +1109,7 @@ impl Core {
         } else {
             self.history.peek_redo()
         };
-        entry.is_some_and(|e| self.touches_lock(&e.change))
+        entry.is_some_and(|e| self.touches_lock(&e.change) || self.trim_blocked(&e.extra))
     }
 
     fn undo_state(&self) -> CoreEvent {

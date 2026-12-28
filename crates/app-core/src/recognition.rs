@@ -671,6 +671,9 @@ impl Core {
                 "録音中・認識中です。",
             ));
         }
+        if let Some(rejection) = self.trim_rejection() {
+            return Err(rejection);
+        }
         let Some(audio) = &self.recognition.audio else {
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,

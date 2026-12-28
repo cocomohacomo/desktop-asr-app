@@ -34,6 +34,7 @@ import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
 import { startupPhase } from "./startupPhase.ts";
+import { TrimSaveDialog, type TrimSavePurpose } from "../components/TrimSaveDialog.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
@@ -259,6 +260,19 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
   };
 
+  const [trimConfirm, setTrimConfirm] = useState<{
+    purpose: TrimSavePurpose;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+  const trimWaiters = useRef<((saved: boolean) => void)[]>([]);
+  const trimmed = Boolean(session.document?.trim);
+  const saveFailed = session.status?.save.state === "failed";
+  const settleTrimWaiters = useRef(() => {});
+  settleTrimWaiters.current = () => {
+    if (trimmed && !saveFailed) return;
+    for (const resolve of trimWaiters.current.splice(0)) resolve(!trimmed);
+  };
+  useEffect(() => settleTrimWaiters.current(), [trimmed, saveFailed]);
   // 終了の確認で「保存して終了」を出す: 保存していない変更がある（保存中・録音中も含む）。
   const saveStateNow = session.status?.save.state;
   const canSaveBeforeClose =
@@ -267,17 +281,36 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       saveStateNow === "failed" ||
       saveStateNow === "saving" ||
       recordingActive(session.status?.recording.state ?? "idle"));
-  const onSave = () =>
-    void runSaveFlow({
+  const runSave = () =>
+    runSaveFlow({
       runSave: () => session.run({ type: "Save" }),
       askPath: () => askPath("saveAs", suggestedName()),
       runSaveAs: (path) => session.run({ type: "SaveAs", path }),
     });
+  /** 切り取った音声があれば、保存すると戻せないことを確かめる。 */
+  const confirmTrim = (purpose: TrimSavePurpose) =>
+    session.document?.trim
+      ? new Promise<boolean>((resolve) => setTrimConfirm({ purpose, resolve }))
+      : Promise.resolve(true);
+  const onSave = () =>
+    void confirmTrim("save").then((ok) => {
+      if (ok) void runSave();
+    });
 
-  const onSaveAs = () => {
-    void askPath("saveAs", suggestedName()).then((path) => {
-      if (!path) return;
-      void session.run({ type: "SaveAs", path });
+  const onSaveAs = () =>
+    void confirmTrim("saveAs").then(async (ok) => {
+      const path = ok ? await askPath("saveAs", suggestedName()) : null;
+      if (path) void session.run({ type: "SaveAs", path });
+    });
+  const settleTrim = async () => {
+    if (!session.document?.trim) return true;
+    if (!(await confirmTrim("continue"))) return false;
+    const saved = await runSave();
+    if (saved.status === "rejected") return false;
+    // 切り取った後の文書が届くか、保存に失敗するまで待つ。
+    return new Promise<boolean>((resolve) => {
+      trimWaiters.current.push(resolve);
+      settleTrimWaiters.current();
     });
   };
 
@@ -684,6 +717,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           asrSettingsRequest={asrSettingsRequest}
           onStartRecording={() => afterDrafts(startRecording)}
           onAppCommand={runAppCommand}
+          settleTrim={settleTrim}
         />
       )}
 
@@ -766,7 +800,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           body={
             closeBusy
               ? "文字起こしの残りと保存を済ませています。終わったら閉じます…"
-              : [...closeReasons, ...(closeError ? [closeError] : [])].join("\n")
+              : [
+                  ...closeReasons,
+                  ...(trimmed && canSaveBeforeClose
+                    ? ["保存すると、切り取った前後の音声と本文は廃棄され、元に戻せません。"]
+                    : []),
+                  ...(closeError ? [closeError] : []),
+                ].join("\n")
           }
           confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
           confirmDisabled={closeBusy}
@@ -792,12 +832,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
               status: () => closeState.current.status,
               waitFor: waitForStatus,
               run: session.run,
-              save: () =>
-                runSaveFlow({
-                  runSave: () => session.run({ type: "Save" }),
-                  askPath: () => askPath("saveAs", suggestedName()),
-                  runSaveAs: (path) => session.run({ type: "SaveAs", path }),
-                }),
+              save: runSave,
             }).then((result) => {
               setCloseBusy(false);
               if (result.ok) {
@@ -807,6 +842,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                 setCloseError(result.message);
               }
             });
+          }}
+        />
+      )}
+
+      {trimConfirm && session.document && (
+        <TrimSaveDialog
+          document={session.document}
+          purpose={trimConfirm.purpose}
+          onClose={(ok) => {
+            setTrimConfirm(null);
+            trimConfirm.resolve(ok);
           }}
         />
       )}

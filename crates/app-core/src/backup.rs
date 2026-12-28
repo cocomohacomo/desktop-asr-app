@@ -199,6 +199,8 @@ impl Core {
         self.project.path().is_some()
             && self.project.is_dirty()
             && !self.project.is_saving()
+            // 切り取った音声は戻せないので、利用者が保存するまで待つ（編集は記録に残る）。
+            && self.trim.is_none()
             && now.saturating_duration_since(self.backups.last_save)
                 >= Duration::from_secs(u64::from(minutes) * 60)
     }

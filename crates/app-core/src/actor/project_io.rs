@@ -660,6 +660,12 @@ impl Actor {
         {
             return (rejected, Vec::new());
         }
+        // 切り取った音声は戻せない。利用者が指示した保存でだけ廃棄する。
+        if purpose != SavePurpose::Ordinary
+            && let Some(rejected) = self.core.trim_rejection()
+        {
+            return (rejected, Vec::new());
+        }
         // 録音の末尾が書けていなければ保存しない。書き足しを試し、書けたら知らせる。
         if let Some(rejected) = self.core.audio_tail_rejection() {
             self.retry_recording_tail();

@@ -9,6 +9,9 @@ import styles from "./CaretMenu.module.css";
 
 export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
 
+/** 音声の前後の切り取り（操作の名前と同じ）。 */
+export type TrimAction = "trimBefore" | "trimAfter" | "cancelTrim";
+
 export interface CommandMenuProps {
   document: DocumentView;
   /** 対象の発話（キャレットの発話、範囲選択中はその範囲）。 */
@@ -44,7 +47,7 @@ export interface CommandMenuProps {
     merge?: string;
     breakParagraph?: string;
     splitSpeaker?: string;
-  };
+  } & { [K in TrimAction]?: string };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
   onRename: () => void;
@@ -78,6 +81,14 @@ export interface CommandMenuProps {
   onShowHistory?: () => void;
   /** プロジェクト全体の変更履歴を開く。 */
   onShowAllHistory?: () => void;
+  /** 音声の前後の切り取り（音声のある文書だけ）。 */
+  trim?: {
+    /** 切り取れない理由。 */
+    blocked: string | null;
+    /** 保存していない切り取りがある。 */
+    active: boolean;
+    run: (action: TrimAction) => void;
+  };
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
   onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
 }
@@ -384,6 +395,22 @@ export function CommandMenu(props: CommandMenuProps) {
       hint: props.keys.historyAll,
       run: props.onShowAllHistory,
     });
+  }
+  if (props.trim) {
+    const { blocked, active, run } = props.trim;
+    const trim = (action: TrimAction, label: string, disabled: string | false) =>
+      items.push({
+        key: action,
+        section: "音声の前後",
+        label,
+        text: "切り取り トリミング カット 音声 前後 先頭 末尾 trim",
+        ...(props.keys[action] ? { hint: props.keys[action] } : {}),
+        disabled,
+        run: () => run(action),
+      });
+    trim("trimBefore", "ここより前の音声を切り取る", blocked ?? noTarget);
+    trim("trimAfter", "ここより後ろの音声を切り取る", blocked ?? noTarget);
+    if (active) trim("cancelTrim", "音声の切り取りをやめる", blocked ?? false);
   }
   items.push(
     {

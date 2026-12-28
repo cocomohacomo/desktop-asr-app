@@ -107,6 +107,10 @@ impl Actor {
         {
             return self.core.is_one_chunk(*base_doc_revision, from, to);
         }
+        // 切り取る保存は時刻を数え直すので、裏の再認識と並べない。
+        if matches!(command, Command::Save | Command::SaveAs { .. }) {
+            return self.core.trim().is_some();
+        }
         matches!(
             command,
             Command::StartRecognition

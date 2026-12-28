@@ -23,6 +23,29 @@ pub struct DocumentView {
     pub speakers: Vec<SpeakerView>,
     /// 再認識中の対象（編集・再生禁止）。
     pub locks: Vec<RecognitionLock>,
+    /// 保存すると廃棄する、音声の前後の切り取り。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trim: Option<TrimView>,
+}
+
+/// 音声の前後の切り取り（`TrimAudio`）。保存するまで音声と本文は変わらず、元に戻せる。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimView {
+    /// 残す範囲。
+    pub keep: SampleSpan,
+    /// 保存すると消える本文（本文順）。
+    pub discarded: Vec<TrimmedText>,
+}
+
+/// 発話の `[start, end)`（書記素）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimmedText {
+    pub segment_id: Id16,
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

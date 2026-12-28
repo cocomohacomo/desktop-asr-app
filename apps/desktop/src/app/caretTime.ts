@@ -1,4 +1,4 @@
-import type { DocumentView } from "@desktop-asr/contract";
+import type { DocumentView, TextPos } from "@desktop-asr/contract";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { Backend } from "../backend/index.ts";
 import { selectionPoints } from "./documentSelection.ts";
@@ -73,6 +73,23 @@ export function useCaretTime(backend: Backend, document: DocumentView | null): C
   }, [document, store]);
 
   return store;
+}
+
+/** その文字が鳴り始める位置をコアに問い合わせる。分からなければ null。 */
+export function locateText(backend: Backend, at: TextPos): Promise<number | null> {
+  return new Promise((resolve) => {
+    const unsubscribe = backend.subscribe((event) => {
+      if (event.type !== "TextLocated") return;
+      if (event.at.segmentId !== at.segmentId || event.at.offset !== at.offset) return;
+      unsubscribe();
+      resolve(event.position);
+    });
+    void backend.invoke({ type: "LocateText", at }).then((result) => {
+      if (result.status === "accepted") return;
+      unsubscribe();
+      resolve(null);
+    });
+  });
 }
 
 export function useCaretPosition(store: CaretTimeStore): number | null {

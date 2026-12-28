@@ -636,6 +636,7 @@ impl Actor {
                     }
                     None => None,
                 };
+                let trimmed = self.trimmed_original(saved_ok);
                 let Some(save_events) = self.core.save_finished_with_id(save_id, result, cached)
                 else {
                     // A delayed or duplicate completion must not consume a newer save,
@@ -644,6 +645,9 @@ impl Actor {
                 };
                 self.maintenance.save_ended();
                 events.extend(save_events);
+                if let Some(original) = trimmed {
+                    self.discard_trimmed(&original);
+                }
                 if saved_ok {
                     if let Some((vdoc, lock)) = self.pending_lock.take() {
                         self.release_lock();

@@ -76,6 +76,9 @@ impl Actor {
                 "録音中は音声を書き出せません。録音を止めてから書き出してください。",
             );
         }
+        if let Some(rejection) = self.core.trim_rejection() {
+            return (rejection, Vec::new());
+        }
         let Some(source) = self
             .core
             .recognition

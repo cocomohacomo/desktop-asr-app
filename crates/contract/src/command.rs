@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::common::{Id16, SamplePos};
+use crate::document::SampleSpan;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
@@ -397,6 +398,12 @@ pub enum Command {
         base_doc_revision: u64,
         from: TextPos,
         to: TextPos,
+    },
+    /// 音声の前後を切り取り、`keep` だけを残す（`None` なら切り取りをやめる）。元に戻せる。
+    /// 次の保存で、範囲の外の音声と本文を廃棄し、時刻を数え直す（保存履歴は新しく始める）。
+    /// 録音中・認識中は拒否する。
+    TrimAudio {
+        keep: Option<SampleSpan>,
     },
     /// 本文の文字 `at` が鳴り始める位置を問い合わせる。答えは `TextLocated`。
     LocateText {

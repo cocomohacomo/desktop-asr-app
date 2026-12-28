@@ -377,3 +377,14 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
+
+/* 保存すると消える本文（音声の前後の切り取り）。発話の全体は印、一部は CSS Custom Highlight で示す。 */
+.segment[data-trimmed] {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+::highlight(trimmed) {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
