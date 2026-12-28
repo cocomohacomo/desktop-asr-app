@@ -1182,10 +1182,15 @@ mod open_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 進み具合の知らせを順に集める。
+    /// 進み具合の知らせを順に集める。書き込みが遅い機械では間が空くので、消す知らせが届くまでは長く待つ。
     fn progress_of(rx: &Receiver<CoreEvent>) -> Vec<(FileOperation, Option<FileProgressView>)> {
-        let mut steps = Vec::new();
-        while let Ok(event) = rx.recv_timeout(Duration::from_millis(200)) {
+        let mut steps: Vec<(FileOperation, Option<FileProgressView>)> = Vec::new();
+        loop {
+            let cleared = matches!(steps.last(), Some((_, None)));
+            let wait = Duration::from_millis(if cleared { 200 } else { 10_000 });
+            let Ok(event) = rx.recv_timeout(wait) else {
+                break;
+            };
             if let CoreEvent::FileProgressChanged {
                 operation,
                 progress,
