@@ -58,7 +58,9 @@ impl Temp {
                     let writer = match file.try_clone() {
                         Ok(writer) => writer,
                         Err(error) => {
-                            if made.as_ref().is_some_and(|made| Handle::from_path(&temp).is_ok_and(|now| now == *made)) {
+                            if made.as_ref().is_some_and(|made| {
+                                Handle::from_path(&temp).is_ok_and(|now| now == *made)
+                            }) {
                                 let _ = std::fs::remove_file(&temp);
                             }
                             return Err(error);
@@ -160,6 +162,26 @@ mod tests {
 
     fn count(dir: &Path) -> usize {
         std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[test]
+    fn unknown_identity_never_authorizes_deletion() {
+        let dir = scratch("unknown");
+        let path = dir.join("unknown.tmp");
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let temp = Temp {
+            path: path.clone(),
+            file,
+            made: None,
+        };
+        assert!(!temp.is_mine(Handle::from_path(&path)));
+        drop(temp);
+        assert!(path.exists(), "識別できないファイルは削除しない");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
