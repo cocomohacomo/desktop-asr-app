@@ -19,6 +19,7 @@ use store::{ImportedDictionary, Term};
 
 use crate::backup::{valid_autosave_minutes, valid_backup_minutes};
 use crate::core::Core;
+use crate::replacing::write_atomically;
 use crate::settings::{
     AUTOSAVE_MINUTES, BACKUP_MINUTES, ENGLISH, HOTWORDS, MAX_HOTWORDS, NORMALIZE, PRIMARY_LANGUAGE,
     RECOGNITION_MODE, RECORD_CHANGES, SPEAKERS, SUGGEST_TERMS, check_hotwords,
@@ -118,16 +119,6 @@ pub(crate) fn rejected(
     message: impl Into<String>,
 ) -> (CommandResult, Vec<CoreEvent>) {
     (CommandResult::rejected(code, message), Vec::new())
-}
-
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })
 }
 
 /// 書き出したファイルを読み、種類（`format`）と版を確かめる。

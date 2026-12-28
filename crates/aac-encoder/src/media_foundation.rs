@@ -71,8 +71,11 @@ pub struct AacWriter {
     rate: u32,
     channels: u16,
     frames: u64,
-    /// 一度でも失敗した writer は途中まで書けた可能性があるため、再利用・Finalize を禁止する。
+    /// 書き込みに失敗した。途中まで書いたファイルを、正しいものとして仕上げない。
     failed: bool,
+    /// このフレーム数まで書いたら失敗させる（試験用）。
+    #[cfg(test)]
+    fail_at: Option<u64>,
     _session: Session,
 }
 
@@ -112,38 +115,44 @@ impl AacWriter {
             channels,
             frames: 0,
             failed: false,
+            #[cfg(test)]
+            fail_at: None,
             _session: session,
         })
     }
 
     /// 続きの音（チャンネルを交互に並べたもの）を渡す。
     ///
-    /// 複数ブロックの途中で失敗すると、先行ブロックは既に出力へ渡っている。
-    /// その場合 writer は失敗状態になり、再試行・finish はできない。出力ファイルを破棄し、
-    /// 新しいファイルへ最初から書き直すこと。
+    /// 途中で失敗すると、そこまでの音は書かれている。続きもやり直しも受け付けないので、
+    /// 呼び出し側はファイルを捨てる。
     pub fn write(&mut self, interleaved: &[f32]) -> Result<(), String> {
-        if self.failed {
-            return Err("前の書き込みが途中で失敗したため、この AAC writer は使えません。".into());
-        }
-        let blocks = crate::blocks(interleaved, self.channels)?;
-        match crate::write_blocks(blocks, self.channels, |block| self.write_block(block)) {
-            Ok(()) => Ok(()),
-            Err((committed_frames, error)) => {
+        self.usable()?;
+        for block in crate::blocks(interleaved, self.channels)? {
+            if let Err(error) = self.write_block(block) {
                 self.failed = true;
-                Err(format!(
-                    "{error}（既に {committed_frames} フレームを書き込みました。出力を破棄して最初からやり直してください。）"
-                ))
+                return Err(error);
             }
         }
+        Ok(())
+    }
+
+    fn usable(&self) -> Result<(), String> {
+        if self.failed {
+            return Err("AAC の書き込みに失敗しているため、続けられません。".into());
+        }
+        Ok(())
     }
 
     /// 空でない、チャンネルのそろったまとまりを渡す。
     fn write_block(&mut self, interleaved: &[f32]) -> Result<(), String> {
         let frames = (interleaved.len() / usize::from(self.channels)) as u64;
-        #[allow(clippy::cast_possible_truncation)] // 16 bit に収まる値に丸めてある
+        #[cfg(test)]
+        if self.fail_at.is_some_and(|at| self.frames >= at) {
+            return Err("書き込みの失敗（試験）".into());
+        }
         let bytes: Vec<u8> = interleaved
             .iter()
-            .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())
+            .flat_map(|s| crate::pcm16(*s).to_le_bytes())
             .collect();
         let len = u32::try_from(bytes.len()).map_err(|_| "一度に渡す音が長すぎます。")?;
         let start = self.ticks(self.frames);
@@ -176,12 +185,7 @@ impl AacWriter {
 
     /// 残りを書いてファイルを閉じる。
     pub fn finish(self) -> Result<(), String> {
-        if self.failed {
-            return Err(
-                "途中で失敗した AAC ファイルは確定できません。出力を破棄して最初からやり直してください。"
-                    .into(),
-            );
-        }
+        self.usable()?;
         // SAFETY: 書き始めた書き手を 1 回だけ終える。
         unsafe { self.writer.Finalize() }.map_err(failed("仕上げ"))
     }
@@ -228,5 +232,49 @@ unsafe fn media_type(
             kind.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
         }
         Ok(kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AacWriter;
+    use crate::MAX_FRAMES;
+
+    /// 長い音の途中で失敗したら、続きも仕上げも断り、書きかけのファイルは消せる（OS の書き手が
+    /// 開いたままにしない）。
+    #[test]
+    fn a_failure_in_a_later_block_is_final_and_the_file_can_be_removed() {
+        let path = std::env::temp_dir().join(format!("aac-fail-{}.tmp", std::process::id()));
+        // 呼び出し側は、空のファイルを作ってから渡す。
+        std::fs::write(&path, b"").unwrap();
+        let mut writer = AacWriter::create(&path, 48_000, 2).unwrap();
+        writer.fail_at = Some(MAX_FRAMES as u64);
+        let samples = vec![0.25; (MAX_FRAMES * 2 + 10) * 2];
+        assert!(writer.write(&samples).unwrap_err().contains("試験"));
+        assert_eq!(writer.frames, MAX_FRAMES as u64, "最初のまとまりは書いた");
+        writer.fail_at = None;
+        assert!(
+            writer
+                .write(&[0.0; 4])
+                .unwrap_err()
+                .contains("続けられません")
+        );
+        assert_eq!(writer.frames, MAX_FRAMES as u64);
+        assert!(writer.finish().unwrap_err().contains("続けられません"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// 組の欠けた音は 1 フレームも書かずに断り、書き手は続けて使える。
+    #[test]
+    fn a_misaligned_call_writes_nothing_and_does_not_end_the_file() {
+        let path = std::env::temp_dir().join(format!("aac-odd-{}.tmp", std::process::id()));
+        let mut writer = AacWriter::create(&path, 48_000, 2).unwrap();
+        assert!(writer.write(&[0.0; 3]).is_err());
+        assert_eq!(writer.frames, 0);
+        writer.write(&[]).unwrap();
+        writer.write(&vec![0.25; 48_000 * 2]).unwrap();
+        writer.finish().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 1_000);
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -83,6 +83,22 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
   }
 }
 
+/** 打った文字を文書に入れるのを待つ上限。過ぎたら、入れられなかったものとして扱う。 */
+const COMMIT_LIMIT_MS = 5_000;
+
+/** `limitMs` までに終わらなければ false。 */
+async function within(work: Promise<boolean>, limitMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), limitMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * 閉じる操作を受けたとき。打った文字を文書に入れられなければ、失わないよう閉じずに知らせる。
  * 続けてもう一度閉じようとしたら、失うことを示して確かめる（入れられないままでも終了はできるようにする）。
@@ -95,17 +111,19 @@ export function closeRequestHandler(deps: {
   confirm: (reasons: string[]) => void;
   /** 閉じなかったことを知らせる。 */
   warn: (message: string) => void;
+  /** 文書に入れるのを待つ上限（ミリ秒）。 */
+  commitLimitMs?: number;
 }): () => Promise<void> {
   let refused = false;
   let inFlight = false;
   return async () => {
-    // close event は同じ操作中に複数回届くことがある。commit を重ねず、先行要求にまとめる。
+    // 続けて届いた要求は、先のものにまとめる（上限があるので、閉じられないままにはならない）。
     if (inFlight) return;
     inFlight = true;
     try {
       let committed = false;
       try {
-        committed = await deps.commitDrafts();
+        committed = await within(deps.commitDrafts(), deps.commitLimitMs ?? COMMIT_LIMIT_MS);
       } catch (error) {
         console.error("閉じる前に入力を文書へ入れられません", error);
       }

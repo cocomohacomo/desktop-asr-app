@@ -31,28 +31,17 @@ fn blocks(interleaved: &[f32], channels: u16) -> Result<std::slice::Chunks<'_, f
     Ok(interleaved.chunks(MAX_FRAMES * channels))
 }
 
+/// 16 bit の整数にする。FLAC と同じ目盛り（1.0 = 32768）で、16 bit の原本の値はそのまま戻る。
+/// 表せる範囲の外（±∞ を含む）は端の値、数でない値（NaN）は無音にする。
 #[cfg(any(windows, test))]
-fn write_blocks<'a, E>(
-    blocks: impl Iterator<Item = &'a [f32]>,
-    channels: u16,
-    mut write: impl FnMut(&[f32]) -> Result<(), E>,
-) -> Result<(), (u64, E)> {
-    let mut committed_frames = 0u64;
-    for block in blocks {
-        if let Err(error) = write(block) {
-            return Err((committed_frames, error));
-        }
-        #[allow(clippy::cast_possible_truncation)] // 各まとまりは MAX_FRAMES 以下
-        {
-            committed_frames += (block.len() / usize::from(channels)) as u64;
-        }
-    }
-    Ok(())
+#[allow(clippy::cast_possible_truncation)] // 範囲の外は端の値、NaN は 0 になる（`as` の決まり）
+fn pcm16(sample: f32) -> i16 {
+    (sample * 32_768.0).round() as i16
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FRAMES, blocks, write_blocks};
+    use super::{MAX_FRAMES, blocks, pcm16};
 
     #[test]
     fn whole_frames_are_split_and_partial_ones_refused() {
@@ -76,22 +65,32 @@ mod tests {
     }
 
     #[test]
-    fn a_later_block_failure_reports_previously_committed_frames() {
-        let samples = vec![0.0; (MAX_FRAMES + 1) * 2];
-        let mut calls = 0;
-        let result = write_blocks(blocks(&samples, 2).unwrap(), 2, |_| {
-            calls += 1;
-            if calls == 2 {
-                Err("sink failed")
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(
-            result,
-            Err((u64::try_from(MAX_FRAMES).unwrap(), "sink failed"))
-        );
-        assert_eq!(calls, 2);
+    fn every_sample_becomes_a_defined_integer() {
+        for (sample, want) in [
+            (0.0, 0),
+            (-0.0, 0),
+            (f32::MIN_POSITIVE, 0),
+            (0.5, 16_384),
+            (1.0, i16::MAX),
+            (-1.0, i16::MIN),
+            (1.5, i16::MAX),
+            (-1.5, i16::MIN),
+            (f32::MAX, i16::MAX),
+            (f32::INFINITY, i16::MAX),
+            (f32::NEG_INFINITY, i16::MIN),
+            (f32::NAN, 0),
+        ] {
+            assert_eq!(pcm16(sample), want, "{sample}");
+        }
+        for value in i16::MIN..=i16::MAX {
+            assert_eq!(pcm16(f32::from(value) / 32_768.0), value);
+        }
+    }
+
+    #[test]
+    fn no_sound_is_no_block() {
+        assert_eq!(blocks(&[], 2).unwrap().count(), 0);
+        assert_eq!(blocks(&[0.0; 2], 2).unwrap().count(), 1);
     }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { heldOperation, waitForCompositionEnd } from "./heldOperation.ts";
+import { Composition, heldOperation, plainKey } from "./heldOperation.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -34,36 +34,40 @@ it("終わった操作の結果をそのまま返す", async () => {
   expect(holding.current).toBe(false);
 });
 
-
-it("compositionend が届かなくても上限時間で待機を解く", async () => {
-  const composing = { current: true };
-  const timedOut = vi.fn(() => {
-    composing.current = false;
-  });
-  await waitForCompositionEnd(
-    () => composing.current,
-    () => new Promise<void>(() => {}),
-    timedOut,
-    10,
-  );
-  expect(composing.current).toBe(false);
-  expect(timedOut).toHaveBeenCalledOnce();
+it("変換が終わるまで何秒でも待ち、途中では打ち切らない", async () => {
+  vi.useFakeTimers();
+  try {
+    const composition = new Composition();
+    composition.start();
+    const ended = vi.fn();
+    const waiting = composition.ended().then(ended);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ended).not.toHaveBeenCalled();
+    expect(composition.active).toBe(true);
+    composition.end();
+    await waiting;
+    expect(ended).toHaveBeenCalledOnce();
+    expect(composition.active).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
-it("compositionend が届けば時間切れ処理を呼ばない", async () => {
-  let finish!: () => void;
-  const timedOut = vi.fn();
-  const waiting = waitForCompositionEnd(
-    () => true,
-    () => new Promise<void>((resolve) => {
-      finish = resolve;
-    }),
-    timedOut,
-    1_000,
-  );
-  finish();
-  await waiting;
-  expect(timedOut).not.toHaveBeenCalled();
+it("変換していなければ待たず、終わりの知らせが重なっても次の変換を終わらせない", async () => {
+  const composition = new Composition();
+  await composition.ended();
+  composition.start();
+  composition.end();
+  composition.end();
+  await composition.ended();
+  composition.start();
+  expect(composition.active).toBe(true);
+});
+
+it("変換に使われなかったキーだけを、変換が終わった印とみなす", () => {
+  expect(plainKey({ isComposing: false, keyCode: 65 })).toBe(true);
+  expect(plainKey({ isComposing: true, keyCode: 65 })).toBe(false);
+  expect(plainKey({ isComposing: false, keyCode: 229 })).toBe(false);
 });
 
 it("変換完了待ちが reject しても操作結果と holding を返す", async () => {

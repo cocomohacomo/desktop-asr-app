@@ -1344,6 +1344,35 @@ mod open_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 応答しない保存先から開いている途中でも、終了は待たされず、結果も反映しない。
+    #[test]
+    fn shutdown_does_not_wait_for_a_stuck_open() {
+        let (dir, handle, rx) = setup("shutdown");
+        let slow = project(&dir, "slow.vdoc", "遅い");
+        let (release, at_gate) = hold(&slow);
+        std::thread::scope(|scope| {
+            let opening = scope.spawn(|| {
+                handle.execute(Command::OpenProject {
+                    path: slow.clone(),
+                    discard_unsaved: Some(true),
+                })
+            });
+            at_gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            let started = std::time::Instant::now();
+            handle.shutdown();
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "{:?}",
+                started.elapsed()
+            );
+            release.send(()).unwrap();
+            assert_ne!(opening.join().unwrap(), CommandResult::Accepted);
+        });
+        assert_eq!(title_of(&rx), None);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 読み込みスレッドが異常終了しても枠は返り、何度でも開ける。
     #[test]
     fn panicking_loaders_do_not_use_up_the_workers() {

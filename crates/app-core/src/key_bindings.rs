@@ -10,7 +10,8 @@ use contract::{CommandResult, CoreEvent, KeyBinding, NoticeLevel, RejectCode};
 use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
-use crate::settings_file::{read_versioned, rejected, write_atomically};
+use crate::replacing::write_atomically;
+use crate::settings_file::{read_versioned, rejected};
 
 pub(crate) const KEY_BINDINGS: &str = "ui.keyBindings";
 

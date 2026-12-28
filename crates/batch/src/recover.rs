@@ -62,7 +62,7 @@ pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
     for job in db.jobs()? {
         match job.state {
             JobState::Running => {
-                report.kept.extend(discard_staging(&job).note(&job));
+                report.kept.extend(discard_staging(&job).note());
                 db.set_state(
                     &job.id,
                     JobState::Interrupted,
@@ -153,7 +153,7 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
         Some(Settled::Completed) => Ok(Resumed::Completed { partial }),
         Some(Settled::Unconfirmed(message)) => Ok(Resumed::Unconfirmed(message)),
         None => {
-            let kept = discard_staging(job).note(job);
+            let kept = discard_staging(job).note();
             db.set_state(
                 &job.id,
                 JobState::Interrupted,

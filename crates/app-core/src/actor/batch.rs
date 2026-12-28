@@ -836,26 +836,19 @@ impl Actor {
                 "認識の結果を公開し終えたことを確かめられていません。「再試行」で続きを行うか、結果を捨てることを確かめてから外してください。",
             );
         }
-        // 一時成果物を先に消す。消せなければ記録も残し、後でもう一度外せるようにする。
-        let mut note = None;
-        if job.state == JobState::Unconfirmed {
-            let discarded = batch::discard_staging(&job);
-            note = discarded.note(&job);
-            // 所有権不明 (Kept) も削除失敗 (Failed) も、記録を消す前に停止する。
-            // 通知だけ出して Job を消すと、再試行・追跡の手掛かりを失う。
-            if !matches!(discarded, batch::Discarded::Gone) {
-                return rejected(
-                    RejectCode::FileAccess,
-                    note.clone().unwrap_or_else(|| {
-                        "一時成果物を安全に片付けられないため、Job の記録を残しました。".into()
-                    }),
-                );
-            }
+        // 一時成果物を先に消す。残ったなら記録も残し（再試行と片付けの手掛かり）、そのファイルが無くなれば
+        // 外せることを知らせる。
+        let left = if job.state == JobState::Unconfirmed {
+            batch::discard_staging(&job).note()
+        } else {
+            None
+        };
+        if let Some(message) = left {
+            return rejected(
+                RejectCode::FileAccess,
+                format!("{message}そのファイルを消すか移すと、この処理を一覧から外せます。"),
+            );
         }
-        let mut outcome = Self::written(self.batch.db.as_ref().map(|db| db.remove(id)));
-        outcome
-            .1
-            .extend(note.map(|message| notice(NoticeLevel::Warning, "batchRestored", message)));
-        outcome
+        Self::written(self.batch.db.as_ref().map(|db| db.remove(id)))
     }
 }

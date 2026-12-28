@@ -1576,3 +1576,85 @@ fn 開くのをどの確認点でもやめられる() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 数の項目を 1 つずつ極端な値にする。どれも異常終了せず、開くか、理由を付けて断る。
+/// 開いたものは、もう一度保存しても異常終了しない（範囲の計算があふれない）。
+#[test]
+fn 数の項目が極端でも異常終了しない() {
+    fn numbers(value: &Value, at: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Number(_) => found.push(at.to_owned()),
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    numbers(item, &format!("{at}/{i}"), found);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    numbers(item, &format!("{at}/{key}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (dir, target) = saved("extreme");
+    let list = entries(&target);
+    let extremes = [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(u32::MAX),
+        serde_json::json!(i64::MAX),
+        serde_json::json!(u64::MAX - 1),
+        serde_json::json!(u64::MAX),
+        serde_json::json!(1.5e300),
+    ];
+    let (mut tried, mut opened) = (0, 0);
+    for (name, _, _) in list
+        .iter()
+        .filter(|(n, _, _)| Path::new(n).extension().is_some_and(|e| e == "json"))
+    {
+        let original = json(&list, name);
+        let mut places = Vec::new();
+        numbers(&original, "", &mut places);
+        for place in places {
+            for extreme in &extremes {
+                let mut changed: Entries = list.clone();
+                let mut file = original.clone();
+                *file.pointer_mut(&place).unwrap() = extreme.clone();
+                set_json(&mut changed, name, &file);
+                if name != "manifest.json" {
+                    fix_manifest(&mut changed);
+                }
+                let path = dir.join("extreme.vdoc");
+                write_entries(&path, &changed);
+                tried += 1;
+                let Ok(project) = open(&path) else { continue };
+                opened += 1;
+                // 画面へ渡せる大きさ（2^53 未満）の時刻・番号だけを受け入れる。
+                let doc = &project.document;
+                let positions = doc
+                    .chunks()
+                    .iter()
+                    .map(|c| c.range.end().0)
+                    .chain(doc.segments().iter().map(|s| s.range().end().0))
+                    .chain(doc.segments().iter().flat_map(|s| {
+                        let times = s.chars().iter().filter_map(|c| c.alignment);
+                        times.map(|t| t.end.unwrap_or(t.start).0)
+                    }))
+                    .chain(project.history.revisions.iter().map(|r| r.generation));
+                assert!(
+                    positions.max().unwrap() < 1 << 53,
+                    "{name}{place} = {extreme}"
+                );
+                let mut again = snapshot(None);
+                again.document = project.document.clone();
+                again.speakers = project.speakers.clone();
+                again.revision.history = project.history.clone();
+                again.revision.new_id = revision_id(9);
+                let _ = save(&dir.join("again.vdoc"), &again);
+            }
+        }
+    }
+    assert!(tried > 200 && opened > 0, "{tried} 件・{opened} 件");
+    let _ = std::fs::remove_dir_all(dir);
+}

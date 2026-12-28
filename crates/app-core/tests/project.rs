@@ -1726,3 +1726,172 @@ fn journaled_events_notify_the_shown_state_once_when_it_changes() {
         CoreEvent::StatusChanged { .. } | CoreEvent::ProjectChanged { .. }
     )));
 }
+
+/// 位置・範囲を受け取る操作は、極端な値でも異常終了せず、断るか収める。届いた知らせは画面へ渡せる。
+#[test]
+#[allow(clippy::too_many_lines)] // 操作の種類の一覧
+fn 位置の指定が極端でも異常終了しない() {
+    use contract::{
+        AssignSpeakerTarget, ChunkEdge, Id16, LoopMode, PlaybackMode, SamplePos, SampleSpan,
+        TextSpan,
+    };
+    let dir = dir("extreme-commands");
+    let mut core = recognized(&dir);
+    let target = dir.join("元.vdoc");
+    save_now(&mut core, target.to_str());
+    let (mut accepted, mut refused) = (0, 0);
+    for value in [
+        0,
+        1,
+        47_999,
+        48_000,
+        u64::from(u32::MAX),
+        (1 << 53) - 1,
+        u64::MAX,
+    ] {
+        let position = SamplePos(value);
+        let offset = u32::try_from(value).unwrap_or(u32::MAX);
+        for step in 0.. {
+            let opened = vdoc::open(&target).unwrap();
+            let track = AudioTrack::open(dir.join("会議.wav").to_str().unwrap()).unwrap();
+            let mut core = empty_core();
+            core.set_engine(EngineAvailability::Ready);
+            let _ = core.open_project(opened, Some(track), true);
+            let segment = |n: usize| Id16(core.document().segments()[n].id().to_string());
+            let base_doc_revision = core.revision();
+            let segment_id = segment(1);
+            let chunk_id = Id16(core.document().chunks()[0].id.to_string());
+            let at = TextPos {
+                segment_id: segment_id.clone(),
+                offset,
+            };
+            let from = TextPos {
+                segment_id: segment(0),
+                offset: 1,
+            };
+            let command = match step {
+                0 => Command::Seek { position },
+                1 => Command::SetLoopPoints {
+                    a: Some(SamplePos(1)),
+                    b: Some(position),
+                },
+                2 => Command::SetLoopPoints {
+                    a: Some(position),
+                    b: Some(SamplePos(u64::MAX)),
+                },
+                3 => Command::PlayFromText {
+                    at,
+                    loop_mode: LoopMode::Segment,
+                },
+                4 => Command::LocateText { at },
+                5 => Command::ReRecognizeRange {
+                    from: SamplePos(0),
+                    to: position,
+                },
+                6 => Command::ReRecognizeRange {
+                    from: position,
+                    to: SamplePos(u64::MAX),
+                },
+                7 => Command::TrimAudio {
+                    keep: Some(SampleSpan {
+                        start: SamplePos(0),
+                        end: position,
+                    }),
+                },
+                8 => Command::TrimAudio {
+                    keep: Some(SampleSpan {
+                        start: position,
+                        end: SamplePos(u64::MAX),
+                    }),
+                },
+                9 | 10 => Command::MoveChunkBoundary {
+                    base_doc_revision,
+                    chunk_id,
+                    edge: if step == 9 {
+                        ChunkEdge::Start
+                    } else {
+                        ChunkEdge::End
+                    },
+                    to: position,
+                },
+                11 => Command::MoveSegmentBoundary {
+                    base_doc_revision,
+                    segment_id: segment(0),
+                    to: position,
+                },
+                12 => Command::SplitSegment {
+                    base_doc_revision,
+                    at,
+                },
+                13 => Command::BreakParagraph {
+                    base_doc_revision,
+                    at,
+                    speakers: None,
+                },
+                14 => Command::ExtractChunk {
+                    base_doc_revision,
+                    from,
+                    to: at,
+                },
+                15 => Command::ReRecognizeSelection {
+                    base_doc_revision,
+                    from,
+                    to: at,
+                },
+                16 => Command::AssignSpeaker {
+                    base_doc_revision,
+                    target: AssignSpeakerTarget::SpanAt { at },
+                    speaker_id: None,
+                },
+                17 => Command::CommitSegmentEdit {
+                    base_doc_revision,
+                    ops: vec![TextOp::Insert {
+                        at,
+                        text: "字".into(),
+                    }],
+                },
+                18 => Command::CommitSegmentEdit {
+                    base_doc_revision,
+                    ops: vec![TextOp::Replace {
+                        range: TextSpan {
+                            start: from,
+                            end: at,
+                        },
+                        text: "字".into(),
+                    }],
+                },
+                19 => Command::CommitSegmentEdit {
+                    base_doc_revision,
+                    ops: vec![TextOp::Paragraphs {
+                        segment_id,
+                        starts: vec![offset],
+                    }],
+                },
+                20 => Command::CommitSegmentEdit {
+                    base_doc_revision: value,
+                    ops: Vec::new(),
+                },
+                _ => break,
+            };
+            let (result, mut events) = core.execute(&command);
+            if result == CommandResult::Accepted {
+                accepted += 1;
+            } else {
+                refused += 1;
+            }
+            // 続けて鳴らしても、位置の計算はあふれない。
+            events.extend(
+                core.execute(&Command::SetPlaybackMode {
+                    mode: PlaybackMode::Playing,
+                })
+                .1,
+            );
+            for event in &events {
+                serde_json::to_string(event)
+                    .unwrap_or_else(|e| panic!("{command:?}: 画面へ渡せない: {e}"));
+            }
+        }
+    }
+    assert!(accepted > 20 && refused > 50, "{accepted}・{refused}");
+    let _ = std::fs::remove_dir_all(dir);
+}

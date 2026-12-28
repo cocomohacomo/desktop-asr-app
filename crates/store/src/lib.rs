@@ -185,7 +185,7 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
         check_text(reading, "読み")?;
         if !reading.chars().all(is_kana) {
             return Err(StoreError::Invalid(format!(
-                "読みはひらがなかカタカナで書きます: 「{}」（{reading}）",
+                "読みはひらがなかカタカナで書きます: 「{}」（読み「{reading}」）",
                 term.term
             )));
         }

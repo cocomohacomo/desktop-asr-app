@@ -175,4 +175,24 @@ describe("closeRequestHandler", () => {
     expect(commit).toHaveBeenCalledTimes(2);
     expect(confirm).toHaveBeenCalledOnce();
   });
+
+  it("文書に入れる処理が終わらなくても、もう一度閉じれば確かめて終了できる", async () => {
+    vi.useFakeTimers();
+    try {
+      const { request, warn, confirm } = setup(vi.fn(() => new Promise<boolean>(() => {})));
+      const first = request();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(warn).toHaveBeenCalledOnce();
+      const second = request();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await second;
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -3,11 +3,14 @@
 //! 一時成果物の名前が記録にあっても、今そこにあるファイルが自分のものとは限らない（終わった後や落ちた後に、
 //! ほかのアプリや利用者が置き換えたかもしれない）。中身が同じでも同じ。確かめられないファイルは残して知らせる。
 
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::Job;
 use crate::identity::stamp;
+
+/// 動かした先のファイル名（[`workspace`] の中）。
+const ASIDE: &str = "staged";
 
 /// [`discard_staging`] の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,81 +19,133 @@ pub enum Discarded {
     Gone,
     /// 自分のものと確かめられないファイルがあるので残した（その場所）。
     Kept(PathBuf),
-    /// 自分のものだが消せない（理由）。
-    Failed(String),
+    /// 消せない（今の場所と理由）。
+    Failed(PathBuf, String),
 }
 
 impl Discarded {
     /// 利用者に知らせること（消したなら無い）。
-    pub fn note(&self, job: &Job) -> Option<String> {
+    pub fn note(&self) -> Option<String> {
         match self {
             Self::Gone => None,
             Self::Kept(path) => Some(format!(
                 "一時ファイル {} は、このアプリが作ったものと確かめられないため残しました。要らなければ消してください。",
                 path.display()
             )),
-            Self::Failed(reason) => Some(format!(
+            Self::Failed(path, reason) => Some(format!(
                 "一時ファイル {} を消せません（{reason}）。要らなければ消してください。",
-                job.staging_path.as_deref().unwrap_or_default()
+                path.display()
             )),
         }
     }
 }
 
-/// Job の一時成果物を消す。
-pub fn discard_staging(job: &Job) -> Discarded {
-    discard(job, || {})
+/// 片付けの途中の地点（試験で、割り込みと強制終了を起こす）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// 自分のものと確かめた直後。
+    Checked,
+    /// 動かす先のフォルダを作った直後。
+    Prepared,
+    /// 動かした直後（もう一度確かめる前）。
+    Moved,
+    /// もう一度確かめた直後（消す・元へ戻す前）。
+    Rechecked,
+    /// 消した・元へ戻した直後（フォルダが残っている）。
+    Settled,
 }
 
-/// `before_move` は、確かめてから動かすまでの間に起きること（試験用）。
-fn discard(job: &Job, before_move: impl FnOnce()) -> Discarded {
+/// Job の一時成果物を消す。前の片付けの途中で強制終了して残ったものも片付ける。
+pub fn discard_staging(job: &Job) -> Discarded {
+    discard(job, &mut |_| false)
+}
+
+/// `stop` が true を返した地点で、何も片付けずに止める（試験用。強制終了の代わり）。
+fn discard(job: &Job, stop: &mut dyn FnMut(Step) -> bool) -> Discarded {
     let Some(staging) = job.staging_path.as_deref().map(Path::new) else {
         return Discarded::Gone;
     };
+    let mut left = Discarded::Gone;
+    for workspace in leftovers(job, staging) {
+        let result = clear(job, &workspace, staging, stop);
+        if result != Discarded::Gone {
+            left = result;
+        }
+    }
+    let failed = |e: &std::io::Error| Discarded::Failed(staging.to_path_buf(), e.to_string());
     match std::fs::symlink_metadata(staging) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Discarded::Gone,
-        Err(e) => return Discarded::Failed(e.to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return left,
+        Err(e) => return failed(&e),
         Ok(_) => {}
     }
     if !is_ours(job, staging) {
         return Discarded::Kept(staging.to_path_buf());
     }
-    before_move();
-
-    // 検証済みファイルを、出力先と同じボリューム上の専用ディレクトリへ移す。
-    // TempDir は Unix で 0700、名前はランダムで、移動先は persist_noclobber で予約する。
-    // これにより共有ディレクトリ上の aside 名を第三者に先取り・差し替えられる経路を閉じる。
-    let workspace = match aside_workspace(staging) {
+    if stop(Step::Checked) {
+        return stopped(staging);
+    }
+    // 確かめてから消すまでに置き換えられても消さないよう、ほかから使われない場所に移してから
+    // もう一度確かめる。
+    let workspace = match workspace(job, staging) {
         Ok(workspace) => workspace,
-        Err(e) => return Discarded::Failed(e.to_string()),
+        Err(e) => return failed(&e),
     };
-    let aside = workspace.path().join("staged");
-    let source = match tempfile::TempPath::try_from_path(staging) {
-        Ok(source) => source,
-        Err(e) => return Discarded::Failed(e.to_string()),
+    if stop(Step::Prepared) {
+        return stopped(staging);
+    }
+    // 作ったばかりの専用のフォルダの中なので、上書きするものは無い（上書きしない名前の変更は、
+    // 使えないファイルシステムがある）。
+    if let Err(e) = std::fs::rename(staging, workspace.join(ASIDE)) {
+        let _ = std::fs::remove_dir(&workspace);
+        return if e.kind() == ErrorKind::NotFound {
+            left
+        } else {
+            failed(&e)
+        };
+    }
+    if stop(Step::Moved) {
+        return stopped(staging);
+    }
+    match clear(job, &workspace, staging, stop) {
+        Discarded::Gone => left,
+        result => result,
+    }
+}
+
+fn stopped(staging: &Path) -> Discarded {
+    Discarded::Failed(staging.to_path_buf(), "障害注入".into())
+}
+
+/// `workspace` に移したファイルを、自分のものなら消し、そうでなければ元の名前へ戻す。
+/// フォルダは空になったときだけ消す（中身ごとは消さない）。
+fn clear(
+    job: &Job,
+    workspace: &Path,
+    staging: &Path,
+    stop: &mut dyn FnMut(Step) -> bool,
+) -> Discarded {
+    let aside = workspace.join(ASIDE);
+    let ours = is_ours(job, &aside);
+    if stop(Step::Rechecked) {
+        return stopped(staging);
+    }
+    let result = if ours {
+        match std::fs::remove_file(&aside) {
+            Ok(()) => Discarded::Gone,
+            Err(e) => Discarded::Failed(put_back(&aside, staging), e.to_string()),
+        }
+    } else {
+        match std::fs::symlink_metadata(&aside) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Discarded::Gone,
+            Err(e) => Discarded::Failed(aside, e.to_string()),
+            Ok(_) => Discarded::Kept(put_back(&aside, staging)),
+        }
     };
-    if let Err(failed) = source.persist_noclobber(&aside) {
-        let reason = failed.error.to_string();
-        let _ = failed.path.keep();
-        return Discarded::Failed(reason);
+    if stop(Step::Settled) {
+        return stopped(staging);
     }
-    if !is_ours(job, &aside) {
-        let kept = put_back(&aside, staging);
-        if kept.as_path() != staging {
-            let _ = workspace.keep();
-        }
-        return Discarded::Kept(kept);
-    }
-    match std::fs::remove_file(&aside) {
-        Ok(()) => Discarded::Gone,
-        Err(e) => {
-            let kept = put_back(&aside, staging);
-            if kept.as_path() != staging {
-                let _ = workspace.keep();
-            }
-            Discarded::Failed(format!("{} ({e})", kept.display()))
-        }
-    }
+    let _ = std::fs::remove_dir(workspace);
+    result
 }
 
 /// 書き終えたときの印と同じか、公開先と同じファイル（ハードリンク）。後者は名前が 1 つ減るだけ。
@@ -105,24 +160,48 @@ fn is_ours(job: &Job, path: &Path) -> bool {
             .is_some_and(|target| same_file::is_same_file(path, target).unwrap_or(false))
 }
 
-/// 出力先と同じボリュームに作る、専用の作業場所。
-fn aside_workspace(staging: &Path) -> io::Result<tempfile::TempDir> {
-    let parent = staging
+fn parent(staging: &Path) -> &Path {
+    staging
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".batch-discard-");
+        .unwrap_or_else(|| Path::new("."))
+}
 
-    // TempDir の既定値は umask に左右されるため、作成時点で 0700 を指定する。
-    // 作成後 chmod では、その間に他ユーザーから閲覧できる窓が生じる。
+/// 動かす先のフォルダの名前の始まり。強制終了で残っても、どの Job のものか分かる。
+fn workspace_prefix(job: &Job) -> String {
+    format!(".{}.discard-", job.id)
+}
+
+/// 一時成果物と同じ場所（同じボリューム）に作る、専用のフォルダ。
+/// Unix ではほかの利用者から使えない（作成時から 0700）。Windows では出力先の権限を引き継ぐ。
+fn workspace(job: &Job, staging: &Path) -> std::io::Result<PathBuf> {
+    let prefix = workspace_prefix(job);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
+    // 中身ごと消す後始末は使わない（元へ戻せなかったファイルを失わない）。
+    Ok(builder.tempdir_in(parent(staging))?.keep())
+}
 
-    builder.tempdir_in(parent)
+/// 前の片付けの途中で強制終了して残ったフォルダ。フォルダを読めなければ探さない（害は無い）。
+/// 同じ名前のフォルダをほかの利用者が作っていても、消すのは自分のものと確かめたファイルだけ。
+fn leftovers(job: &Job, staging: &Path) -> Vec<PathBuf> {
+    let prefix = workspace_prefix(job);
+    let Ok(entries) = std::fs::read_dir(parent(staging)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// 元の名前へ戻す。その間に同じ名前のファイルができていれば上書きせず、移した先に残す。今の場所を返す。
@@ -205,10 +284,91 @@ mod tests {
         }
     }
 
+    /// 確かめてから動かすまでの間に `act` が起きたときの結果。
+    fn interrupted_by(c: &Case, act: impl Fn()) -> Discarded {
+        discard(&c.job, &mut |step| {
+            if step == Step::Checked {
+                act();
+            }
+            false
+        })
+    }
+
+    #[test]
+    fn a_file_removed_after_the_check_is_gone() {
+        let c = case("vanished");
+        let discarded = interrupted_by(&c, || std::fs::remove_file(&c.staging).unwrap());
+        assert_eq!(discarded, Discarded::Gone);
+        assert_eq!(names(&c.dir), Vec::<String>::new());
+        std::fs::remove_dir_all(c.dir).unwrap();
+    }
+
+    const STEPS: [Step; 5] = [
+        Step::Checked,
+        Step::Prepared,
+        Step::Moved,
+        Step::Rechecked,
+        Step::Settled,
+    ];
+
+    #[test]
+    fn a_crash_at_any_step_is_finished_the_next_time() {
+        for at in STEPS {
+            let c = case("crash-own");
+            let crashed = discard(&c.job, &mut |step| step == at);
+            assert!(matches!(crashed, Discarded::Failed(..)), "{at:?}");
+            assert_eq!(discard_staging(&c.job), Discarded::Gone, "{at:?}");
+            assert_eq!(names(&c.dir), Vec::<String>::new(), "{at:?}");
+            std::fs::remove_dir_all(c.dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_crash_never_loses_a_file_put_there_by_others() {
+        for at in STEPS {
+            for reoccupied in [false, true] {
+                let c = case("crash-other");
+                discard(&c.job, &mut |step| {
+                    if step == Step::Checked {
+                        replace(&c.staging, "ほかのファイル");
+                    }
+                    step == at
+                });
+                // 落ちた後に、元の名前にさらに別のファイルができた。
+                let again = reoccupied && !c.staging.exists();
+                if again {
+                    std::fs::write(&c.staging, "さらに別").unwrap();
+                }
+                assert!(
+                    matches!(discard_staging(&c.job), Discarded::Kept(_)),
+                    "{at:?}"
+                );
+                let mut texts = Vec::new();
+                for entry in std::fs::read_dir(&c.dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    let file = if path.is_dir() {
+                        path.join(ASIDE)
+                    } else {
+                        path
+                    };
+                    texts.push(std::fs::read_to_string(file).unwrap());
+                }
+                texts.sort();
+                let mut want = vec!["ほかのファイル"];
+                if again {
+                    want.push("さらに別");
+                }
+                want.sort_unstable();
+                assert_eq!(texts, want, "{at:?}");
+                std::fs::remove_dir_all(c.dir).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_file_replaced_after_the_check_is_put_back() {
         let c = case("race");
-        let discarded = discard(&c.job, || replace(&c.staging, "成果物"));
+        let discarded = interrupted_by(&c, || replace(&c.staging, "成果物"));
         assert_eq!(discarded, Discarded::Kept(c.staging.clone()));
         assert_eq!(std::fs::read_to_string(&c.staging).unwrap(), "成果物");
         assert_eq!(names(&c.dir), ["staged"]);
@@ -232,14 +392,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let c = case("private-workspace");
-        let workspace = aside_workspace(&c.staging).unwrap();
-        let mode = std::fs::metadata(workspace.path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        let workspace = workspace(&c.job, &c.staging).unwrap();
+        let mode = std::fs::metadata(&workspace).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        drop(workspace);
         std::fs::remove_dir_all(c.dir).unwrap();
     }
 

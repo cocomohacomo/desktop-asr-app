@@ -2,6 +2,8 @@
 //!
 //! 配布ビルドの Windows には標準エラーが無いので、ASR を使えない理由・エラーの通知・断られた操作を
 //! ファイルに残す。PC の外へは送らない。本文・音声・辞書の中身は書かない（通知の文面とコードだけ）。
+//! 文面の「」の中には、利用者の用語・話者名・文書の名前が入りうるので伏せる。
+//! 保存や読み込みの失敗を調べるのに要るので、ファイルの場所は書く。
 //! 1 MB を超えたら `desktop-asr.log.1` へ回す（1 世代だけ残す）。
 
 use std::fs::{File, OpenOptions};
@@ -70,13 +72,16 @@ pub fn event(event: &CoreEvent, seen: &mut Vec<String>) {
             level: level @ (NoticeLevel::Warning | NoticeLevel::Error),
             code,
             message,
-        } => log(&format!("notice {level:?} {code}: {message}")),
+        } => log(&format!(
+            "notice {level:?} {code}: {}",
+            without_names(message)
+        )),
         CoreEvent::StatusChanged { status } => {
             // 状態の問題は変わったときだけ書く。
             let now: Vec<String> = status
                 .issues
                 .iter()
-                .map(|i| format!("{:?} {}: {}", i.level, i.code, i.message))
+                .map(|i| format!("{:?} {}: {}", i.level, i.code, without_names(&i.message)))
                 .collect();
             for issue in now.iter().filter(|i| !seen.contains(i)) {
                 log(&format!("issue {issue}"));
@@ -90,8 +95,36 @@ pub fn event(event: &CoreEvent, seen: &mut Vec<String>) {
 /// 断られた操作を書く（操作の種類と理由だけ。引数は書かない）。
 pub fn rejected(command: &str, result: &CommandResult) {
     if let CommandResult::Rejected { code, message } = result {
-        log(&format!("rejected {command}: {code:?} {message}"));
+        log(&format!(
+            "rejected {command}: {code:?} {}",
+            without_names(message)
+        ));
     }
+}
+
+/// 「」の中を伏せる。閉じていなければ、そこから先をすべて伏せる。
+fn without_names(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut depth = 0_usize;
+    for c in message.chars() {
+        match c {
+            '「' => {
+                if depth == 0 {
+                    out.push_str("「…");
+                }
+                depth += 1;
+            }
+            '」' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    out.push(c);
+                }
+            }
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// UNIX 時刻（秒）を `YYYY-MM-DDTHH:MM:SSZ` にする。
@@ -118,7 +151,22 @@ fn utc(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::utc;
+    use super::{utc, without_names};
+
+    #[test]
+    fn 利用者の言葉はログに書かない() {
+        assert_eq!(
+            without_names("同じ用語が 2 回あります: 「山田「仮」太郎」（読み「やまだ」）"),
+            "同じ用語が 2 回あります: 「…」（読み「…」）"
+        );
+        assert_eq!(
+            without_names("用語「閉じない 山田"),
+            "用語「…",
+            "閉じていなければ残りも伏せる"
+        );
+        let plain = "開けません: C:\\文書\\a.vdoc（os error 5）";
+        assert_eq!(without_names(plain), plain, "場所と理由は残す");
+    }
 
     #[test]
     fn 日時の書式() {

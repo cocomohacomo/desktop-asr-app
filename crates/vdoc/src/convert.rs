@@ -174,8 +174,13 @@ fn id(value: &str, what: &str) -> VdocResult<Id16> {
     Id16::parse(value).map_or_else(|| reference(format!("{what}のIDが不正です: {value:?}")), Ok)
 }
 
+/// 時刻（サンプル位置）と通し番号の上限。画面へ渡す数（JavaScript の `number`）で誤差なく表せる最大値で、
+/// 48 kHz で約 5,900 年。これより大きい値は壊れたファイルにしか無く、開くと画面へ渡せない。
+pub(crate) const MAX_NUMBER: u64 = (1 << 53) - 1;
+
 fn range(start: u64, end: u64, what: &str, id: &str) -> VdocResult<SampleRange> {
-    SampleRange::new(start, end).map_or_else(
+    let valid = SampleRange::new(start, end).filter(|_| end <= MAX_NUMBER);
+    valid.map_or_else(
         || reference(format!("{what} {id} の時間範囲が不正です: {start}〜{end}")),
         Ok,
     )
@@ -252,7 +257,8 @@ fn segment_of(
     if let Some(times) = times {
         let mut seen = HashSet::new();
         for t in times {
-            if t.index >= chars.len() || !seen.insert(t.index) || t.end.is_some_and(|e| e < t.start)
+            let end = t.end.unwrap_or(t.start);
+            if t.index >= chars.len() || !seen.insert(t.index) || end < t.start || end > MAX_NUMBER
             {
                 return reference(format!("発話 {} の文字時刻が不正です。", dto.id));
             }

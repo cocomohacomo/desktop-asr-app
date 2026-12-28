@@ -19,8 +19,7 @@ export async function heldOperation<T>(
     try {
       await composed();
     } catch (error) {
-      // 本文操作の結果と入力欄の退避を返し、呼び出し側が入力・キャレットを復元できるようにする。
-      console.error("入力変換の完了待ちに失敗しました", error);
+      console.error("変換が終わるのを待てませんでした", error);
     }
     return result;
   } finally {
@@ -28,32 +27,40 @@ export async function heldOperation<T>(
   }
 }
 
-
 /**
- * IME の完了通知を待つ。WebView が compositionend を送らない場合も、
- * 上限時間で待機を解き、呼び出し側に入力欄の退避を続けさせる。
+ * 隠し欄の変換の状態と、終わるのを待つ処理。
+ *
+ * 時間では打ち切らない。長い文の変換や候補選びは何秒もかかり、途中で欄を移すと、打ちかけの読みが
+ * そのまま確定してしまう。終わりの知らせ（compositionend）が届かないときは、ほかの出来事
+ * （変換でないキー・フォーカスを失う・画面が外れる）で終わったと分かるので、そこで `end` を呼ぶ。
  */
-export async function waitForCompositionEnd(
-  isComposing: () => boolean,
-  wait: () => Promise<void>,
-  onTimeout: () => void,
-  timeoutMs = 5_000,
-): Promise<void> {
-  if (!isComposing()) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  try {
-    await Promise.race([
-      wait(),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+export class Composition {
+  private composing = false;
+  private waiting: (() => void)[] = [];
+
+  /** 変換している。 */
+  get active(): boolean {
+    return this.composing;
   }
-  if (timedOut) onTimeout();
+
+  start(): void {
+    this.composing = true;
+  }
+
+  /** 終わった（何度呼んでもよい）。 */
+  end(): void {
+    this.composing = false;
+    for (const resume of this.waiting.splice(0)) resume();
+  }
+
+  /** 変換が終わるまで待つ。変換していなければすぐ返る。 */
+  ended(): Promise<void> {
+    if (!this.composing) return Promise.resolve();
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+}
+
+/** 変換に使われなかったキー（変換中のキーは `isComposing` か 229 で届く）。 */
+export function plainKey(event: { isComposing: boolean; keyCode: number }): boolean {
+  return !event.isComposing && event.keyCode !== 229;
 }

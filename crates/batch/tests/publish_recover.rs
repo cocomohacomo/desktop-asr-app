@@ -501,3 +501,95 @@ fn 次の_job_は待機か中断のうち投入が最も早いもの() {
     db.start(&ids[3]).unwrap();
     assert_eq!(next(&db), None);
 }
+
+/// 0.2.0 が作った表（変えない）。
+const TABLES_0_2_0: &str = "
+CREATE TABLE jobs (
+    id             TEXT PRIMARY KEY NOT NULL,
+    seq            INTEGER NOT NULL,
+    input_path     TEXT NOT NULL,
+    input_size     INTEGER NOT NULL,
+    input_modified INTEGER NOT NULL,
+    input_file_id  TEXT,
+    fingerprint    TEXT NOT NULL,
+    content_sha256 TEXT,
+    output_dir     TEXT NOT NULL,
+    state          TEXT NOT NULL,
+    stage          TEXT,
+    done           INTEGER NOT NULL DEFAULT 0,
+    total          INTEGER NOT NULL DEFAULT 0,
+    error          TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    staging_path   TEXT,
+    output_path    TEXT,
+    output_size    INTEGER,
+    output_sha256  TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+PRAGMA user_version = 1;
+";
+
+/// 0.2.0 の記録を開いて回復でき、その後も 0.2.0 が読み書きできる形のまま。0.2.0 が足した Job も扱える。
+#[test]
+fn 前の版_0_2_0_と行き来しても_job_を失わない() {
+    let dir = dir("from-0-2-0");
+    let db_path = dir.join("batch.db");
+    let old = rusqlite::Connection::open(&db_path).unwrap();
+    old.execute_batch(TABLES_0_2_0).unwrap();
+    let add = |id: &str, seq: i64, state: &str| {
+        old.execute(
+            "INSERT INTO jobs (id, seq, input_path, input_size, input_modified, fingerprint, \
+             output_dir, state, created_at, updated_at) VALUES (?1, ?2, ?1, 1, 0, 'f', ?3, ?4, '', '')",
+            rusqlite::params![id, seq, dir.to_string_lossy(), state],
+        )
+        .unwrap();
+    };
+    let states = [
+        ("queued", JobState::Queued),
+        ("running", JobState::Interrupted),
+        ("publishing", JobState::Interrupted),
+        ("completed", JobState::Failed),
+        ("failed", JobState::Failed),
+        ("interrupted", JobState::Interrupted),
+        ("cancelled", JobState::Cancelled),
+        ("needsInput", JobState::NeedsInput),
+        // これより新しい版の知らない状態は、動かさない。
+        ("futureState", JobState::Failed),
+    ];
+    for (seq, (state, _)) in (1..).zip(&states) {
+        add(state, seq, state);
+    }
+    // 処理中だった Job の一時成果物: 印が無いので、消さずに知らせる。
+    let staging = dir.join("staged");
+    std::fs::write(&staging, "途中").unwrap();
+    old.execute(
+        "UPDATE jobs SET staging_path = ?1 WHERE id = 'running'",
+        [staging.to_string_lossy()],
+    )
+    .unwrap();
+
+    let db = JobDb::open(&db_path).unwrap();
+    let report = recover(&db).unwrap();
+    assert_eq!(report.kept.len(), 1);
+    assert!(staging.exists());
+    for (id, want) in &states {
+        assert_eq!(db.job(id).unwrap().unwrap().state, *want, "{id}");
+    }
+    drop(db);
+
+    // 0.2.0 に戻す: 版が同じで、知っている列と状態だけで読める。列を並べた書き込みもできる。
+    let version: u32 = old
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    add("added", 100, "queued");
+
+    let db = JobDb::open(&db_path).unwrap();
+    assert_eq!(db.jobs().unwrap().len(), states.len() + 1);
+    let added = db.job("added").unwrap().unwrap();
+    assert_eq!((added.state, added.staging_id), (JobState::Queued, None));
+    drop((db, old));
+    std::fs::remove_dir_all(dir).unwrap();
+}

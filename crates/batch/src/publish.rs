@@ -257,9 +257,7 @@ pub(crate) fn settle(
         );
         return Ok(Settled::Unconfirmed(keep(db, job_id, &reason)));
     }
-    let note = db
-        .job(job_id)?
-        .and_then(|job| discard_staging(&job).note(&job));
+    let note = db.job(job_id)?.and_then(|job| discard_staging(&job).note());
     if fault == Some(Fault::AfterUnstage) {
         return Err(BatchError("障害注入: 一時成果物を消した直後".into()));
     }
