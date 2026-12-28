@@ -772,3 +772,39 @@ fn 時刻のある文字が無い発話も_文字の割合でchunkごと分け�
         assert_eq!(chunk_starts(&core).len(), 2);
     }
 }
+
+/// Web会議で 2 人が同時に話した所を認識し直しても、その発話を話した側の文だけを使う。
+#[test]
+fn web_会議の発話には_同時に話したもう片方の側の文を混ぜない() {
+    let mut core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    core.set_engine(EngineAvailability::Ready);
+    let samples = vec![0.0_f32; RATE as usize * 4];
+    let mut track = AudioTrack::from_16k_mono("/tmp/a.wav", samples.into());
+    track.channels = 2;
+    core.import_audio(track);
+    let side = |channel, text: &str, start| AsrEvent {
+        channel,
+        speaker: Some(["microphone", "spk_0"][usize::try_from(channel).unwrap()].into()),
+        ..spoken(text, start)
+    };
+    let (job, _, _) = core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(side(0, "あいうえおかきくけこ", 0.0)));
+    core.apply_delivery(Delivery::Event(side(1, "さしすせそ", 0.5)));
+    core.finish_job(job.id, None);
+
+    enter(&mut core, 0, 4);
+    let (job, _) = start(&mut core).unwrap();
+    core.apply_delivery(Delivery::Event(side(1, "サシ", 0.5)));
+    core.apply_delivery(Delivery::Event(side(0, "アイウエ", 0.0)));
+    core.finish_job(job, None);
+    assert!(
+        texts(&core).contains(&"アイウエ".to_owned()),
+        "{:?}",
+        texts(&core)
+    );
+    assert!(texts(&core).iter().all(|t| !t.contains("サシ")));
+}

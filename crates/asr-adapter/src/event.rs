@@ -60,6 +60,9 @@ impl EventKind {
     }
 }
 
+/// マイクの話者の話者 ID。[`crate::LiveEngine::set_next_meeting`] のセッションで、マイクのチャンネルに付く。
+pub const MICROPHONE_SPEAKER: &str = "microphone";
+
 /// 1件のイベント。時刻はライブラリのセッション軸の秒。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsrEvent {

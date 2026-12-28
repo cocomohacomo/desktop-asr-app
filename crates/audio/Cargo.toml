@@ -17,6 +17,8 @@ crc32fast = "1.5"
 # 既定（WAV・FLAC・Ogg Vorbis 等）に加え、会議録音で多い MP3・AAC（m4a）・ALAC を読む。
 symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "alac"] }
 rubato = "5.1"
+# rubato が使うものと同じ FFT（src/echo.rs）。
+realfft = "3.5"
 cpal = { version = "0.18", optional = true }
 rtrb = { version = "0.4", optional = true }
 

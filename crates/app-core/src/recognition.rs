@@ -14,7 +14,7 @@ use audio::AudioSource;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats};
+use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats, MICROPHONE_SPEAKER};
 use contract::{
     AudioInfo, CommandResult, CoreEvent, Id16, NoticeLevel, PartialView, RejectCode, SamplePos,
 };
@@ -63,6 +63,9 @@ pub trait Recognizer: Send + Sync {
     fn set_next_input_mode(&self, mode: &str) {
         let _ = mode;
     }
+    /// 次の `new_session` だけ、Web会議の音声（チャンネル 0 がマイク、1 が PC の音）として認識する。
+    /// マイクの発話の話者 ID は [`asr_adapter::MICROPHONE_SPEAKER`] になる。
+    fn set_next_meeting(&self) {}
     /// 録音から多チャンネル（インターリーブ）を渡す。待ち方は [`Self::feed_live`] と同じ。
     fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.feed_live(mix_down(&interleaved, channels))
@@ -151,6 +154,10 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn set_next_input_mode(&self, mode: &str) {
         asr_adapter::LiveEngine::set_next_input_mode(self, mode);
+    }
+
+    fn set_next_meeting(&self) {
+        asr_adapter::LiveEngine::set_next_meeting(self);
     }
 
     fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
@@ -343,6 +350,9 @@ pub struct RecognitionState {
     /// 発話の文字だけを差し替える再認識（分けた発話・選んだ範囲）。
     pub(crate) text: crate::text_recognition::TextRecognitions,
 }
+
+/// Web会議のマイクの話者に付ける名前。
+const MICROPHONE_NAME: &str = "マイク";
 
 impl RecognitionState {
     pub(crate) fn speaker_of(&self, label: &str) -> Option<SpeakerId> {
@@ -596,7 +606,7 @@ impl Core {
                 unplaced.push(label);
                 continue;
             };
-            if !spoken.named {
+            if !spoken.named && label != MICROPHONE_SPEAKER {
                 self.recognition.session_labels.push(label.clone());
             }
             self.recognition.speakers.push((label, speaker));
@@ -986,6 +996,14 @@ impl Core {
         }
     }
 
+    /// 文書にいる、Web会議のマイクの話者（名前を変えていなければ見つかる）。
+    pub(crate) fn microphone_speaker(&self) -> Option<SpeakerId> {
+        self.recognition.speaker_of(MICROPHONE_SPEAKER).or_else(|| {
+            let mut speakers = self.speakers().iter();
+            speakers.find(|s| s.name == MICROPHONE_NAME).map(|s| s.id)
+        })
+    }
+
     pub(crate) fn speaker_for(
         &mut self,
         label: Option<&str>,
@@ -995,20 +1013,36 @@ impl Core {
         if let Some(id) = self.recognition.speaker_of(label) {
             return Some(id);
         }
+        let microphone = label == MICROPHONE_SPEAKER;
+        if microphone && let Some(id) = self.microphone_speaker() {
+            // 続きの認識・開き直した文書でも同じ人。
+            self.recognition.speakers.push((label.to_owned(), id));
+            return Some(id);
+        }
         let taken: Vec<SpeakerId> = self.speakers().iter().map(|s| s.id).collect();
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
         // 続きから始めたときは、止める前の話者と同じ名前にしない。
-        let mut number = self.recognition.speakers.len() + 1;
+        let known = &self.recognition.speakers;
+        let mut number = known
+            .iter()
+            .filter(|(label, _)| label != MICROPHONE_SPEAKER)
+            .count()
+            + 1;
         while crate::speakers::number_taken(self.speakers(), number) {
             number += 1;
         }
         self.recognition.speakers.push((label.to_owned(), id));
-        if name.is_none() {
+        if name.is_none() && !microphone {
             self.recognition.session_labels.push(label.to_owned());
         }
+        let name = match name {
+            _ if microphone => MICROPHONE_NAME.to_owned(),
+            Some(name) => name.to_owned(),
+            None => format!("話者{number}"),
+        };
         self.add_speaker(SpeakerEntry {
             id,
-            name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
+            name,
             role: None,
         });
         Some(id)

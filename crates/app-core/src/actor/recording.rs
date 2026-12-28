@@ -40,8 +40,8 @@ impl Actor {
             .clone()
             .filter(|_| self.core.engine_usable())
             .filter(|r| {
-                if let Some(mode) = self.core.recording_input_mode() {
-                    r.set_next_input_mode(mode);
+                if self.core.recognizes_recording_as_meeting() {
+                    r.set_next_meeting();
                 }
                 match r.new_session() {
                     Ok(()) => true,
@@ -99,41 +99,29 @@ impl Actor {
             meeting: self.core.input_is_meeting(),
         };
         let sender = self.sender.clone();
-        let feed = recognizer.clone();
-        let lost_sender = self.sender.clone();
-        let lost_metrics = Arc::clone(&self.asr_metrics);
-        // 渡せなかった音声は録音ごとにまとめ、最初の 1 回だけ知らせる（通知であふれさせない）。
-        // 区間（録音のフレーム位置）を記録し、録音の後で自動で再認識する。
-        let mut lost_reported = false;
+        let echo = Arc::new(Mutex::new(
+            (channels == 2 && self.core.recognizes_recording_as_meeting())
+                .then(audio::EchoRemover::new),
+        ));
+        self.echo = Some(Arc::clone(&echo));
         let lost_ranges = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
         self.lost_input = Some(Arc::clone(&lost_ranges));
-        let rate = u64::from(source.sample_rate());
-        let mut fed16 = 0u64;
+        let feed = RecordingFeed {
+            recognizer: recognizer.clone(),
+            channels,
+            echo,
+            rate: u64::from(source.sample_rate()),
+            fed16: 0,
+            lost_ranges,
+            lost_reported: false,
+            sender: self.sender.clone(),
+            metrics: Arc::clone(&self.asr_metrics),
+        };
         let handlers = RecorderHandlers {
             on_event: Box::new(move |event| {
                 let _ = sender.send(Message::Recording(Box::new(event)));
             }),
-            on_pcm: Box::new(move |pcm| {
-                // 時間はチャンネルあたりのサンプル数で数える。
-                let samples = (pcm.len() / usize::from(channels)) as u64;
-                let from16 = fed16;
-                fed16 += samples;
-                let Some(recognizer) = &feed else {
-                    return;
-                };
-                let Err(reason) = feed_live(recognizer.as_ref(), pcm, channels) else {
-                    return;
-                };
-                let to_frame = |s: u64| s * rate / asr_adapter::SAMPLE_RATE as u64;
-                if let Ok(mut ranges) = lost_ranges.lock() {
-                    add_range(&mut ranges, (to_frame(from16), to_frame(fed16)));
-                }
-                if !lost_reported {
-                    lost_reported = true;
-                    let lost = Delivery::InputLost { samples, reason };
-                    super::asr_lane::send_asr(&lost_sender, None, lost, None, &lost_metrics);
-                }
-            }),
+            on_pcm: feed.into_handler(),
         };
         // 録音ファイルより先に占有印を作る（ほかのプロセスの起動時の検査から守る）。
         let marker =
@@ -180,6 +168,7 @@ impl Actor {
         // the closure on failure; directly capturing Recorder would run Recorder::drop and join
         // its native audio worker on the actor thread.
         let recorder = Arc::new(Mutex::new(Some(recorder)));
+        let echo = self.echo.take();
         let worker_recorder = Arc::clone(&recorder);
         let spawned = recording_stop_spawn_permitted().and_then(|()| {
             thread::Builder::new()
@@ -197,7 +186,18 @@ impl Actor {
                     // native inference drains on this worker thread.
                     recorder.stop();
                     if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                        let result = guarded(&sender, generation, || recognizer.finish());
+                        let result = guarded(&sender, generation, || {
+                            // 除くために待たせていた末尾。
+                            let echo = echo.and_then(|echo| echo.lock().ok()?.take());
+                            if let Some(mut echo) = echo {
+                                let mut rest = Vec::new();
+                                echo.finish(&mut rest);
+                                if !rest.is_empty() {
+                                    recognizer.feed_channels(rest, 2)?;
+                                }
+                            }
+                            recognizer.finish()
+                        });
                         if result.is_ok() {
                             let _ =
                                 sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
@@ -460,6 +460,63 @@ fn add_range(ranges: &mut Vec<(u64, u64)>, (from, to): (u64, u64)) {
         return;
     }
     ranges.push((from, to));
+}
+
+/// 録音中の音声を認識へ渡す（録音スレッドで動く）。
+struct RecordingFeed {
+    recognizer: Option<Arc<dyn Recognizer>>,
+    channels: u16,
+    /// Web会議では、マイクに入った相手の声と PC の音に戻った自分の声を除いてから渡す（録音は変えない）。
+    echo: Arc<Mutex<Option<audio::EchoRemover>>>,
+    /// 録音のサンプルレート。
+    rate: u64,
+    /// 渡した長さ（16 kHz、チャンネルあたり）。
+    fed16: u64,
+    /// 渡せなかった区間（録音のフレーム位置）。録音の後で自動で再認識する。
+    lost_ranges: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// 渡せなかったことは、録音ごとに最初の 1 回だけ知らせる（通知であふれさせない）。
+    lost_reported: bool,
+    sender: std::sync::mpsc::Sender<Message>,
+    metrics: Arc<super::AsrMailboxMetrics>,
+}
+
+impl RecordingFeed {
+    fn into_handler(mut self) -> Box<dyn FnMut(Vec<f32>) + Send> {
+        Box::new(move |pcm| self.accept(pcm))
+    }
+
+    fn accept(&mut self, pcm: Vec<f32>) {
+        let pcm = match self.echo.lock().ok().as_mut().and_then(|e| e.as_mut()) {
+            Some(echo) => {
+                let mut cleaned = Vec::with_capacity(pcm.len());
+                echo.process(&pcm, &mut cleaned);
+                cleaned
+            }
+            None => pcm,
+        };
+        if pcm.is_empty() {
+            return;
+        }
+        // 時間はチャンネルあたりのサンプル数で数える。
+        let samples = (pcm.len() / usize::from(self.channels)) as u64;
+        let from16 = self.fed16;
+        self.fed16 += samples;
+        let Some(recognizer) = &self.recognizer else {
+            return;
+        };
+        let Err(reason) = feed_live(recognizer.as_ref(), pcm, self.channels) else {
+            return;
+        };
+        let to_frame = |s: u64| s * self.rate / asr_adapter::SAMPLE_RATE as u64;
+        if let Ok(mut ranges) = self.lost_ranges.lock() {
+            add_range(&mut ranges, (to_frame(from16), to_frame(self.fed16)));
+        }
+        if !self.lost_reported {
+            self.lost_reported = true;
+            let lost = Delivery::InputLost { samples, reason };
+            super::asr_lane::send_asr(&self.sender, None, lost, None, &self.metrics);
+        }
+    }
 }
 
 /// 録音の音声を認識へ渡す（2 チャンネル以上ならインターリーブのまま）。

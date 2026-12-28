@@ -247,6 +247,17 @@ impl Engine {
         .map(drop)
     }
 
+    /// チャンネルの間の回り込みの除去を切り替える。次のストリームから効く。0.20.0 のライブラリの一部は
+    /// 途中で替えられず失敗する。
+    pub fn set_crosstalk_removal(&mut self, on: bool) -> Result<()> {
+        let text = cstring(&format!("channel_xtc={}", u8::from(on)))?;
+        // SAFETY: raw と text は有効。
+        check!(self, "asr_engine_set_options", unsafe {
+            (self.api.asr_engine_set_options)(self.raw, text.as_ptr())
+        })
+        .map(drop)
+    }
+
     pub fn set_partials(&mut self, cadence: &PartialCadence) -> Result<()> {
         let text = cstring(&cadence.to_options_string())?;
         // SAFETY: raw と text は有効。

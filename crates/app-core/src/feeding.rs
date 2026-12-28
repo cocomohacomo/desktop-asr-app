@@ -76,9 +76,12 @@ fn clock(seconds: u64) -> String {
 /// 渡す前に毎回、次に渡す長さで `proceed` を呼び、`false` ならそこで止める（取り消し・一括処理の
 /// 速さの制限）。渡すたびに、`input` の先頭から何フレーム渡したかを `progress` で知らせる。
 /// 渡した中に壊れて読めない所があれば返す（途中で止めたときも、そこまでの分を返す）。
+///
+/// `meeting`: Web会議の音声（左がマイク、右が PC の音）。左右の間の回り込みを除いて渡す。
 pub(crate) fn supply(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
+    meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
 ) -> Result<Damage, String> {
@@ -105,12 +108,22 @@ pub(crate) fn supply(
             }
             Ok(Damage::default())
         }
-        RecognitionInput::File(source) => {
-            supply_file(recognizer, source, (0, u64::MAX), proceed, progress)
-        }
-        RecognitionInput::FileRange { source, start, end } => {
-            supply_file(recognizer, source, (*start, *end), proceed, progress)
-        }
+        RecognitionInput::File(source) => supply_file(
+            recognizer,
+            source,
+            (0, u64::MAX),
+            meeting,
+            proceed,
+            progress,
+        ),
+        RecognitionInput::FileRange { source, start, end } => supply_file(
+            recognizer,
+            source,
+            (*start, *end),
+            meeting,
+            proceed,
+            progress,
+        ),
     }
 }
 
@@ -119,13 +132,30 @@ fn supply_file(
     recognizer: &dyn Recognizer,
     source: &AudioSource,
     (start, end): (u64, u64),
+    meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
 ) -> Result<Damage, String> {
     let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
     let rate = reader.sample_rate();
-    let mut feeder = FileFeeder::new(recognizer, rate, reader.channels())?;
+    let mut feeder = FileFeeder::new(recognizer, rate, reader.channels(), meeting)?;
     let (mut position, mut raw) = (start, Vec::new());
+    if start > 0 && feeder.echo.is_some() {
+        // 途中からでは回り込みの遅れが分からないので、少し前から聞かせておく。
+        let mut at = start.saturating_sub(u64::from(rate) * ECHO_LEAD_SECONDS);
+        while at < start {
+            raw.clear();
+            let want = usize::try_from(u64::from(rate).min(start - at)).unwrap_or(usize::MAX);
+            let n = reader
+                .read_at(at, want, &mut raw)
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            at += n as u64;
+            feeder.learn(&raw)?;
+        }
+    }
     let mut stopped = false;
     while position < end {
         if !proceed(Duration::from_secs(1)) {
@@ -155,31 +185,87 @@ fn supply_file(
 
 /// 音声ファイルの読み出しを 16 kHz へ変換して認識器へ渡す。認識器がチャンネルを分けて
 /// 扱えて、2 チャンネル以上なら分けたまま、そうでなければ mono に混ぜて渡す。
-struct FileFeeder(audio::Converter);
+struct FileFeeder {
+    converter: audio::Converter,
+    /// Web会議の音声の、左右の間の回り込みを除く。
+    echo: Option<audio::EchoRemover>,
+    /// `echo` から出てくるうち、渡さない分（値の数）。
+    skip: usize,
+}
+
+/// 途中から認識するとき、回り込みの遅れを知るために前から聞かせる長さ。
+const ECHO_LEAD_SECONDS: u64 = 20;
 
 impl FileFeeder {
-    fn new(recognizer: &dyn Recognizer, rate: u32, channels: u16) -> Result<Self, String> {
-        audio::Converter::new(rate, channels, recognizer.keeps_channels())
-            .map(Self)
-            .map_err(|e| e.to_string())
+    fn new(
+        recognizer: &dyn Recognizer,
+        rate: u32,
+        channels: u16,
+        meeting: bool,
+    ) -> Result<Self, String> {
+        let converter = audio::Converter::new(rate, channels, recognizer.keeps_channels())
+            .map_err(|e| e.to_string())?;
+        let echo = (meeting && converter.output_channels() == 2).then(audio::EchoRemover::default);
+        Ok(Self {
+            converter,
+            echo,
+            skip: 0,
+        })
+    }
+
+    /// 渡さずに、回り込みの遅れだけを学ばせる。
+    fn learn(&mut self, raw: &[f32]) -> Result<(), String> {
+        let mut pcm = Vec::new();
+        self.converter
+            .process(raw, &mut pcm)
+            .map_err(|e| e.to_string())?;
+        self.skip += pcm.len();
+        self.without_echo(pcm);
+        Ok(())
+    }
+
+    /// 回り込みを除く（用意のできた分だけ返す）。
+    fn without_echo(&mut self, pcm: Vec<f32>) -> Vec<f32> {
+        let Some(echo) = &mut self.echo else {
+            return pcm;
+        };
+        let mut cleaned = Vec::with_capacity(pcm.len());
+        echo.process(&pcm, &mut cleaned);
+        self.after_skip(cleaned)
+    }
+
+    fn after_skip(&mut self, mut cleaned: Vec<f32>) -> Vec<f32> {
+        let skip = self.skip.min(cleaned.len());
+        self.skip -= skip;
+        cleaned.drain(..skip);
+        cleaned
     }
 
     /// `raw`（インターリーブ）を変換して渡す。
     fn feed(&mut self, recognizer: &dyn Recognizer, raw: &[f32]) -> Result<(), String> {
         let mut pcm = Vec::new();
-        self.0.process(raw, &mut pcm).map_err(|e| e.to_string())?;
+        self.converter
+            .process(raw, &mut pcm)
+            .map_err(|e| e.to_string())?;
+        let pcm = self.without_echo(pcm);
         self.deliver(recognizer, pcm)
     }
 
     /// 残りを出し切って渡す。
     fn finish(&mut self, recognizer: &dyn Recognizer) -> Result<(), String> {
         let mut pcm = Vec::new();
-        self.0.finish(&mut pcm).map_err(|e| e.to_string())?;
+        self.converter.finish(&mut pcm).map_err(|e| e.to_string())?;
+        let mut pcm = self.without_echo(pcm);
+        if let Some(echo) = &mut self.echo {
+            let mut rest = Vec::new();
+            echo.finish(&mut rest);
+            pcm.extend(self.after_skip(rest));
+        }
         self.deliver(recognizer, pcm)
     }
 
     fn deliver(&self, recognizer: &dyn Recognizer, pcm: Vec<f32>) -> Result<(), String> {
-        match self.0.output_channels() {
+        match self.converter.output_channels() {
             _ if pcm.is_empty() => Ok(()),
             1 => recognizer.feed(pcm),
             channels => recognizer.feed_channels(pcm, channels),
@@ -230,7 +316,7 @@ mod tests {
             keeps,
             calls: Mutex::new(Vec::new()),
         };
-        let mut feeder = FileFeeder::new(&seen, 16_000, channels).unwrap();
+        let mut feeder = FileFeeder::new(&seen, 16_000, channels, false).unwrap();
         let raw = vec![0.1f32; 1_600 * usize::from(channels)];
         feeder.feed(&seen, &raw).unwrap();
         feeder.finish(&seen).unwrap();
@@ -243,6 +329,29 @@ mod tests {
         // mix の認識器・1 チャンネルの音声は今まで通り mono。
         assert_eq!(fed(false, 2), vec![(1, 1_600)]);
         assert_eq!(fed(true, 1), vec![(1, 1_600)]);
+    }
+
+    /// 途中からの認識では、前を聞かせて遅れを知ってから、頼まれた範囲だけを渡す。
+    #[test]
+    fn web_会議の途中からでも範囲の長さだけを渡す() {
+        let source = wav("meeting.wav", 16_000, 2, 480_000);
+        for (start, end) in [(0, 480_000), (4_000, 52_001), (400_000, 480_000)] {
+            let seen = Seen {
+                keeps: true,
+                calls: Mutex::new(Vec::new()),
+            };
+            let input = RecognitionInput::FileRange {
+                source: source.clone(),
+                start,
+                end,
+            };
+            supply(&seen, &input, true, &mut |_| true, &|_| {}).unwrap();
+            let calls = seen.calls.lock().unwrap();
+            assert!(calls.iter().all(|(channels, _)| *channels == 2));
+            let fed: usize = calls.iter().map(|(_, n)| n / 2).sum();
+            assert_eq!(fed as u64, end - start);
+        }
+        let _ = std::fs::remove_file(&source.path);
     }
 
     #[test]
@@ -310,7 +419,10 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
             };
             let progress = std::cell::Cell::new(0);
-            supply(&seen, &input, &mut |_| true, &|done| progress.set(done)).unwrap();
+            supply(&seen, &input, false, &mut |_| true, &|done| {
+                progress.set(done);
+            })
+            .unwrap();
             let fed: usize = seen.calls.lock().unwrap().iter().map(|(_, n)| n).sum();
             assert_eq!((fed, progress.get()), (expected, frames), "{input:?}");
         }

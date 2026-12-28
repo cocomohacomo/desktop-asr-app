@@ -17,10 +17,12 @@ use contract::{
 use domain::recognition::{
     ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition,
 };
-use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, TranscriptDocument, text};
+use domain::{
+    ChunkId, ErrorKind, SampleRange, SegmentId, SpeakerId, TimePrecision, TranscriptDocument, text,
+};
 use editing::DocumentChange;
 
-use asr_adapter::{AsrEvent, EventKind};
+use asr_adapter::{AsrEvent, EventKind, MICROPHONE_SPEAKER};
 
 use crate::core::{Core, reject_code};
 use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
@@ -348,7 +350,11 @@ impl Core {
             texts,
         } = rerecognition;
         let rate = self.document().sample_rate().hertz();
-        let mut results = recognized(&finals, &texts, rate, plan.window.input_range());
+        let speakers: Vec<Option<SpeakerId>> = finals
+            .iter()
+            .map(|event| self.channel_speaker(event))
+            .collect();
+        let mut results = recognized(&finals, &speakers, &texts, rate, plan.window.input_range());
         let current = self.document().clone();
         carry_paragraphs(&current, &plan, &mut results);
         let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
@@ -392,6 +398,16 @@ impl Core {
 }
 
 impl Core {
+    /// チャンネルで決まった話者（Web会議のマイク、1 人 1 マイク）。声で決めた話者の番号は、別の
+    /// セッションでは別の人かもしれないので使わない（ADR-0002 I-13・I-23）。
+    fn channel_speaker(&mut self, event: &AsrEvent) -> Option<SpeakerId> {
+        match event.speaker.as_deref()? {
+            MICROPHONE_SPEAKER => self.speaker_for(Some(MICROPHONE_SPEAKER), None),
+            label if label.starts_with("ch_") => self.recognition.speaker_of(label),
+            _ => None,
+        }
+    }
+
     /// 再認識でできた発話（`ids`）に、同音語・補正の提案を付ける。
     ///
     /// 提案は本文の上の位置で届くので、本文がその文のままの発話にだけ付ける。
@@ -478,9 +494,11 @@ fn carry_paragraphs(
 }
 
 /// Final を原本音声の時間軸の Segment にする（セッションの 0 秒 = 入力範囲の先頭）。
-/// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。
+/// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。話者は `speakers`（Final ごと。
+/// 無ければ未割り当て）。
 pub(crate) fn recognized(
     finals: &[AsrEvent],
+    speakers: &[Option<SpeakerId>],
     texts: &[AsrEvent],
     rate: u32,
     input: SampleRange,
@@ -489,7 +507,8 @@ pub(crate) fn recognized(
     let at = |seconds: f64| offset + to_sample(seconds, rate, length);
     finals
         .iter()
-        .filter_map(|event| {
+        .enumerate()
+        .filter_map(|(index, event)| {
             let body: String = event
                 .text
                 .chars()
@@ -499,7 +518,12 @@ pub(crate) fn recognized(
             if body.is_empty() {
                 return None;
             }
-            let mut chars = final_chars(event, body, (rate, offset, length), None);
+            let mut chars = final_chars(
+                event,
+                body,
+                (rate, offset, length),
+                speakers.get(index).copied().flatten(),
+            );
             for text in texts.iter().filter(|t| key(t) == key(event)) {
                 if let Some(text) = settled_text(text) {
                     chars = rewritten(&chars, &text);

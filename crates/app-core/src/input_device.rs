@@ -275,7 +275,7 @@ mod tests {
 
         core.settings.meeting_supported = true;
         assert_eq!(core.input_device(), Some(audio::MEETING_DEFAULT));
-        assert_eq!(core.recording_input_mode(), Some("separate"));
+        assert!(core.recognizes_recording_as_meeting());
         assert!(matches!(
             core.set_input_channels(Some(&[0]), &list).0,
             CommandResult::Rejected { .. }
@@ -286,7 +286,7 @@ mod tests {
             assert_eq!(result, CommandResult::Accepted);
             assert!(!view(&events).selected_missing);
             assert!(!core.input_is_meeting());
-            assert_eq!(core.recording_input_mode(), None);
+            assert!(!core.recognizes_recording_as_meeting());
         }
         let (result, _) = core.set_input_device(Some("meeting:a|out"), &list);
         assert_eq!(result, CommandResult::Accepted);

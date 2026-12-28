@@ -315,6 +315,8 @@ struct Actor {
     tail_retrying: bool,
     /// 録音中に認識へ渡せなかった区間（録音スレッドが書く）。
     lost_input: Option<LostRanges>,
+    /// 録音中の認識へ渡す音から、Web会議の回り込みを除く（録音スレッドが使い、終わりに残りを出す）。
+    echo: Option<Arc<Mutex<Option<audio::EchoRemover>>>>,
     /// このプロセスが使っている録音ファイルの占有印。
     active_markers: Vec<PathBuf>,
     /// 裏の再認識が終わるのを待っている操作（[`Self::yields_to`]）。
@@ -381,6 +383,7 @@ impl Actor {
             recording_tail: None,
             tail_retrying: false,
             lost_input: None,
+            echo: None,
             active_markers: Vec::new(),
             yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),
@@ -1203,6 +1206,7 @@ impl CoreHandle {
             recording_tail: None,
             tail_retrying: false,
             lost_input: None,
+            echo: None,
             active_markers: Vec::new(),
             yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),

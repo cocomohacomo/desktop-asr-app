@@ -29,7 +29,7 @@ use events::{EventPoster, EventPump};
 
 use crate::engine::{Engine, EngineInfo};
 use crate::error::{AsrError, Result};
-use crate::event::{AsrEvent, EventKind};
+use crate::event::{AsrEvent, EventKind, MICROPHONE_SPEAKER};
 use crate::library::Library;
 use crate::options::{EngineOptions, PartialCadence};
 
@@ -261,7 +261,7 @@ fn route(gate: &Gate, poster: &EventPoster<Item>, event: AsrEvent) {
     if event.kind == EventKind::Relabel && !gate.relabel_changed(&event) {
         return;
     }
-    let event = gate.on_audio_timeline(event);
+    let event = gate.for_session(event);
     if event.kind == EventKind::Partial {
         if gate.put_partial(event) {
             poster.post(Item::PartialReady);
@@ -292,15 +292,24 @@ fn deliver(gate: &Gate, item: Item, handler: &mut impl FnMut(Delivery)) {
     }
 }
 
+/// 今のセッションのイベントの直し方。
+#[derive(Debug, Clone, Copy, Default)]
+struct Session {
+    /// このストリーム番号以降のイベントに当てる。
+    from: u64,
+    /// セッションの 0 秒が音声の何秒目か（音声の途中から始めたとき）。時刻に足す。
+    seconds: f64,
+    /// チャンネル 0 がマイク、1 が PC の音（[`LiveEngine::set_next_meeting`]）。
+    meeting: bool,
+}
+
 /// 配送の可否（世代）と Partial の最新値。
 struct Gate {
     /// 受信イベントに付ける現在のストリーム番号。
     stream: Arc<AtomicU64>,
     /// この番号より前のストリームのイベントは捨てる。
     accepted_from: AtomicU64,
-    /// セッションの 0 秒が音声の何秒目か（音声の途中から始めたとき）。
-    /// このストリーム番号以降のイベントの時刻に足す。
-    origin: Mutex<(u64, f64)>,
+    session: Mutex<Session>,
     /// チャンネルごとの最新の Partial（1 チャンネル・mix では 0 番だけ）。
     partial: Mutex<BTreeMap<i32, AsrEvent>>,
     relabels: Mutex<RelabelFilter>,
@@ -358,15 +367,24 @@ impl Gate {
         event.stream >= self.accepted_from.load(Ordering::Acquire)
     }
 
-    fn set_origin(&self, stream: u64, seconds: f64) {
-        *self.origin.lock().unwrap_or_else(PoisonError::into_inner) = (stream, seconds);
+    fn start_session(&self, session: Session) {
+        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session;
     }
 
-    /// イベントの時刻を音声全体の時間軸へ直す。
-    fn on_audio_timeline(&self, mut event: AsrEvent) -> AsrEvent {
-        let (from, seconds) = *self.origin.lock().unwrap_or_else(PoisonError::into_inner);
-        if seconds > 0.0 && event.stream >= from {
-            event.shift(seconds);
+    /// イベントの時刻を音声全体の時間軸へ直し、Web会議ではマイクの話者を決める。
+    fn for_session(&self, mut event: AsrEvent) -> AsrEvent {
+        let session = *self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if event.stream < session.from {
+            return event;
+        }
+        if session.seconds > 0.0 {
+            event.shift(session.seconds);
+        }
+        // 付け直しはチャンネルを持たない。
+        if session.meeting && event.kind != EventKind::Relabel && event.channel == 0 {
+            event.speaker = Some(MICROPHONE_SPEAKER.into());
+            event.speaker_name = None;
+            event.speaker_status = None;
         }
         event
     }
@@ -457,6 +475,10 @@ struct InputMode {
     applied: String,
     /// 次のセッションだけの指定。
     next: Option<String>,
+    /// 次のセッションは Web会議の音声。
+    next_meeting: bool,
+    /// エンジンの回り込みの除去を止めてある。
+    crosstalk_kept: bool,
 }
 
 impl InputMode {
@@ -490,7 +512,7 @@ impl LiveEngine {
             stream: Arc::new(AtomicU64::new(0)),
             // 暖機（ストリーム0）のイベントは配送しない。
             accepted_from: AtomicU64::new(1),
-            origin: Mutex::new((0, 0.0)),
+            session: Mutex::default(),
             partial: Mutex::default(),
             relabels: Mutex::default(),
         });
@@ -522,6 +544,8 @@ impl LiveEngine {
             applied: configured.clone(),
             configured,
             next: None,
+            next_meeting: false,
+            crosstalk_kept: false,
         }));
         let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
         let counters = Arc::new(Counters::default());
@@ -789,16 +813,25 @@ impl LiveEngine {
     pub fn new_session_at(&self, seconds: f64) -> Result<()> {
         // 番号は今より必ず大きい。前のセッションのイベントは配送されないので、先に替えてよい。
         let next = self.gate.stream.load(Ordering::Acquire) + 1;
-        self.gate.set_origin(next, seconds);
-        let input_mode = Arc::clone(&self.input_mode);
-        let next_mode = {
-            let mut mode = input_mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let (next_mode, meeting, crosstalk) = {
+            let mut mode = self
+                .input_mode
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let change = mode.take_change();
             if let Some(change) = &change {
                 mode.applied.clone_from(change);
             }
-            change
+            let meeting = std::mem::take(&mut mode.next_meeting);
+            let crosstalk = (meeting != mode.crosstalk_kept).then_some(!meeting);
+            mode.crosstalk_kept = meeting;
+            (change, meeting, crosstalk)
         };
+        self.gate.start_session(Session {
+            from: next,
+            seconds,
+            meeting,
+        });
         let epoch = self.invalidate(move |engine| {
             if let Some(next) = next_mode {
                 // ストリームを閉じてから替え、その後で話者を捨てる（前の扱いの話者を残さない）。
@@ -806,6 +839,12 @@ impl LiveEngine {
                     // 古いライブラリは途中で替えられない。今までの扱いのまま認識する。
                     eprintln!("asr-adapter: 入力の扱いを {next} に替えられません: {e}");
                 }
+            }
+            if let Some(on) = crosstalk
+                && let Err(e) = engine.set_crosstalk_removal(on)
+            {
+                // 古いライブラリは途中で替えられない。ほとんどの場合はそのままでも二重にならない。
+                eprintln!("asr-adapter: 回り込みの除去を切り替えられません: {e}");
             }
             engine.new_session()
         })?;
@@ -826,6 +865,23 @@ impl LiveEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .next = Some(mode.to_owned());
+    }
+
+    /// 次の [`Self::new_session`] だけ、Web会議の音声（チャンネル 0 がマイク、1 が PC の音）として
+    /// 認識する。チャンネルごとに認識し、マイクの発話の話者は常に [`MICROPHONE_SPEAKER`] にする。
+    ///
+    /// 渡す音は回り込みを除いておく（`audio::EchoRemover`）。ライブラリの除去も続けると、わずかな残りから
+    /// 学んでマイクの声を PC の音の側へ混ぜることがあるので止める。分けずに渡す設定（mix）では何もしない。
+    pub fn set_next_meeting(&self) {
+        if !self.keeps_channels {
+            return;
+        }
+        let mut mode = self
+            .input_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        mode.next = Some("separate".into());
+        mode.next_meeting = true;
     }
 
     /// 今のストリームを終わらせ、新しい世代を返す。
@@ -1195,7 +1251,7 @@ mod tests {
         Gate {
             stream: Arc::new(AtomicU64::new(1)),
             accepted_from: AtomicU64::new(1),
-            origin: Mutex::new((0, 0.0)),
+            session: Mutex::default(),
             partial: Mutex::default(),
             relabels: Mutex::default(),
         }
@@ -1219,6 +1275,8 @@ mod tests {
                 configured: "mix".into(),
                 applied: "mix".into(),
                 next: None,
+                next_meeting: false,
+                crosstalk_kept: false,
             })),
         };
         (engine, receiver)
@@ -1281,6 +1339,8 @@ mod tests {
             configured: "auto".into(),
             applied: "auto".into(),
             next: None,
+            next_meeting: false,
+            crosstalk_kept: false,
         };
         let mut start = |next: Option<&str>| {
             mode.next = next.map(str::to_owned);
@@ -1369,7 +1429,11 @@ mod tests {
     #[test]
     fn times_are_shifted_only_from_the_session_started_midway() {
         let gate = gate();
-        gate.set_origin(2, 60.0);
+        gate.start_session(Session {
+            from: 2,
+            seconds: 60.0,
+            meeting: false,
+        });
         let timed = |stream| AsrEvent {
             t0: 0.5,
             t1: 2.0,
@@ -1378,18 +1442,47 @@ mod tests {
             char_times: vec![0.75, 1.25],
             ..event(stream, 1)
         };
-        let old = gate.on_audio_timeline(timed(1));
+        let old = gate.for_session(timed(1));
         assert_eq!(
             (old.t0, old.speech_t1),
             (0.5, 1.75),
             "前のセッションはずらさない"
         );
-        let new = gate.on_audio_timeline(timed(2));
+        let new = gate.for_session(timed(2));
         assert_eq!(
             (new.t0, new.t1, new.speech_t0, new.speech_t1),
             (60.5, 62.0, 60.75, 61.75)
         );
         assert_eq!(new.char_times, [60.75, 61.25]);
+    }
+
+    #[test]
+    fn meeting_decides_the_microphone_speaker_of_its_own_session_only() {
+        let gate = gate();
+        gate.start_session(Session {
+            from: 2,
+            seconds: 0.0,
+            meeting: true,
+        });
+        let speaker = |stream, channel, kind| {
+            let event = AsrEvent {
+                kind,
+                channel,
+                speaker: Some("spk_0".into()),
+                speaker_name: Some("山田".into()),
+                ..event(stream, 1)
+            };
+            let event = gate.for_session(event);
+            (event.speaker.unwrap(), event.speaker_name.is_some())
+        };
+        let voice = ("spk_0".to_owned(), true);
+        assert_eq!(
+            speaker(2, 0, EventKind::Final),
+            (MICROPHONE_SPEAKER.to_owned(), false)
+        );
+        assert_eq!(speaker(2, 1, EventKind::Final), voice);
+        assert_eq!(speaker(2, 0, EventKind::Relabel), voice);
+        assert_eq!(speaker(1, 0, EventKind::Final), voice);
     }
 
     #[test]

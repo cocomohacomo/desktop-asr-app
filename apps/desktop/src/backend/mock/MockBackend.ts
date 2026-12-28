@@ -403,7 +403,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     contractVersion: async () => CONTRACT_VERSION,
     // 「このアプリについて」の見本（プレビュー用）。
     appInfo: async () => ({
-      version: "0.1.0",
+      version: "0.2.0",
       asrVersion: "0.20.0",
       asrProblem: null,
       notices: [

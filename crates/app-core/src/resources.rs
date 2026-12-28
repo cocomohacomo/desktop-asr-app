@@ -32,9 +32,6 @@ pub fn limited_by_memory(available_mb: Option<u64>) -> Vec<FeatureKey> {
     limited
 }
 
-/// Web会議の音声の扱い（ライブラリの `input_mode`）: チャンネルごとに認識し、回り込みを除く。
-const MEETING_INPUT_MODE: &str = "separate";
-
 impl Core {
     pub(crate) fn features_event(&self) -> CoreEvent {
         CoreEvent::FeatureStates {
@@ -91,14 +88,11 @@ impl Core {
         }
     }
 
-    /// 始める認識に使う入力の扱い。Web会議の録音は常に分けて認識する。自動判定は短い範囲では話し声が足りず mix になるので、
+    /// 始める認識に使う入力の扱い。自動判定は短い範囲では話し声が足りず mix になるので、
     /// 同じ音声の全体で決まった扱いを使う。自動でない・まだ決まっていなければ無い。
     pub(crate) fn rerecognition_input_mode(&self) -> Option<String> {
         if self.effective_recognition_mode() != contract::RecognitionMode::Auto {
             return None;
-        }
-        if self.recognition.audio_meeting {
-            return Some(MEETING_INPUT_MODE.into());
         }
         let partial =
             self.recognition.rerecognition.is_some() || self.recognition.text.is_running();
@@ -107,12 +101,26 @@ impl Core {
             .flatten()
     }
 
-    /// 録音の認識で決めておく入力の扱い。Web会議はマイクと PC の音を分けて認識する（自動の判定を
-    /// 待たない）。認識モードを選んでいればそれに従う。
-    pub(crate) fn recording_input_mode(&self) -> Option<&'static str> {
-        (self.input_is_meeting()
-            && self.effective_recognition_mode() == contract::RecognitionMode::Auto)
-            .then_some(MEETING_INPUT_MODE)
+    /// 録音を Web会議の音声として認識するか。マイクと PC の音を分けて認識し（自動の判定を待たない）、
+    /// マイクの話者とそれ以外を分ける。混ぜる認識モードを選んでいればそれに従う。
+    pub(crate) fn recognizes_recording_as_meeting(&self) -> bool {
+        self.input_is_meeting() && self.recognizes_channels()
+    }
+
+    /// 今の音声を Web会議の音声として認識するか。開き直した文書では、マイクの話者がいれば録った音声とみなす。
+    pub(crate) fn recognizes_audio_as_meeting(&self) -> bool {
+        let stereo = self
+            .recognition
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.channels == 2);
+        stereo
+            && self.recognizes_channels()
+            && (self.recognition.audio_meeting || self.microphone_speaker().is_some())
+    }
+
+    fn recognizes_channels(&self) -> bool {
+        self.effective_recognition_mode() != contract::RecognitionMode::Mix
     }
 }
 

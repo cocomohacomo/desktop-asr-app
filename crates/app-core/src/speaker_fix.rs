@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use asr_adapter::AsrEvent;
+use asr_adapter::{AsrEvent, MICROPHONE_SPEAKER};
 use contract::CoreEvent;
 use domain::{SegmentId, SpeakerId};
 use editing::DocumentChange;
@@ -86,11 +86,18 @@ impl SpokenFinals {
             .iter()
             .enumerate()
             .filter_map(|(index, spoken)| {
-                let current = spoken.label.as_ref()?;
+                // Web会議のマイクの話者は、声によらず決まっている。
+                let current = spoken
+                    .label
+                    .as_ref()
+                    .filter(|label| *label != MICROPHONE_SPEAKER)?;
                 let (start, end) = spoken.span;
                 let piece = pieces.iter().find(|piece| {
                     let covered = piece.t1.min(end) - piece.t0.max(start);
-                    piece.stream == spoken.stream && covered > 0.0 && covered * 2.0 >= end - start
+                    piece.stream == spoken.stream
+                        && covered > 0.0
+                        && covered * 2.0 >= end - start
+                        && !self.is_microphone_piece(piece, spoken.span)
                 })?;
                 let label = piece.speaker.as_ref().filter(|label| *label != current)?;
                 Some(Relabeled {
@@ -100,6 +107,16 @@ impl SpokenFinals {
                 })
             })
             .collect()
+    }
+
+    /// `piece` が、`span` の発話と同時に話していたマイクの話者のものか（付け直しはチャンネルを持たない）。
+    fn is_microphone_piece(&self, piece: &AsrEvent, span: (f64, f64)) -> bool {
+        let apart = |(start, end): (f64, f64)| (piece.t0 - start).abs() + (piece.t1 - end).abs();
+        self.finals.iter().any(|f| {
+            f.stream == piece.stream
+                && f.label.as_deref() == Some(MICROPHONE_SPEAKER)
+                && apart(f.span) < apart(span)
+        })
     }
 
     /// 付け直しを話者 ID にだけ当てる（本文へは反映済み。復旧で対応を戻すとき）。

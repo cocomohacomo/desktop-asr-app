@@ -562,22 +562,22 @@ impl Microphone for MeetingMic {
     }
 }
 
-/// 分けて受け取る認識器。セッションごとの入力の扱いと、チャンネル数を覚える。
+/// 分けて受け取る認識器。セッションごとに、Web会議の音声として始めたかと、渡された長さを覚える。
 #[derive(Default)]
 struct SplitRecognizer {
-    next: Mutex<Option<String>>,
-    sessions: Mutex<Vec<Option<String>>>,
+    next: AtomicBool,
+    sessions: Mutex<Vec<(bool, usize)>>,
     channels: AtomicUsize,
 }
 
 impl Recognizer for SplitRecognizer {
     fn new_session(&self) -> Result<(), String> {
-        let next = self.next.lock().unwrap().take();
-        self.sessions.lock().unwrap().push(next);
+        let meeting = self.next.swap(false, Ordering::AcqRel);
+        self.sessions.lock().unwrap().push((meeting, 0));
         Ok(())
     }
-    fn set_next_input_mode(&self, mode: &str) {
-        *self.next.lock().unwrap() = Some(mode.to_owned());
+    fn set_next_meeting(&self) {
+        self.next.store(true, Ordering::Release);
     }
     fn keeps_channels(&self) -> bool {
         true
@@ -585,7 +585,9 @@ impl Recognizer for SplitRecognizer {
     fn feed(&self, _: Vec<f32>) -> Result<(), String> {
         Ok(())
     }
-    fn feed_channels(&self, _: Vec<f32>, channels: u16) -> Result<(), String> {
+    fn feed_channels(&self, pcm: Vec<f32>, channels: u16) -> Result<(), String> {
+        let frames = pcm.len() / usize::from(channels);
+        self.sessions.lock().unwrap().last_mut().unwrap().1 += frames;
         self.channels.store(channels.into(), Ordering::Release);
         Ok(())
     }
@@ -634,7 +636,6 @@ fn meeting_is_recorded_by_default_and_recognized_per_channel() {
         *microphone.0.lock().unwrap(),
         [Some("meeting:default".to_owned())]
     );
-    assert_eq!(recognizer.channels.load(Ordering::Acquire), 2);
 
     // 録音の認識が終わってから、全体を認識し直す。
     let started = (0..200).any(|_| {
@@ -643,15 +644,18 @@ fn meeting_is_recorded_by_default_and_recognized_per_channel() {
     });
     assert!(started);
     for _ in 0..200 {
-        if recognizer.sessions.lock().unwrap().len() >= 2 {
+        let fed = |s: &(bool, usize)| s.1 >= 16_000;
+        if recognizer.sessions.lock().unwrap().get(1).is_some_and(fed) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(recognizer.channels.load(Ordering::Acquire), 2);
     let sessions = recognizer.sessions.lock().unwrap();
+    // 回り込みを除いても長さは変わらない（末尾まで渡し、時刻もずれない）。
     assert!(sessions.len() >= 2);
     assert!(
-        sessions.iter().all(|m| m.as_deref() == Some("separate")),
+        sessions.iter().all(|&s| s == (true, 16_000)),
         "{sessions:?}"
     );
     drop(sessions);

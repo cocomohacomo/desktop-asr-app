@@ -520,7 +520,7 @@ fn feed_governed(
             std::thread::sleep(POLL.min(Duration::from_millis(50)));
         }
     };
-    crate::feeding::supply(recognizer, input, &mut gate, progress)
+    crate::feeding::supply(recognizer, input, false, &mut gate, progress)
 }
 
 impl Core {

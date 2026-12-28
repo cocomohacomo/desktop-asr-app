@@ -465,6 +465,7 @@ impl Actor {
         let recognizer_on_spawn_failure = Arc::clone(&recognizer);
         let signal_for_worker = (*journal_signal).clone();
         let input_mode = self.core.rerecognition_input_mode();
+        let meeting = self.core.recognizes_audio_as_meeting();
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
@@ -475,12 +476,15 @@ impl Actor {
                     let damaged = |damage| {
                         let _ = sender.send(Message::AudioDamaged(damage));
                     };
-                    if let Some(mode) = &input_mode {
+                    if meeting {
+                        recognizer.set_next_meeting();
+                    } else if let Some(mode) = &input_mode {
                         recognizer.set_next_input_mode(mode);
                     }
                     let result = feed(
                         recognizer.as_ref(),
                         &input,
+                        meeting,
                         &stop,
                         &finalize_on_stop,
                         &damaged,
@@ -948,16 +952,18 @@ impl Actor {
 pub(super) fn feed(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
+    meeting: bool,
     stop: &AtomicBool,
     finalize_on_stop: &AtomicBool,
     damaged: &dyn Fn(crate::feeding::Damage),
 ) -> Result<(), String> {
     let mut proceed = |_| !stop.load(Ordering::Acquire);
-    let fed = crate::feeding::supply(recognizer, input, &mut proceed, &|_| {}).map(|damage| {
-        if damage.message().is_some() {
-            damaged(damage);
-        }
-    });
+    let fed =
+        crate::feeding::supply(recognizer, input, meeting, &mut proceed, &|_| {}).map(|damage| {
+            if damage.message().is_some() {
+                damaged(damage);
+            }
+        });
     if stop.load(Ordering::Acquire) {
         if finalize_on_stop.load(Ordering::Acquire) {
             // Shutdown is not an explicit cancellation. Flush samples already accepted
@@ -1064,7 +1070,7 @@ mod feeder_stop_tests {
         let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2].into());
         let finalize = AtomicBool::new(finalize_on_stop);
 
-        feed(&recognizer, &input, &stop, &finalize, &|_| {}).unwrap();
+        feed(&recognizer, &input, false, &stop, &finalize, &|_| {}).unwrap();
         (
             recognizer.feeds.load(Ordering::Relaxed),
             recognizer.finishes.load(Ordering::Relaxed),

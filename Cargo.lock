@@ -295,6 +295,7 @@ dependencies = [
  "flac-codec",
  "futures",
  "pulseaudio",
+ "realfft",
  "rtrb",
  "rubato",
  "symphonia",
@@ -919,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-asr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "app-core",
  "asr-adapter",

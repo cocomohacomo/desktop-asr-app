@@ -30,7 +30,6 @@ import {
   Users,
   X,
   type LucideIcon,
-  History,
   FolderOpen,
 } from "lucide-react";
 import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
@@ -678,11 +677,7 @@ function ChangeHistorySettings({
     onCommand({ type: "SetChangeHistorySettings", editorName: next, recordChanges: null });
   };
   return (
-    <Section
-      category="history"
-      defaultOpen={false}
-      info={<span>発話ごとの変更と編集者名をプロジェクトのファイルに残します。</span>}
-    >
+    <Group title="変更履歴">
       <Row
         label="編集者名"
         htmlFor="history-editor-name"
@@ -720,7 +715,7 @@ function ChangeHistorySettings({
           />
         }
       />
-    </Section>
+    </Group>
   );
 }
 
@@ -836,7 +831,6 @@ type Category =
   | "engine"
   | "input"
   | "save"
-  | "history"
   | "keys"
   | "data"
   | "help"
@@ -859,7 +853,6 @@ const CATEGORIES: {
   { key: "recognition", title: "認識", icon: AudioLines, scope: "all" },
   { key: "speakers", title: "話者・辞書", icon: Users, scope: "all" },
   { key: "save", title: "保存とバックアップ", icon: Save, scope: "all" },
-  { key: "history", title: "変更履歴", icon: History, scope: "all" },
   { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "all" },
   { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "all" },
   { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
@@ -871,6 +864,7 @@ const CATEGORY_KEY = "desktop-asr.settingsCategory";
 function loadCategory(): Category {
   const raw = loadPref(CATEGORY_KEY);
   if (raw === "appearance") return "display";
+  if (raw === "history") return "save";
   return CATEGORIES.some((c) => c.key === raw) ? (raw as Category) : "all";
 }
 
@@ -1216,10 +1210,11 @@ export function AsrSettingsPane({
         defaultOpen={false}
         info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
       >
-        <SaveSettings backups={backups ?? null} onCommand={onCommand} />
+        <Group title="自動保存とバックアップ">
+          <SaveSettings backups={backups ?? null} onCommand={onCommand} />
+        </Group>
+        {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
       </Section>
-
-      {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
 
       <Section
         category="keys"

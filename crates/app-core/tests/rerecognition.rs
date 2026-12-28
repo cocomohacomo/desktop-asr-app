@@ -620,3 +620,33 @@ fn 再認識しても段落の始まりは同じ文字に残る() {
     assert_eq!(segments[1].paragraph_starts(), [1]);
     assert!(segments.iter().all(|s| !s.marks().paragraph));
 }
+
+/// マイクの話者はセッションが替わっても同じ人。声で決めた話者の番号は対応づけない（ADR-0002 I-13・I-23）。
+#[test]
+fn 再認識してもweb_会議のマイクの話者は残る() {
+    let mut core = recognized_core();
+    let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    for (speaker, event) in [
+        ("microphone", final_event("自分", (0.0, 3.0))),
+        ("spk_0", final_event("相手", (3.0, 6.0))),
+    ] {
+        core.apply_delivery(Delivery::Event(AsrEvent {
+            speaker: Some(speaker.into()),
+            ..event
+        }));
+    }
+    core.finish_job(job.id, None);
+    let speakers: Vec<_> = core.document().segments()[..2]
+        .iter()
+        .map(|s| s.chars()[0].speaker)
+        .collect();
+    assert_eq!(texts(&core)[..2], ["自分", "相手"]);
+    let microphone = speakers[0].map(|id| id.to_string());
+    let named = &core.view().speakers;
+    assert!(
+        named
+            .iter()
+            .any(|s| s.name == "マイク" && Some(&s.id.0) == microphone.as_ref())
+    );
+    assert_eq!(speakers[1], None);
+}

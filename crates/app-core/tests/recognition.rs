@@ -683,3 +683,50 @@ fn system_clock_change_does_not_move_sample_positions() {
         .collect();
     assert_eq!(starts, vec![u64::from(RATE), 3 * u64::from(RATE)]);
 }
+
+/// Web会議のマイクの話者は 1 人に決まる。声が似ていても、付け直しでも、PC の音の話者と混ざらない。
+#[test]
+fn meeting_microphone_is_always_its_own_speaker() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    let microphone = asr_adapter::MICROPHONE_SPEAKER;
+    for event in [
+        on_channel(
+            0,
+            microphone,
+            final_event("始めます", (0.0, 1.0), (0.0, 1.0)),
+        ),
+        on_channel(1, "spk_0", final_event("はい", (1.0, 2.0), (1.0, 2.0))),
+        on_channel(0, microphone, final_event("では", (2.0, 4.0), (2.0, 4.0))),
+        on_channel(1, "spk_0", final_event("ええ", (2.1, 3.9), (2.1, 3.9))),
+    ] {
+        core.apply_delivery(Delivery::Event(event));
+    }
+    let names = |core: &Core| -> Vec<(String, String)> {
+        let speakers = &core.view().speakers;
+        core.document()
+            .segments()
+            .iter()
+            .map(|s| {
+                let id = s.chars()[0].speaker.unwrap().to_string();
+                let speaker = speakers.iter().find(|v| v.id.0 == id).unwrap();
+                (s.text().to_owned(), speaker.name.clone())
+            })
+            .collect()
+    };
+    let expected = |last: &str| {
+        [
+            ("始めます", "マイク"),
+            ("はい", "話者1"),
+            ("では", "マイク"),
+            ("ええ", last),
+        ]
+        .map(|(text, name)| (text.to_owned(), name.to_owned()))
+    };
+    assert_eq!(names(&core), expected("話者1"));
+    // 声で見直した結果: マイクの発話の分は使わず、同時に話していた PC の音の側にも当てない。
+    core.apply_delivery(relabel("spk_3", (0, 3), (0.0, 1.0)));
+    core.apply_delivery(relabel("spk_3", (1, 3), (2.0, 4.0)));
+    core.apply_delivery(relabel("spk_1", (2, 3), (2.1, 3.9)));
+    assert_eq!(names(&core), expected("話者2"));
+}

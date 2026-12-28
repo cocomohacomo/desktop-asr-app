@@ -13,6 +13,7 @@
 //! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
 
 mod device_info;
+mod echo;
 mod journal;
 mod meeting;
 mod playback;
@@ -38,6 +39,7 @@ pub use device_info::{
     InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, MEETING_DEFAULT, MEETING_PREFIX, MIC_DEFAULT,
     loopback_silence_deficit, loopback_target, meeting_targets,
 };
+pub use echo::EchoRemover;
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
     part_is_merged, recover,

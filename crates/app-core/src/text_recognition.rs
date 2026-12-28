@@ -25,7 +25,7 @@ use domain::{
 };
 use editing::DocumentChange;
 
-use asr_adapter::AsrEvent;
+use asr_adapter::{AsrEvent, MICROPHONE_SPEAKER};
 
 use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id};
 use crate::recognition::{EngineAvailability, StartedJob};
@@ -774,6 +774,20 @@ impl Core {
         ]
     }
 
+    /// `segment` を話した側の Final。Web会議で同時に話していた、もう片方の側の文を混ぜない。
+    fn same_side(&self, segment: &Segment, finals: &[AsrEvent]) -> Vec<AsrEvent> {
+        let speaker = segment.chars().iter().find_map(|c| c.speaker);
+        let microphone = speaker.is_some() && speaker == self.microphone_speaker();
+        let split = speaker.is_some() && self.recognizes_audio_as_meeting();
+        finals
+            .iter()
+            .filter(|event| {
+                !split || (event.speaker.as_deref() == Some(MICROPHONE_SPEAKER)) == microphone
+            })
+            .cloned()
+            .collect()
+    }
+
     /// 認識の結果で差し替えた発話（前、後）。結果が空・同じ・発話が変わっていれば `None`。
     fn text_result(&self, running: &Running) -> Option<Replaced> {
         let Running {
@@ -795,7 +809,8 @@ impl Core {
             return None;
         }
         let rate = self.document().sample_rate().hertz();
-        let mut results = recognized(finals, texts, rate, target.input);
+        let finals = self.same_side(&now, finals);
+        let mut results = recognized(&finals, &[], texts, rate, target.input);
         results.sort_by_key(|r| (r.range.start(), r.range.end()));
         let heard: Vec<TranscriptChar> = results.into_iter().flat_map(|r| r.chars).collect();
         let part = if background && whole && target.extracted.is_none() {

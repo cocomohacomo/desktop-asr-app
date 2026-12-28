@@ -1,6 +1,6 @@
 [package]
 name = "desktop-asr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tauri シェル（薄く保つ。処理は crates/app-core）"
 edition.workspace = true
 rust-version.workspace = true
