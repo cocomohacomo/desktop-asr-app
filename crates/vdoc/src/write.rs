@@ -938,6 +938,15 @@ mod document_json_tests {
     use domain::SpeakerId;
     use domain::testing::{aligned, chunk, doc};
 
+    fn check<T: Serialize>(name: &str, value: &T) {
+        let sorted = to_json(name, &serde_json::to_value(value).unwrap()).unwrap();
+        let written = document_json(name, value, None).unwrap();
+        assert_eq!(
+            String::from_utf8(written).unwrap(),
+            String::from_utf8(sorted).unwrap()
+        );
+    }
+
     /// 前の版は並びを名前の順にそろえてから書いていた。同じバイト列でないと、中身の変わらない
     /// 保存でも保存履歴が増える。
     #[test]
@@ -961,14 +970,6 @@ mod document_json_tests {
             name: "佐藤".into(),
             role: Some("司会".into()),
         }];
-        fn check<T: Serialize>(name: &str, value: &T) {
-            let sorted = to_json(name, &serde_json::to_value(value).unwrap()).unwrap();
-            let written = document_json(name, value, None).unwrap();
-            assert_eq!(
-                String::from_utf8(written).unwrap(),
-                String::from_utf8(sorted).unwrap()
-            );
-        }
         check(CHUNKS, &chunks_file(&document));
         check(TRANSCRIPT, &transcript_file(&document));
         check(ALIGNMENT, &alignment_file(&document));

@@ -186,7 +186,7 @@ impl Actor {
             );
         }
         // Invalidate any project-open worker that started before this transaction.
-        self.opening.generation = self.opening.generation.wrapping_add(1);
+        self.opening.supersede();
         if std::mem::take(&mut self.opening.running) {
             // 読み終えても結果は捨てるので、進み具合もここで消す。
             self.broadcast(&[super::file_progress(contract::FileOperation::Open, None)]);

@@ -230,6 +230,8 @@ enum Message {
     FileProgress(FileOperation, u64, Option<Box<FileProgressView>>),
     /// 別スレッドで読み込んだ .vdoc（応答はここで返す）。
     Opened(Box<project_io::OpenDone>),
+    /// 「開く」の読み込みスレッドが終わった（異常終了も含む）。
+    OpenWorkerEnded,
     /// Read-only startup inspection of project-owned ASR journals.
     AsrRecoveryInspection(String, u64, Vec<CoreEvent>),
     /// Continue a bounded restart-recovery replay batch on the actor thread.
@@ -295,15 +297,6 @@ impl std::fmt::Debug for CoreHandle {
     }
 }
 
-/// 別スレッドで読み込む「開く」。
-#[derive(Default)]
-struct Opening {
-    /// 新しい「開く」で古い結果を捨てるための世代（R27-1）。
-    generation: u64,
-    /// 読み込み中（裏の再認識は、開くのを妨げないよう始めない）。
-    running: bool,
-}
-
 struct Actor {
     core: Core,
     /// 共有 .vdoc の編集ロックの所有者（この実行）と、持っているロック（.vdoc とロックファイル）。
@@ -367,7 +360,7 @@ struct Actor {
     /// バッチ文字起こし。
     batch: batch::BatchRun,
     /// 別スレッドの「開く」。
-    opening: Opening,
+    opening: project_io::Opening,
     sender: Sender<Message>,
     asr_metrics: Arc<AsrMailboxMetrics>,
 }
@@ -414,7 +407,7 @@ impl Actor {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            opening: Opening::default(),
+            opening: project_io::Opening::default(),
             sender,
             asr_metrics,
         }
@@ -484,6 +477,7 @@ impl Actor {
                 }
                 self.complete_command(result, events, &reply);
             }
+            Message::OpenWorkerEnded => self.open_worker_ended(),
             Message::FileProgress(operation, id, progress) => {
                 let current = match operation {
                     FileOperation::Open => id == self.opening.generation,
@@ -1218,7 +1212,7 @@ impl CoreHandle {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            opening: Opening::default(),
+            opening: project_io::Opening::default(),
             sender: sender.clone(),
             asr_metrics: Arc::clone(&asr_metrics),
         };

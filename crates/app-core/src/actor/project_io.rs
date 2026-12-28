@@ -1,6 +1,8 @@
 //! アクターのファイル操作のうち、プロジェクトを開く・保存する・音声を取り込む・ロック・復旧。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::{self};
 
@@ -105,6 +107,62 @@ impl OpenDone {
     }
 }
 
+/// 同時に読み込むスレッドの上限。古い読み込みは途中でやめるので、普段は 1 本だけが働く。余りは、
+/// 応答しない共有フォルダーなどで止まった読み込みがあっても、ほかのファイルを開けるようにするため。
+const MAX_OPEN_WORKERS: usize = 4;
+
+/// 「開く」の要求。
+struct OpenRequest {
+    generation: u64,
+    edit_key: (domain::Id16, u64),
+    path: String,
+    discard_unsaved: bool,
+    reply: Sender<CommandResult>,
+}
+
+/// 「開く」の読み込みの状態。
+#[derive(Default)]
+pub(super) struct Opening {
+    /// 新しい「開く」で古い結果を捨てるための世代（R27-1）。
+    pub(super) generation: u64,
+    /// 読み込み中（裏の再認識は、開くのを妨げないよう始めない）。
+    pub(super) running: bool,
+    /// `generation` の写し。読み込みスレッドが、自分が古くなったら途中でやめる。
+    latest: Arc<AtomicU64>,
+    /// 働いているスレッドの数（やめる途中のもの・止まっているものを含む）。
+    workers: usize,
+    /// スレッドが上限のとき、空きを待つ最後の要求。
+    waiting: Option<OpenRequest>,
+}
+
+impl Opening {
+    /// 今までの「開く」をすべて古いものにする。待っていた要求には、その場で断る。
+    pub(super) fn supersede(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.latest.store(self.generation, Ordering::Release);
+        if let Some(request) = self.waiting.take() {
+            let _ = request.reply.send(superseded());
+        }
+        self.generation
+    }
+}
+
+fn superseded() -> CommandResult {
+    CommandResult::rejected(
+        RejectCode::StaleRevision,
+        "後から別のファイルを開いたため、このファイルは開きませんでした。",
+    )
+}
+
+/// 読み込みスレッドの終わりを、異常終了でも必ず知らせる。
+struct OpenWorker(Sender<Message>);
+
+impl Drop for OpenWorker {
+    fn drop(&mut self) {
+        let _ = self.0.send(Message::OpenWorkerEnded);
+    }
+}
+
 /// .vdoc を読み、音声を開いて記録と照らす（ファイルは変えない。どのスレッドでもよい）。
 fn prepare_open(
     path: &str,
@@ -124,6 +182,9 @@ fn prepare_open(
     }
     let opened = vdoc::open(Path::new(path))
         .map_err(|e| unreadable(format!("開けません: {}", e.message)))?;
+    if progress::cancelled() {
+        return Err(superseded());
+    }
     let mut notices = Vec::new();
     let track = match &opened.audio {
         None => None,
@@ -221,13 +282,44 @@ impl Actor {
         if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
             return Some((reply, rejection));
         }
-        self.opening.generation += 1;
+        let request = OpenRequest {
+            generation: self.opening.supersede(),
+            edit_key: self.core.edit_key(),
+            path: path.to_owned(),
+            discard_unsaved,
+            reply,
+        };
         self.opening.running = true;
-        let generation = self.opening.generation;
-        let edit_key = self.core.edit_key();
+        if self.opening.workers < MAX_OPEN_WORKERS {
+            self.start_open(request);
+        } else {
+            self.opening.waiting = Some(request);
+        }
+        None
+    }
+
+    /// 読み込みスレッドが 1 本終わった: 待っている要求があれば始める。
+    pub(super) fn open_worker_ended(&mut self) {
+        self.opening.workers = self.opening.workers.saturating_sub(1);
+        if let Some(request) = self.opening.waiting.take() {
+            self.start_open(request);
+        }
+    }
+
+    fn start_open(&mut self, request: OpenRequest) {
+        let OpenRequest {
+            generation,
+            edit_key,
+            path,
+            discard_unsaved,
+            reply,
+        } = request;
+        self.opening.workers += 1;
+        let worker = OpenWorker(self.sender.clone());
+        let latest = Arc::clone(&self.opening.latest);
+        let cancelled = move || latest.load(Ordering::Acquire) != generation;
         let cache = self.maintenance.audio_cache.clone();
         let sender = self.sender.clone();
-        let path = path.to_owned();
         let progress = ProgressSender {
             sender: sender.clone(),
             operation: FileOperation::Open,
@@ -235,9 +327,18 @@ impl Actor {
             name: file_name(Path::new(&path)),
         };
         let task = move || {
+            // 結果を送ってから終わりを知らせる（後に作ったものから破棄される）。
+            let _worker = worker;
             progress.stage(FileStage::Reading);
             let watched = progress.clone();
-            let prepared = watched.watch(|| prepare_open(&path, cache.as_ref()));
+            let mut prepared = watched.watch(|| {
+                progress::cancel_when(cancelled.clone());
+                prepare_open(&path, cache.as_ref())
+            });
+            if cancelled() {
+                // 使わない文書を、アクターが受け取るまで持ち続けない。
+                prepared = Err(superseded());
+            }
             progress.stage(FileStage::Preparing);
             let _ = sender.send(Message::Opened(Box::new(OpenDone {
                 generation,
@@ -263,7 +364,6 @@ impl Actor {
         {
             task();
         }
-        None
     }
 
     /// 別スレッドで読み込んだ結果を反映する。新しい「開く」が来ていれば捨て、読み込み中に
@@ -273,13 +373,7 @@ impl Actor {
         done: OpenDone,
     ) -> (CommandResult, Vec<CoreEvent>) {
         if done.generation != self.opening.generation {
-            return (
-                CommandResult::rejected(
-                    RejectCode::StaleRevision,
-                    "後から別のファイルを開いたため、このファイルは開きませんでした。",
-                ),
-                Vec::new(),
-            );
+            return (superseded(), Vec::new());
         }
         if self.core.edit_key() != done.edit_key {
             return (
@@ -1154,6 +1248,94 @@ mod open_tests {
             "{result:?}"
         );
         assert_eq!(title_of(&rx), Some(fast));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 続けて開いても読み込みスレッドは上限までで、待つのは最後の要求だけ。古い要求はすぐ断る。
+    #[test]
+    fn repeated_opens_are_bounded_and_only_the_last_one_is_applied() {
+        let (dir, handle, rx) = setup("flood");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let stale = |result: &CommandResult| {
+            matches!(
+                result,
+                CommandResult::Rejected {
+                    code: RejectCode::StaleRevision,
+                    ..
+                }
+            )
+        };
+        std::thread::scope(|scope| {
+            // 上限の数だけ、読み込みの途中で止める。
+            let held: Vec<_> = (0..super::MAX_OPEN_WORKERS)
+                .map(|n| {
+                    let path = project(&dir, &format!("held-{n}.vdoc"), "止まる");
+                    let (release, at_gate) = hold(&path);
+                    let result = scope.spawn(move || open(&path));
+                    at_gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                    (release, result)
+                })
+                .collect();
+            let open = &open;
+            let path = project(&dir, "last.vdoc", "最後");
+            // 空きを待つ要求は、次の要求が来るとその場で断られる（止まったものを待たない）。
+            let mut waiting = Vec::new();
+            for _ in 0..100 {
+                let path = path.clone();
+                waiting.push(scope.spawn(move || open(&path)));
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while waiting.iter().filter(|w| !w.is_finished()).count() > 1 {
+                assert!(std::time::Instant::now() < deadline, "古い要求が残っている");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                waiting.iter().filter(|w| !w.is_finished()).count(),
+                1,
+                "最後の要求は、スレッドが空くまで始めない"
+            );
+            for (release, _) in &held {
+                release.send(()).unwrap();
+            }
+            for (_, result) in held {
+                assert!(stale(&result.join().unwrap()));
+            }
+            let results: Vec<_> = waiting.into_iter().map(|w| w.join().unwrap()).collect();
+            let accepted = results
+                .iter()
+                .filter(|r| **r == CommandResult::Accepted)
+                .count();
+            assert_eq!(accepted, 1);
+            assert_eq!(results.iter().filter(|r| stale(r)).count(), 99);
+            assert_eq!(title_of(&rx), Some(path));
+        });
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込みスレッドが異常終了しても枠は返り、何度でも開ける。
+    #[test]
+    fn panicking_loaders_do_not_use_up_the_workers() {
+        let (dir, handle, _rx) = setup("panic-slots");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let broken = project(&dir, "y-open-panic.vdoc", "壊れ");
+        for _ in 0..=super::MAX_OPEN_WORKERS {
+            assert!(!matches!(open(&broken), CommandResult::Accepted));
+        }
+        let good = project(&dir, "good.vdoc", "正常");
+        assert_eq!(open(&good), CommandResult::Accepted);
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
     }

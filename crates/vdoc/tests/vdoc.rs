@@ -577,6 +577,42 @@ fn 知らない項目とエントリは保存し直しても残る() {
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
 
+/// 足すと桁あふれする範囲でも、異常終了せずに断る。
+#[test]
+fn 話者の範囲が不正なファイルは開かない() {
+    for (from, len) in [
+        (0, 0),
+        (1, 1),
+        (0, u64::MAX),
+        (1, u64::MAX),
+        (u64::MAX, 1),
+        (u64::MAX, u64::MAX),
+    ] {
+        for first in [true, false] {
+            let error = tampered(&format!("span-{from}-{len}-{first}"), |list| {
+                let mut file = json(list, "transcript/transcript.json");
+                let spans = file["segments"][0]["speakers"].as_array_mut().unwrap();
+                let span = serde_json::json!({ "from": from, "len": len });
+                if first {
+                    spans[0] = span;
+                } else {
+                    spans[0]["len"] = 1.into();
+                    spans.insert(1, span);
+                    spans.truncate(2);
+                }
+                set_json(list, "transcript/transcript.json", &file);
+                fix_manifest(list);
+            })
+            .unwrap_err();
+            // 32 bit では、数として読めない段階で断る。
+            assert!(
+                matches!(error, VdocErrorKind::Reference | VdocErrorKind::Schema),
+                "{from}+{len}: {error:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn 新しいminorは開けて新しいmajorは開かない() {
     assert!(

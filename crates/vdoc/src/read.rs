@@ -450,6 +450,9 @@ impl Container {
             }
             hasher.update(&buffer[..n]);
             crate::progress::advance(n as u64);
+            if crate::progress::cancelled() {
+                return fail(VdocErrorKind::Io, "読み込みを取りやめました。");
+            }
             if let Some(kept) = &mut kept {
                 kept.extend_from_slice(&buffer[..n]);
             }

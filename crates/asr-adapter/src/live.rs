@@ -20,8 +20,8 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -64,43 +64,127 @@ impl Default for FeedPolicy {
 /// 待ち行列の上限を時間どおりに使えるチャンネル数（既定の 60 秒で約 31 MB）。
 const FULL_BUDGET_CHANNELS: u64 = 8;
 
-/// 前のエンジンの破棄を待つ上限。超えたら待たずに読み込む（認識できないよりよい）。
+/// 前のエンジンの破棄を待つ上限。超えたら、[`MAX_ENGINES`] までは待たずに読み込む
+/// （認識できないよりよい）。
 const TURN_LIMIT: Duration = Duration::from_secs(30);
+
+/// 同時に持つエンジンの上限。破棄の終わらないエンジンが 1 つあっても認識を続けられ、
+/// 2 つ以上あるときは、作り直すたびにモデルが増えてメモリを使い切らないよう、読み込まない。
+const MAX_ENGINES: usize = 2;
 
 /// 作り直すエンジンの順番。同じ順番に並ぶエンジンは、前のものがモデルを解放してから
 /// 読み込む（2 つ分のモデルを同時に持つと、最大メモリが約 300 MB 増える）。
 #[derive(Debug, Clone, Default)]
-pub struct EngineTurn(Arc<Mutex<Option<Receiver<()>>>>);
+pub struct EngineTurn(Arc<Line>);
+
+#[derive(Debug, Default)]
+struct Line {
+    state: Mutex<LineState>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct LineState {
+    next: u64,
+    /// まだ破棄されていないエンジンと、これから作るもの。値は、待つのをあきらめたものか。
+    alive: BTreeMap<u64, bool>,
+    /// 並びが変わるたびに進む。
+    version: u64,
+}
+
+impl Line {
+    fn lock(&self) -> MutexGuard<'_, LineState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change(&self, state: &mut LineState) {
+        state.version += 1;
+        self.changed.notify_all();
+    }
+}
 
 impl EngineTurn {
     /// 列の最後に並ぶ。
     fn join(&self) -> Turn {
-        let (done, next) = mpsc::channel();
-        let previous = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(next);
+        let mut state = self.0.lock();
+        let number = state.next;
+        state.next += 1;
+        state.alive.insert(number, false);
         Turn {
-            previous,
-            _done: done,
+            line: Arc::clone(&self.0),
+            number,
         }
     }
 }
 
 /// 列の 1 つ分。落とすと次の番になる。
 struct Turn {
-    previous: Option<Receiver<()>>,
-    _done: Sender<()>,
+    line: Arc<Line>,
+    number: u64,
+}
+
+/// 番が来たときの、前のエンジンの様子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Previous {
+    /// 破棄された（破棄をあきらめたものは除く）。
+    Gone,
+    /// 上限まで待っても破棄が終わらない。待たずに読み込む。
+    Stuck,
 }
 
 impl Turn {
-    /// 前のエンジンが破棄されるまで待つ。上限を超えたら `false`。
-    fn wait(&mut self, limit: Duration) -> bool {
-        // 何も送られない。前の番が落ちると `Disconnected` で戻る。
-        self.previous.take().is_none_or(|previous| {
-            previous.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout)
-        })
+    /// 前のエンジンが破棄されるまで待つ。並びに動きがないまま `limit` を過ぎたら、上限の数までは
+    /// 待たずに進み、超えるなら失敗にする。
+    fn wait(&self, limit: Duration) -> Result<Previous> {
+        let mut state = self.line.lock();
+        let mut version = state.version;
+        let mut deadline = Instant::now() + limit;
+        loop {
+            // 前の番のエンジンの数と、そのうち破棄を待つもの。
+            let (ahead, waiting) = {
+                let ahead = state.alive.range(..self.number);
+                (
+                    ahead.clone().count(),
+                    ahead.filter(|(_, stuck)| !**stuck).count(),
+                )
+            };
+            if waiting == 0 && ahead < MAX_ENGINES {
+                return Ok(Previous::Gone);
+            }
+            if state.version != version {
+                // 前の番が進んだ（順に片付いている）ので、待つ時間を数え直す。
+                version = state.version;
+                deadline = Instant::now() + limit;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                if ahead >= MAX_ENGINES {
+                    return Err(AsrError::Create(
+                        "前の音声認識の片付けが終わらないため、新しく読み込めません。少し待ってから設定し直すか、アプリを再起動してください。"
+                            .into(),
+                    ));
+                }
+                for (_, stuck) in state.alive.range_mut(..self.number) {
+                    *stuck = true;
+                }
+                self.line.change(&mut state);
+                return Ok(Previous::Stuck);
+            }
+            state = self
+                .line
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut state = self.line.lock();
+        state.alive.remove(&self.number);
+        self.line.change(&mut state);
     }
 }
 
@@ -559,14 +643,20 @@ impl LiveEngine {
             let cancel_epoch = Arc::clone(&cancel_epoch);
             let stopped = Arc::clone(&stopped);
             // 並ぶのは呼び出し側のスレッドで（作った順に番が来る）。
-            let mut turn = config.turn.as_ref().map(EngineTurn::join);
+            let turn = config.turn.as_ref().map(EngineTurn::join);
             spawn_worker(move || {
-                if let Some(turn) = &mut turn
-                    && !turn.wait(TURN_LIMIT)
-                {
-                    eprintln!(
+                match turn.as_ref().map(|turn| turn.wait(TURN_LIMIT)) {
+                    None | Some(Ok(Previous::Gone)) => {}
+                    Some(Ok(Previous::Stuck)) => eprintln!(
                         "asr-adapter: 前のエンジンの破棄が終わらないので、待たずに読み込みます"
-                    );
+                    ),
+                    Some(Err(error)) => {
+                        eprintln!("asr-adapter: {error}");
+                        poster.post(Item::Failed(error));
+                        stopped.store(true, Ordering::Release);
+                        // `receiver` を落とすので、以後の操作には Stopped を返す。
+                        return;
+                    }
                 }
                 let worker = Worker {
                     receiver,
@@ -1318,19 +1408,67 @@ mod tests {
     #[test]
     fn engines_in_a_turn_load_one_after_another() {
         let turn = EngineTurn::default();
-        let mut first = turn.join();
-        let mut second = turn.join();
-        let mut third = turn.clone().join();
-        assert!(first.wait(Duration::ZERO), "最初は待たない");
-        assert!(!second.wait(Duration::ZERO), "前がまだ生きている");
+        let first = turn.join();
+        let second = turn.join();
+        let third = turn.clone().join();
+        assert_eq!(
+            first.wait(Duration::ZERO),
+            Ok(Previous::Gone),
+            "最初は待たない"
+        );
         let waiting = thread::spawn(move || third.wait(Duration::from_secs(30)));
         drop(first);
         thread::sleep(Duration::from_millis(20));
         assert!(!waiting.is_finished(), "直前のエンジンを待つ");
         drop(second);
-        assert!(waiting.join().unwrap());
+        assert_eq!(waiting.join().unwrap(), Ok(Previous::Gone));
         // 前がもう破棄されていれば、すぐに番が来る。
-        assert!(turn.join().wait(Duration::ZERO));
+        assert_eq!(turn.join().wait(Duration::ZERO), Ok(Previous::Gone));
+    }
+
+    #[test]
+    fn a_stuck_engine_is_passed_once_but_never_more_than_two_are_kept() {
+        let limit = Duration::from_millis(30);
+        let turn = EngineTurn::default();
+        let stuck = turn.join();
+        let second = turn.join();
+        assert_eq!(second.wait(limit), Ok(Previous::Stuck));
+        // 2 つ目も終わらない間は、3 つ目を読み込まない。
+        let third = turn.join();
+        assert!(matches!(third.wait(limit), Err(AsrError::Create(_))));
+        drop(third);
+        // 2 つ目が片付けば、終わらない 1 つ目を改めて待たずに読み込む。
+        let fourth = turn.join();
+        let waiting = thread::spawn(move || {
+            let waited = fourth.wait(Duration::from_secs(30));
+            (fourth, waited)
+        });
+        drop(second);
+        let (fourth, waited) = waiting.join().unwrap();
+        assert_eq!(waited, Ok(Previous::Gone));
+        // 終わらなかったものも、後から終われば数から外れる。
+        drop(stuck);
+        let fifth = turn.join();
+        assert_eq!(fifth.wait(limit), Ok(Previous::Stuck));
+        drop((fourth, fifth));
+        assert!(turn.0.lock().alive.is_empty());
+    }
+
+    /// 前の番が、終わらないエンジンを待ち切って読み込んでいる間に、後の番が先に時間切れにならない。
+    #[test]
+    fn waiting_restarts_when_the_line_moves() {
+        let turn = EngineTurn::default();
+        let _stuck = turn.join();
+        let second = turn.join();
+        let third = turn.join();
+        let limit = Duration::from_millis(200);
+        let waiting = thread::spawn(move || third.wait(limit));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(second.wait(Duration::ZERO), Ok(Previous::Stuck));
+        thread::sleep(Duration::from_millis(150));
+        assert!(!waiting.is_finished(), "動きがあってから数え直す");
+        drop(second);
+        assert_eq!(waiting.join().unwrap(), Ok(Previous::Gone));
     }
 
     #[test]

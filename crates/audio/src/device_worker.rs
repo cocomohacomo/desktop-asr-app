@@ -42,12 +42,19 @@ impl DeviceWorkers {
 
     /// 枠を予約する。上限なら `None`。
     pub(crate) fn reserve(&'static self) -> Option<WorkerSlot> {
-        self.active
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-                (active < self.max).then_some(active + 1)
-            })
-            .ok()
-            .map(|_| WorkerSlot(&self.active))
+        let mut active = self.active();
+        while active < self.max {
+            match self.active.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(WorkerSlot(&self.active)),
+                Err(observed) => active = observed,
+            }
+        }
+        None
     }
 
     pub(crate) fn active(&self) -> usize {

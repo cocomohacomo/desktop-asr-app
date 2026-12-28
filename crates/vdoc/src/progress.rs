@@ -39,6 +39,8 @@ struct Meter {
     /// 最後に知らせた百分率と時刻。
     shown: u64,
     at: Option<Instant>,
+    /// 途中でやめてよくなったか。
+    cancelled: Option<Box<dyn Fn() -> bool>>,
 }
 
 thread_local! {
@@ -91,9 +93,25 @@ pub fn watch<T>(
         total: 0,
         shown: 0,
         at: None,
+        cancelled: None,
     }));
     let _off = Off;
     body()
+}
+
+/// 結果が要らなくなったら途中でやめる（[`watch`] の中で呼ぶ）。
+pub fn cancel_when(cancelled: impl Fn() -> bool + 'static) {
+    with(|m| m.cancelled = Some(Box::new(cancelled)));
+}
+
+/// やめてよくなったか。大きな読み込みの繰り返しの中で確かめる。
+pub fn cancelled() -> bool {
+    METER.with_borrow(|meter| {
+        meter
+            .as_ref()
+            .and_then(|m| m.cancelled.as_ref())
+            .is_some_and(|cancelled| cancelled())
+    })
 }
 
 /// これから行う仕事の大きさを足す。

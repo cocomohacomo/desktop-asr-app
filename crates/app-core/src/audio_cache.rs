@@ -192,6 +192,9 @@ impl AudioCache {
                 }
                 hasher.update(&buffer[..n]);
                 vdoc::progress::advance(n as u64);
+                if vdoc::progress::cancelled() {
+                    return Err("読み込みを取りやめました".to_owned());
+                }
                 output.write_all(&buffer[..n]).map_err(fail)?;
                 remaining -= n as u64;
             }
@@ -270,6 +273,9 @@ fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
         }
         hasher.update(&buffer[..n]);
         vdoc::progress::advance(n as u64);
+        if vdoc::progress::cancelled() {
+            return Err("読み込みを取りやめました".to_owned());
+        }
     }
     Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))
 }
