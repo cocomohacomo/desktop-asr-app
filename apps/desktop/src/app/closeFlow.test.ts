@@ -207,6 +207,34 @@ describe("closeRequestHandler", () => {
       return { works, commit };
     }
 
+    it("先行処理を待った後も、新しい確定処理には全タイムアウトを与える", async () => {
+      vi.useFakeTimers();
+      try {
+        const { works, commit } = pending();
+        const { request, warn, close } = setup(commit);
+        const first = request();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await first;
+
+        const second = request();
+        await vi.advanceTimersByTimeAsync(4_500);
+        works[0]?.resolve(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(commit).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        works[1]?.resolve(true);
+        await second;
+        expect(close).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("終わるまで次の処理を始めず、終わったら残りを入れて閉じる", async () => {
       vi.useFakeTimers();
       try {
