@@ -42,7 +42,9 @@ pub trait OutputSink: Send {
     /// 使えなくなった出力を開き直す。音量は引き継ぐ。
     /// レート・チャンネル数・`played_frames` は変わることがある。
     fn reopen(&mut self) -> Result<(), AudioError> {
-        Ok(())
+        Err(AudioError::Device(
+            "この出力先はデバイスの再オープンに対応していません。".into(),
+        ))
     }
 }
 
@@ -801,10 +803,37 @@ mod tests {
 
 #[cfg(test)]
 mod mailbox_tests {
-    use super::{Control, ControlMailbox, MAX_PENDING_CONTROLS, MailboxEvent};
+    use super::{Control, ControlMailbox, MAX_PENDING_CONTROLS, MailboxEvent, OutputSink};
     use std::time::Duration;
 
+    use crate::AudioError;
     use crate::playback::PlayRange;
+
+    struct NonReopenSink;
+
+    impl OutputSink for NonReopenSink {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn free_frames(&self) -> usize {
+            0
+        }
+        fn push(&mut self, _samples: &[f32]) {}
+        fn flush(&mut self) {}
+        fn played_frames(&self) -> u64 {
+            0
+        }
+        fn set_volume(&mut self, _volume: f32) {}
+    }
+
+    #[test]
+    fn reopen_not_supported_by_default_fails_closed() {
+        let error = NonReopenSink.reopen().unwrap_err();
+        assert!(error.to_string().contains("再オープンに対応していません"));
+    }
 
     #[test]
     fn repeated_state_controls_are_coalesced_and_pending_count_is_bounded() {
