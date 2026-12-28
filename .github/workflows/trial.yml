@@ -39,7 +39,7 @@ jobs:
           $out = 'target\trial'
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item target\release\desktop-asr.exe, tools\trial\vdoc.ps1 $out
-          $asr = (Select-String -Path tools\package\asr-source.env -Pattern '^ASR_COMMIT=(\w+)').Matches[0].Groups[1].Value
+          $asr = (Select-String -Path tools\package\asr-source.env -Pattern '^ASR_TRIAL_COMMIT=(\w+)').Matches[0].Groups[1].Value
           [ordered]@{
             commit = $env:GITHUB_SHA
             asr = $asr
