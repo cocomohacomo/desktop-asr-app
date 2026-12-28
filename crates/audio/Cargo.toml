@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["device"]
 # 音声デバイス（cpal）: マイク取得と再生出力。Linux では ALSA の開発用ヘッダー（libasound2-dev）が要る。
-device = ["dep:cpal", "dep:rtrb"]
+device = ["dep:cpal", "dep:rtrb", "dep:pulseaudio", "dep:futures"]
 
 [dependencies]
 crc32fast = "1.5"
@@ -23,6 +23,9 @@ rtrb = { version = "0.4", optional = true }
 # Linux の「PC の音」（出力のモニター）は ALSA では取れないので PulseAudio（PipeWire の互換を含む）で取る。
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
+# cpal が使うものと同じ。つなぎ替えを断って開くために直接使う（src/pulse.rs）。
+pulseaudio = { version = "0.3", optional = true }
+futures = { version = "0.3", optional = true, default-features = false, features = ["executor"] }
 
 [dev-dependencies]
 flac-codec = "1.3"

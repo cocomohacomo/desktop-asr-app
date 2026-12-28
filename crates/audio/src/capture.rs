@@ -46,9 +46,9 @@ pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
 }
 
 /// PC の出力音（ループバック）を取れるか。Windows（WASAPI）、macOS 14.6 以降（CoreAudio）、
-/// Linux は PulseAudio（PipeWire の互換を含む）が動いているとき。
+/// Linux は PulseAudio（PipeWire の互換を含む）が動いているときに取れる（止まっていれば開くときに失敗する）。
 pub fn loopback_supported() -> bool {
-    host::loopback_available()
+    host::LOOPBACK_AVAILABLE
 }
 
 /// 入力を ID で開く。無し・[`MIC_DEFAULT`] は既定のマイク、`meeting:` は Web会議（マイクと PC の音）、
@@ -78,10 +78,10 @@ fn meeting_input(
         required: chosen.is_some(),
         open: Arc::new(move |again| {
             let id = chosen.as_deref().or(fallback);
-            MicSource::open(id)
+            MicSource::open_with(id, true)
                 .or_else(|e| {
                     if again && chosen.is_some() {
-                        MicSource::open(fallback)
+                        MicSource::open_with(fallback, true)
                     } else {
                         Err(e)
                     }
@@ -154,6 +154,13 @@ fn microphones() -> Result<Vec<InputDevice>, AudioError> {
             let name = device
                 .description()
                 .map_or_else(|_| id.to_string(), |d| d.name().to_owned());
+            // ALSA の説明は「Default ALSA Output …」で、出力のように見える。
+            #[cfg(target_os = "linux")]
+            let name = if host::follows_system_default(&id.to_string()) {
+                format!("OS の既定のマイク（{}）", id.id())
+            } else {
+                name
+            };
             let config = device.default_input_config().ok();
             Some(InputDevice {
                 is_default: default.as_ref() == Some(&id),
@@ -207,7 +214,7 @@ impl std::fmt::Debug for MicSource {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     /// デバイスが使えなくなった理由。
     failure: Mutex<Option<String>>,
     /// リングバッファが一杯で捨てたサンプル数。
@@ -219,6 +226,11 @@ impl MicSource {
     /// 入力デバイスを開いて取得を始める。`device_id` が無ければ既定のデバイス。
     /// `loopback:` で始まる ID は、その出力デバイス（`loopback:default` は既定の出力）の音を取る。
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
+        Self::open_with(device_id, false)
+    }
+
+    /// `beside_computer` は PC の音と同時に録るマイクか（PC の音がマイクの代わりになったら失敗にする）。
+    fn open_with(device_id: Option<&str>, beside_computer: bool) -> Result<Self, AudioError> {
         // 完了済み orphan を回収してから、起動中を含むワーカー枠を原子的に予約する。
         orphaned_capture_threads();
         let Some(reservation) = CaptureWorkerReservation::acquire(&ACTIVE_CAPTURE_WORKERS) else {
@@ -242,12 +254,16 @@ impl MicSource {
             .spawn(move || {
                 // 枠はスレッドの終わりまで持つ（open がタイムアウトしても、片付けまで数える）。
                 let _reservation = reservation;
-                let opened = open_stream(device_id.as_deref(), &thread_shared);
+                let mut watch = Watch::new(device_id.as_deref(), beside_computer);
+                let opened = match watch.problem(None) {
+                    Some(reason) => Err(AudioError::Device(reason)),
+                    None => open_stream(device_id.as_deref(), &thread_shared),
+                };
                 match opened {
                     Ok((stream, consumer, rate, channels, name)) => {
                         let _ = ready_tx.send(Ok((consumer, rate, channels, name)));
                         // 止める合図（または MicSource の破棄）まで、ストリームを生かしておく。
-                        hold_stream(&stop_rx, device_id.as_deref(), &thread_shared);
+                        hold_stream(&stop_rx, &mut watch, &stream, &thread_shared);
                         drop(stream);
                     }
                     Err(e) => {
@@ -530,32 +546,95 @@ fn join_within(worker: JoinHandle<()>, limit: Duration) {
     let _ = worker.join();
 }
 
-/// 止める合図までストリームを生かしておく。既定の出力の音を取っているとき、既定が替わったことを
-/// OS が知らせない環境（Linux）では見張り、替わったら失敗にして開き直させる。
-fn hold_stream(stop: &mpsc::Receiver<()>, device_id: Option<&str>, shared: &Shared) {
-    const WATCH: Duration = Duration::from_secs(1);
-    if !cfg!(target_os = "linux") || device_id != Some(LOOPBACK_DEFAULT) {
-        let _ = stop.recv();
-        return;
-    }
-    let host = host::loopback_host();
-    let current = || {
-        let device = host.as_ref()?.default_output_device()?;
-        device.id().ok()
-    };
-    let opened = current();
-    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(WATCH) {
-        if current() != opened {
-            if let Ok(mut failure) = shared.failure.lock() {
-                failure.get_or_insert_with(|| "音の出力先が替わりました".into());
-            }
-            let _ = stop.recv();
-            return;
+/// 開いている入力。
+enum Capture {
+    Device(#[allow(dead_code)] cpal::Stream), // 破棄するまで生かしておくだけ
+    #[cfg(target_os = "linux")]
+    Monitor(crate::pulse::MonitorStream),
+}
+
+/// OS が知らせない変化（Linux の既定の出力・マイク、出力の取り外し）の見張り。ほかの OS では何もしない。
+struct Watch {
+    /// 既定の出力の音を取るときの、開いたときの出力。
+    #[cfg(target_os = "linux")]
+    output: Option<(Option<cpal::Host>, Option<cpal::DeviceId>)>,
+    #[cfg(target_os = "linux")]
+    microphone: Option<host::DefaultMicrophone>,
+}
+
+#[cfg(target_os = "linux")]
+impl Watch {
+    const INTERVAL: Option<Duration> = Some(Duration::from_millis(300));
+
+    fn new(device_id: Option<&str>, beside_computer: bool) -> Self {
+        let loopback = device_id.and_then(loopback_target).is_some();
+        let mut watch = Self {
+            output: (device_id == Some(LOOPBACK_DEFAULT)).then(|| (host::loopback_host(), None)),
+            microphone: (beside_computer && !loopback)
+                .then(|| host::DefaultMicrophone::follow(device_id))
+                .flatten(),
+        };
+        let opened = watch.default_output();
+        if let Some((_, output)) = &mut watch.output {
+            *output = opened;
         }
+        watch
+    }
+
+    fn default_output(&self) -> Option<cpal::DeviceId> {
+        let (host, _) = self.output.as_ref()?;
+        host.as_ref()?.default_output_device()?.id().ok()
+    }
+
+    /// 開き直しが要る変化があれば理由を返す。
+    fn problem(&mut self, capture: Option<&Capture>) -> Option<String> {
+        if let Some((_, opened)) = &self.output
+            && self.default_output() != *opened
+        {
+            return Some("音の出力先が替わりました".into());
+        }
+        if let Some(Capture::Monitor(monitor)) = capture
+            && !monitor.alive()
+        {
+            return Some("音の出力先を使えなくなりました".into());
+        }
+        self.microphone
+            .as_mut()
+            .is_some_and(host::DefaultMicrophone::is_computer_sound)
+            .then(|| "マイクが見つかりません".into())
     }
 }
 
-type Opened = (cpal::Stream, rtrb::Consumer<f32>, u32, u16, String);
+#[cfg(not(target_os = "linux"))]
+impl Watch {
+    const INTERVAL: Option<Duration> = None;
+
+    fn new(_device_id: Option<&str>, _beside_computer: bool) -> Self {
+        Self {}
+    }
+
+    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)] // Linux と同じ形にする
+    fn problem(&mut self, _capture: Option<&Capture>) -> Option<String> {
+        None
+    }
+}
+
+/// 止める合図までストリームを生かしておく。見張りが変化を見つけたら、失敗にして開き直させる。
+fn hold_stream(stop: &mpsc::Receiver<()>, watch: &mut Watch, capture: &Capture, shared: &Shared) {
+    if let Some(interval) = Watch::INTERVAL {
+        while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(interval) {
+            if let Some(reason) = watch.problem(Some(capture)) {
+                if let Ok(mut failure) = shared.failure.lock() {
+                    failure.get_or_insert(reason);
+                }
+                break;
+            }
+        }
+    }
+    let _ = stop.recv();
+}
+
+type Opened = (Capture, rtrb::Consumer<f32>, u32, u16, String);
 
 fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, AudioError> {
     if let Some(target) = device_id.and_then(loopback_target) {
@@ -585,7 +664,12 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
 fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, AudioError> {
     let Some(host) = host::loopback_host() else {
         return Err(AudioError::Device(
-            "この PC では PC の音を直接取れません。".into(),
+            if cfg!(target_os = "linux") {
+                "音声サーバー（PipeWire か PulseAudio）につながりません。"
+            } else {
+                "この PC では PC の音を直接取れません。"
+            }
+            .into(),
         ));
     };
     let device = match target {
@@ -602,12 +686,68 @@ fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, A
         |_| "PC の音".to_owned(),
         |d| format!("PC の音（{}）", d.name()),
     );
-    let supported = device
-        .default_output_config()
-        .map_err(|e| AudioError::Device(format!("出力の形式を取得できません: {e}")))?;
-    let device = host::loopback_input(&host, &device)
-        .ok_or_else(|| AudioError::Device("出力の音を取る入力が見つかりません。".into()))?;
-    start_stream(&device, supported, name, shared)
+    #[cfg(target_os = "linux")]
+    {
+        let id = device
+            .id()
+            .map_err(|e| AudioError::Device(format!("出力デバイスを確かめられません: {e}")))?;
+        let opened = crate::pulse::open_monitor(id.id(), shared)?;
+        Ok((
+            Capture::Monitor(opened.stream),
+            opened.consumer,
+            opened.rate,
+            opened.channels,
+            name,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let supported = device
+            .default_output_config()
+            .map_err(|e| AudioError::Device(format!("出力の形式を取得できません: {e}")))?;
+        start_stream(&device, supported, name, shared)
+    }
+}
+
+/// デバイスから届いた音をリングバッファへ入れる側（確保・ロックなし）。
+pub(crate) struct Writer {
+    producer: rtrb::Producer<f32>,
+    shared: Arc<Shared>,
+}
+
+impl Writer {
+    pub(crate) fn new(
+        rate: u32,
+        channels: u16,
+        shared: &Arc<Shared>,
+    ) -> Result<(Self, rtrb::Consumer<f32>), AudioError> {
+        if rate == 0 || channels == 0 || channels > 32 {
+            return Err(AudioError::Device(
+                "録音デバイスの形式が対応範囲外です。".into(),
+            ));
+        }
+        let capacity = usize::try_from(rate)
+            .ok()
+            .and_then(|r| r.checked_mul(usize::from(channels)))
+            .and_then(|n| n.checked_mul(RING_SECONDS))
+            .ok_or_else(|| AudioError::Device("録音バッファのサイズが大きすぎます。".into()))?;
+        let (producer, consumer) = rtrb::RingBuffer::new(capacity);
+        let shared = Arc::clone(shared);
+        Ok((Self { producer, shared }, consumer))
+    }
+
+    /// `len` 個のサンプルを入れる。入りきらない分は捨てて数える。
+    pub(crate) fn write(&mut self, len: usize, samples: impl Iterator<Item = f32>) {
+        let room = self.producer.slots().min(len);
+        if let Ok(chunk) = self.producer.write_chunk_uninit(room) {
+            chunk.fill_from_iter(samples.take(room));
+        }
+        if room < len {
+            self.shared
+                .dropped
+                .fetch_add((len - room) as u64, Ordering::Relaxed);
+        }
+    }
 }
 
 fn start_stream(
@@ -617,66 +757,44 @@ fn start_stream(
     shared: &Arc<Shared>,
 ) -> Result<Opened, AudioError> {
     let format = supported.sample_format();
-    let mut config: cpal::StreamConfig = supported.into();
-    if let Some(frames) = host::buffer_frames(device, config.sample_rate) {
-        config.buffer_size = cpal::BufferSize::Fixed(frames);
-    }
+    let config: cpal::StreamConfig = supported.into();
     let rate = config.sample_rate;
     let channels = config.channels;
-    if rate == 0 || channels == 0 || channels > 32 {
-        return Err(AudioError::Device(
-            "録音デバイスの形式が対応範囲外です。".into(),
-        ));
-    }
-    let capacity = usize::try_from(rate)
-        .ok()
-        .and_then(|r| r.checked_mul(usize::from(channels)))
-        .and_then(|n| n.checked_mul(RING_SECONDS))
-        .ok_or_else(|| AudioError::Device("録音バッファのサイズが大きすぎます。".into()))?;
-    let (producer, consumer) = rtrb::RingBuffer::new(capacity);
+    let (writer, consumer) = Writer::new(rate, channels, shared)?;
 
     let stream = match format {
-        SampleFormat::I8 => build::<i8>(device, &config, producer, shared),
-        SampleFormat::I16 => build::<i16>(device, &config, producer, shared),
-        SampleFormat::I32 => build::<i32>(device, &config, producer, shared),
-        SampleFormat::U8 => build::<u8>(device, &config, producer, shared),
-        SampleFormat::U16 => build::<u16>(device, &config, producer, shared),
-        SampleFormat::U32 => build::<u32>(device, &config, producer, shared),
-        SampleFormat::F32 => build::<f32>(device, &config, producer, shared),
-        SampleFormat::F64 => build::<f64>(device, &config, producer, shared),
+        SampleFormat::I8 => build::<i8>(device, &config, writer, shared),
+        SampleFormat::I16 => build::<i16>(device, &config, writer, shared),
+        SampleFormat::I32 => build::<i32>(device, &config, writer, shared),
+        SampleFormat::U8 => build::<u8>(device, &config, writer, shared),
+        SampleFormat::U16 => build::<u16>(device, &config, writer, shared),
+        SampleFormat::U32 => build::<u32>(device, &config, writer, shared),
+        SampleFormat::F32 => build::<f32>(device, &config, writer, shared),
+        SampleFormat::F64 => build::<f64>(device, &config, writer, shared),
         other => Err(AudioError::Device(format!("未対応の録音形式です: {other}"))),
     }?;
     stream
         .play()
         .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))?;
-    Ok((stream, consumer, rate, channels, name))
+    Ok((Capture::Device(stream), consumer, rate, channels, name))
 }
 
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    mut producer: rtrb::Producer<f32>,
+    mut writer: Writer,
     shared: &Arc<Shared>,
 ) -> Result<cpal::Stream, AudioError>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let data_shared = Arc::clone(shared);
     let error_shared = Arc::clone(shared);
     device
         .build_input_stream::<T, _, _>(
             *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                let room = producer.slots().min(data.len());
-                if let Ok(chunk) = producer.write_chunk_uninit(room) {
-                    chunk.fill_from_iter(data[..room].iter().map(|s| s.to_sample::<f32>()));
-                }
-                if room < data.len() {
-                    data_shared
-                        .dropped
-                        .fetch_add((data.len() - room) as u64, Ordering::Relaxed);
-                }
+                writer.write(data.len(), data.iter().map(|s| s.to_sample::<f32>()));
             },
             move |error: cpal::Error| {
                 use cpal::ErrorKind as K;

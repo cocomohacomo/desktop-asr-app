@@ -278,6 +278,7 @@ impl MeetingSource {
     /// 片側を失った: 知らせて、裏で開き直す。
     fn lost(&mut self, index: usize, reason: &str) {
         let other = self.lanes[1 - index].input.label;
+        let reason = reason.trim_end_matches('。');
         let lane = &mut self.lanes[index];
         self.notices.push_back(SourceNotice {
             restored: false,

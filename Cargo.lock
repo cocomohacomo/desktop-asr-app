@@ -293,6 +293,8 @@ dependencies = [
  "cpal",
  "crc32fast",
  "flac-codec",
+ "futures",
+ "pulseaudio",
  "rtrb",
  "rubato",
  "symphonia",

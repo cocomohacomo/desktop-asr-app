@@ -29,6 +29,8 @@ mod capture;
 mod host;
 #[cfg(feature = "device")]
 mod output;
+#[cfg(all(feature = "device", target_os = "linux"))]
+mod pulse;
 
 #[cfg(feature = "device")]
 pub use capture::{MicSource, input_devices, loopback_supported, open_input};
