@@ -30,8 +30,12 @@ struct Temp {
 #[cfg(windows)]
 fn observe(_: &File, path: &Path) -> io::Result<Handle> {
     use std::os::windows::fs::OpenOptionsExt;
-    // FILE_READ_ATTRIBUTES だけなら、相手が共有を許さずに開いてもぶつからない。
-    let file = OpenOptions::new().access_mode(0x80).open(path)?;
+    // FILE_READ_ATTRIBUTES だけを要求し、読み書き・削除の共有を許す。
+    // AAC (Media Foundation) が同じ一時ファイルを開く間も、識別用ハンドルが妨げない。
+    let file = OpenOptions::new()
+        .access_mode(0x80)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .open(path)?;
     Handle::from_file(file)
 }
 
