@@ -33,6 +33,7 @@ pub(crate) fn loopback_host() -> Option<cpal::Host> {
 
 /// 出力デバイスの音を取る入力。Windows・macOS は出力デバイスをそのまま入力として開ける。
 /// `PulseAudio` は出力ごとにある「モニター」という入力を開く。
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))] // Linux では見つからないことがある
 pub(crate) fn loopback_input(host: &cpal::Host, output: &cpal::Device) -> Option<cpal::Device> {
     #[cfg(target_os = "linux")]
     {

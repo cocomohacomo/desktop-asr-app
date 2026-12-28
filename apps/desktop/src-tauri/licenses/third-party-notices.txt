@@ -4,7 +4,7 @@ VDoc Studio が使う第三者ソフトウェアのライセンス
 VDoc Studio（開発名 desktop-asr）自体のライセンスは MIT。音声認識（ASR）一式（sherpa-embed-asr・sherpa-onnx・
 ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses にある。
 
-== 一覧（401 件）==
+== 一覧（406 件）==
 
 [Rust] adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
 [Rust] aho-corasick 1.1.5 — Unlicense OR MIT — https://github.com/BurntSushi/aho-corasick
@@ -88,6 +88,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] dunce 1.0.5 — CC0-1.0 OR MIT-0 OR Apache-2.0 — https://gitlab.com/kornelski/dunce
 [Rust] dyn-clone 1.0.20 — MIT OR Apache-2.0 — https://github.com/dtolnay/dyn-clone
 [Rust] endi 1.1.1 — MIT — https://github.com/zeenix/endi
+[Rust] enum-primitive-derive 0.3.0 — MIT — https://gitlab.com/cardoe/enum-primitive-derive.git
 [Rust] enumflags2 0.7.12 — MIT OR Apache-2.0 — https://github.com/meithecatte/enumflags2
 [Rust] enumflags2_derive 0.7.12 — MIT OR Apache-2.0 — https://github.com/meithecatte/enumflags2
 [Rust] equivalent 1.0.3 — Apache-2.0 OR MIT — https://github.com/indexmap-rs/equivalent
@@ -107,6 +108,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] foldhash 0.2.0 — Zlib — https://github.com/orlp/foldhash
 [Rust] form_urlencoded 1.2.3 — MIT OR Apache-2.0 — https://github.com/servo/rust-url
 [Rust] fs4 1.1.0 — MIT OR Apache-2.0 — https://github.com/al8n/fs4
+[Rust] futures 0.3.34 — MIT OR Apache-2.0 — https://github.com/rust-lang/futures-rs
 [Rust] futures-channel 0.3.34 — MIT OR Apache-2.0 — https://github.com/rust-lang/futures-rs
 [Rust] futures-core 0.3.34 — MIT OR Apache-2.0 — https://github.com/rust-lang/futures-rs
 [Rust] futures-executor 0.3.34 — MIT OR Apache-2.0 — https://github.com/rust-lang/futures-rs
@@ -218,6 +220,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] primal-check 0.3.4 — MIT OR Apache-2.0 — https://github.com/huonw/primal
 [Rust] proc-macro-crate 3.5.0 — MIT OR Apache-2.0 — https://github.com/bkchr/proc-macro-crate
 [Rust] proc-macro2 1.0.107 — MIT OR Apache-2.0 — https://github.com/dtolnay/proc-macro2
+[Rust] pulseaudio 0.3.2 — MIT — https://github.com/colinmarc/pulseaudio-rs
 [Rust] quick-xml 0.38.4 — MIT — https://github.com/tafia/quick-xml
 [Rust] quote 1.0.47 — MIT OR Apache-2.0 — https://github.com/dtolnay/quote
 [Rust] rand 0.9.5 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
@@ -308,7 +311,9 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] tauri-winrt-notification 0.7.3 — MIT OR Apache-2.0 — https://github.com/tauri-apps/winrt-notification
 [Rust] tendril 0.5.1 — MIT OR Apache-2.0 — https://github.com/servo/html5ever
 [Rust] termcolor 1.4.1 — Unlicense OR MIT — https://github.com/BurntSushi/termcolor
+[Rust] thiserror 1.0.69 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
 [Rust] thiserror 2.0.21 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
+[Rust] thiserror-impl 1.0.69 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
 [Rust] thiserror-impl 2.0.21 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
 [Rust] time 0.3.45 — MIT OR Apache-2.0 — https://github.com/time-rs/time
 [Rust] time-core 0.1.7 — MIT OR Apache-2.0 — https://github.com/time-rs/time
@@ -408,7 +413,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [npm] react-dom 19.3.1 — MIT — https://react.dev/
 [npm] scheduler 0.28.0 — MIT — https://react.dev/
 
-== ライセンス本文（重複をまとめて 227 件）==
+== ライセンス本文（重複をまとめて 229 件）==
 
 ------------------------------------------------------------------------
 適用: adler2 2.0.1
@@ -634,7 +639,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------
-適用: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, camino 1.2.6, cargo-platform 0.3.0, cargo_metadata 0.23.1, concurrent-queue 2.5.0, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.11, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rtrb 0.4.1, rustc-hash 2.1.4, rustix 1.1.6, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, servo_arc 0.5.0, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 3.3.0
+適用: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, camino 1.2.6, cargo-platform 0.3.0, cargo_metadata 0.23.1, concurrent-queue 2.5.0, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.11, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rtrb 0.4.1, rustc-hash 2.1.4, rustix 1.1.6, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, servo_arc 0.5.0, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 3.3.0
 ------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any
@@ -1008,7 +1013,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-適用: anyhow 1.0.105, async-trait 0.1.92, audio-codec-algorithms 0.8.1, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, itoa 1.0.19, libc 0.2.191, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27
+適用: anyhow 1.0.105, async-trait 0.1.92, audio-codec-algorithms 0.8.1, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, itoa 1.0.19, libc 0.2.191, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27
 ------------------------------------------------------------------------
 
 Apache License
@@ -6120,6 +6125,31 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 
 ------------------------------------------------------------------------
+適用: enum-primitive-derive 0.3.0
+------------------------------------------------------------------------
+
+Copyright (c) 2017 Doug Goldstein <cardoe@cardoe.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+“Software”), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
 適用: enumflags2 0.7.12
 ------------------------------------------------------------------------
 
@@ -6658,7 +6688,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-適用: futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
+適用: futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 ------------------------------------------------------------------------
 
 Apache License
@@ -6865,7 +6895,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------
-適用: futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
+適用: futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 ------------------------------------------------------------------------
 
 Copyright (c) 2016 Alex Crichton
@@ -10360,6 +10390,18 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
+適用: pulseaudio 0.3.2
+------------------------------------------------------------------------
+
+Copyright 2023 Colin Marc <hi@colinmarc.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 適用: quick-xml 0.38.4
