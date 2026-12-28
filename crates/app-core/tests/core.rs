@@ -269,6 +269,7 @@ fn ドメインの拒否理由を契約のコードで返す() {
             Command::MergeSegments {
                 base_doc_revision: 1,
                 segment_ids: vec![sid(1), sid(3)],
+                join_chunks: None,
             },
             RejectCode::MergeNotAdjacent,
         ),
@@ -503,6 +504,7 @@ fn 確認済みと見出しメモはundoでき分割と結合で引き継ぐ() {
     let (result, _) = core.execute(&Command::MergeSegments {
         base_doc_revision: core.revision(),
         segment_ids: vec![sid(1), sid(2)],
+        join_chunks: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     let merged = core.view().segments[0].clone();
@@ -583,6 +585,7 @@ fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件
     let (result, _) = core.execute(&Command::MergeSegments {
         base_doc_revision: core.revision(),
         segment_ids: vec![sid(1), sid(2)],
+        join_chunks: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     let (records, ..) = history(&mut core, Some(sid(2)));

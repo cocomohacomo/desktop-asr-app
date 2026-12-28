@@ -171,6 +171,41 @@ describe("MockBackend APP-04 split/merge/assign", () => {
     ).resolves.toMatchObject({ status: "rejected", code: "NoValidTime" });
   });
 
+  it("チャンクをまたぐ発話の結合は、チャンクも含めて 1 回の元に戻すで戻る", async () => {
+    const backend = createMockBackend("editing");
+    let doc: DocumentView | null = null;
+    backend.subscribe((e) => {
+      if (e.type === "DocumentSnapshot") doc = e.document;
+    });
+    const latest = async () => {
+      await backend.invoke({ type: "GetDocumentSnapshot" });
+      await nextTick();
+      return structuredClone(doc!);
+    };
+    await nextTick();
+    const before = await latest();
+    const at = before.segments.findIndex(
+      (s, i) => s.chunkIds[0] !== before.segments[i + 1]?.chunkIds[0],
+    );
+    const pair = before.segments.slice(at, at + 2);
+    expect(pair).toHaveLength(2);
+    await expect(
+      backend.invoke({
+        type: "MergeSegments",
+        baseDocRevision: before.docRevision,
+        segmentIds: pair.map((s) => s.id),
+        joinChunks: true,
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    const merged = await latest();
+    expect(merged.segments[at]!.text).toBe(pair.map((s) => s.text).join(""));
+    expect(merged.chunks).toHaveLength(before.chunks.length - 1);
+    await backend.invoke({ type: "Undo" });
+    const undone = await latest();
+    expect(undone.segments.map((s) => s.text)).toEqual(before.segments.map((s) => s.text));
+    expect(undone.chunks).toEqual(before.chunks);
+  });
+
   it("MergeChunks で隣り合うチャンクを結合できる", async () => {
     const backend = createMockBackend("suggestions");
     const events: CoreEvent[] = [];

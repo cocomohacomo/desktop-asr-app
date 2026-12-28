@@ -90,12 +90,18 @@ pub enum Command {
         segment_ids: Vec<Id16>,
         speaker_id: Option<Id16>,
     },
+    /// 続く発話を 1 つに結合する。`joinChunks` なら、Chunk の境目が残るときは Chunk も間の無音ごと
+    /// 1 つにし、裏で再認識する（分割で作った境目は、発話の結合だけで元に戻るので再認識しない）。
+    /// 結果も含めて 1 つの Undo 単位。
     #[serde(rename_all = "camelCase")]
     MergeSegments {
         #[ts(type = "number")]
         #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         segment_ids: Vec<Id16>,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_chunks: Option<bool>,
     },
     /// 発話 `segmentId` と文書順で次の発話との境界（前の終わり・後の始まり）を `to` へ動かす
     /// （W1-3）。本文・文字時刻・話者・ID は変えない。Undo の対象。

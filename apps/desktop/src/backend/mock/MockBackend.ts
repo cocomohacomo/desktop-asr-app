@@ -854,6 +854,45 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       );
       if (deviceResult) return deviceResult;
 
+      if (
+        command.type === "JoinIntoChunk" ||
+        (command.type === "MergeSegments" && command.joinChunks)
+      ) {
+        const chosen = document.segments.filter((s) => command.segmentIds.includes(s.id));
+        const chunkIds = new Set(chosen.flatMap((s) => s.chunkIds));
+        if (chunkIds.size < 2) {
+          if (command.type === "MergeSegments") return this.invoke({ ...command, joinChunks: false });
+          return {
+            status: "rejected",
+            code: "InvariantViolation",
+            message: "結合には2つ以上のチャンクが必要です。",
+          };
+        }
+        const merged = await this.invoke({
+          type: "MergeSegments",
+          baseDocRevision: command.baseDocRevision,
+          segmentIds: command.segmentIds,
+        });
+        if (merged.status === "rejected") return merged;
+        const [first, ...rest] = document.chunks.filter((c) => chunkIds.has(c.id));
+        const joined = { ...first!, end: rest.at(-1)!.end };
+        const gone = new Set(rest.map((c) => c.id));
+        document = {
+          ...document,
+          chunks: document.chunks.flatMap((c) =>
+            c.id === joined.id ? [joined] : gone.has(c.id) ? [] : [c],
+          ),
+          segments: document.segments.map((s) =>
+            s.chunkIds.some((id) => gone.has(id))
+              ? { ...s, chunkIds: [...new Set(s.chunkIds.map((id) => (gone.has(id) ? joined.id : id)))] }
+              : s,
+          ),
+          docRevision: document.docRevision + 1,
+        };
+        emitAll([{ type: "DocumentSnapshot", document: cloneDocument(document) }]);
+        return { status: "accepted" };
+      }
+
       const editResult = handleEditCommand(command, {
         getDocument: () => document,
         setDocument: (next) => {
@@ -936,37 +975,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       if (command.type === "ExtractChunk") {
         const extracted = extractedSegments(document, { start: command.from, end: command.to });
         if (!extracted) return this.invoke({ ...command, type: "ReRecognizeSelection" });
-      }
-
-      if (command.type === "JoinIntoChunk") {
-        const chosen = document.segments.filter((s) => command.segmentIds.includes(s.id));
-        const chunkIds = new Set(chosen.flatMap((s) => s.chunkIds));
-        if (chunkIds.size < 2) {
-          return {
-            status: "rejected",
-            code: "InvariantViolation",
-            message: "結合には2つ以上のチャンクが必要です。",
-          };
-        }
-        const merged = await this.invoke({ ...command, type: "MergeSegments" });
-        if (merged.status === "rejected") return merged;
-        const [first, ...rest] = document.chunks.filter((c) => chunkIds.has(c.id));
-        const joined = { ...first!, end: rest.at(-1)!.end };
-        const gone = new Set(rest.map((c) => c.id));
-        document = {
-          ...document,
-          chunks: document.chunks.flatMap((c) =>
-            c.id === joined.id ? [joined] : gone.has(c.id) ? [] : [c],
-          ),
-          segments: document.segments.map((s) =>
-            s.chunkIds.some((id) => gone.has(id))
-              ? { ...s, chunkIds: [...new Set(s.chunkIds.map((id) => (gone.has(id) ? joined.id : id)))] }
-              : s,
-          ),
-          docRevision: document.docRevision + 1,
-        };
-        emitAll([{ type: "DocumentSnapshot", document: cloneDocument(document) }]);
-        return { status: "accepted" };
       }
 
       if (command.type === "MoveChunkBoundary") {

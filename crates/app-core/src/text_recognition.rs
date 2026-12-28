@@ -427,6 +427,18 @@ impl Core {
         )
     }
 
+    /// 発話を 1 つに結合する。Chunk の境目が残れば、Chunk も 1 つにして再認識の順番に並べる。
+    pub(crate) fn merge_with_chunks(&mut self, base: u64, segments: &[Id16]) -> Outcome {
+        self.edit_asking(base, "発話結合", false, |doc, ids| {
+            let targets = segments
+                .iter()
+                .map(segment_id)
+                .collect::<DomainResult<Vec<_>>>()?;
+            let (document, joined) = structure::merge_with_chunks(doc, &targets, ids)?;
+            Ok((document, joined.into_iter().collect()))
+        })
+    }
+
     /// 本文で選んだ範囲を 1 つの Chunk に切り出し、再認識の順番に並べる。
     pub(crate) fn extract_chunk(&mut self, base: u64, from: &TextPos, to: &TextPos) -> Outcome {
         if self.recognition.audio.is_none() && self.recording.is_none() {
@@ -838,8 +850,15 @@ impl Core {
                 && results
                     .iter()
                     .all(|(old, new)| core.history.amend_segment(old, new));
-            if !amended {
-                core.record(label.unwrap_or("分けた発話の再認識"), change);
+            match label {
+                Some(label) => core.record(label, change),
+                // 利用者の操作ではないので、やり直しを消さない。
+                None if !amended && !change.is_empty() => {
+                    let label = "分けた発話の再認識";
+                    core.history
+                        .record_result(label, change, Vec::new(), results);
+                }
+                None => {}
             }
             core.commit(document)
         });

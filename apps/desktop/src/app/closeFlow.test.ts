@@ -176,7 +176,7 @@ describe("closeRequestHandler", () => {
     expect(confirm).toHaveBeenCalledOnce();
   });
 
-  it("文書に入れる処理が終わらない間は終了確認へ進まない", async () => {
+  it("文書に入れる処理が終わらなくても、もう一度閉じれば確かめて終了できる", async () => {
     vi.useFakeTimers();
     try {
       const { request, warn, confirm } = setup(vi.fn(() => new Promise<boolean>(() => {})));
@@ -189,8 +189,8 @@ describe("closeRequestHandler", () => {
       const second = request();
       await vi.advanceTimersByTimeAsync(5_000);
       await second;
-      expect(confirm).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -273,11 +273,11 @@ describe("closeRequestHandler", () => {
           await asked;
         }
         expect(commit).toHaveBeenCalledOnce();
-        expect(confirm).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledTimes(2);
+        expect(confirm).toHaveBeenCalledOnce();
         works[0]?.reject(new Error("遅れて失敗"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(confirm).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledOnce();
+        expect(confirm).toHaveBeenCalledOnce();
         expect(close).not.toHaveBeenCalled();
         // 先の処理が終わった後の要求だけが、新しい確定を開始する。
         const third = request();

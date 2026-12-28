@@ -507,14 +507,6 @@ pub fn join_into_chunk(
     let Some(&first) = segment_ids.first() else {
         return fail(ErrorKind::MergeTooFew, "結合する発話を選んでください。");
     };
-    let touched = |document: &TranscriptDocument, range: SampleRange| -> Vec<Chunk> {
-        document
-            .chunks()
-            .iter()
-            .filter(|c| c.range.intersects(&range))
-            .copied()
-            .collect()
-    };
     let (joined, id) = if segment_ids.iter().all(|&id| id == first) {
         (document.clone(), first)
     } else {
@@ -526,18 +518,48 @@ pub fn join_into_chunk(
         return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
     };
     let range = segment.range();
-    if touched(document, range).len() < 2 {
+    if chunks_in(document, range).len() < 2 {
         return fail(
             ErrorKind::MergeTooFew,
             "結合には2つ以上のチャンクが必要です。",
         );
     }
-    let targets = touched(&joined, range);
+    let targets = chunks_in(&joined, range);
     // 発話の分割で作った境界だけなら、発話の結合で1つに戻っている。
     if targets.len() < 2 {
         return Ok((joined, id));
     }
     Ok((replace_with_one_chunk(&joined, &targets, ids)?, id))
+}
+
+/// 文書順で連続する発話 `segment_ids` を1つに結合する。それでも発話が2つ以上のChunkに掛かっていれば、
+/// Chunkも [`join_into_chunk`] と同じく1つにして、その発話のIDを返す（再認識の対象）。
+pub fn merge_with_chunks(
+    document: &TranscriptDocument,
+    segment_ids: &[SegmentId],
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, Option<SegmentId>)> {
+    let merged = merge_segments(document, segment_ids, ids)?;
+    let id = merged.caret.map(|caret| caret.segment);
+    let Some(segment) = id.and_then(|id| merged.document.segment(id)) else {
+        return Ok((merged.document, None));
+    };
+    let targets = chunks_in(&merged.document, segment.range());
+    if targets.len() < 2 {
+        return Ok((merged.document, None));
+    }
+    let document = replace_with_one_chunk(&merged.document, &targets, ids)?;
+    Ok((document, id))
+}
+
+/// `range` に掛かるChunk（時刻順）。
+fn chunks_in(document: &TranscriptDocument, range: SampleRange) -> Vec<Chunk> {
+    document
+        .chunks()
+        .iter()
+        .filter(|c| c.range.intersects(&range))
+        .copied()
+        .collect()
 }
 
 /// 選択 `from`〜`to` に文字が入っている発話の番号と、両端の文字の位置。1文字も入っていない

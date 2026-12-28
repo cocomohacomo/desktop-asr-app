@@ -102,6 +102,18 @@ impl DocumentChange {
         true
     }
 
+    /// 変更前の発話 `old`（同じ `Arc`）を `new` に差し替える。無ければ `false`。
+    pub(crate) fn replace_before(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) -> bool {
+        let found = self
+            .segment_blocks
+            .iter_mut()
+            .flat_map(|b| &mut b.before)
+            .find(|s| Arc::ptr_eq(s, old));
+        let Some(found) = found else { return false };
+        *found = Arc::clone(new);
+        true
+    }
+
     /// 2つの文書の差分を求める。
     ///
     /// `after` は `before` に編集操作を適用したもので、変更されていないSegment・系譜は

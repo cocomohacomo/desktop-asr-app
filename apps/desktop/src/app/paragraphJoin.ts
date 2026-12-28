@@ -11,17 +11,6 @@ import {
 import { paragraphOf } from "./paragraphs.ts";
 import { graphemeOffsetFromCodeUnit } from "./textOffsets.ts";
 
-/** 発話が掛かるチャンク（2 つ以上なら発話の結合に続けてチャンクも結合する）。 */
-export function chunkIdsOf(
-  doc: Pick<DocumentView, "chunks">,
-  chosen: readonly Pick<SegmentView, "chunkIds">[],
-): string[] {
-  return doc.chunks
-    .filter((chunk) => chosen.some((segment) => segment.chunkIds.includes(chunk.id)))
-    .sort((a, b) => a.start - b.start)
-    .map((chunk) => chunk.id);
-}
-
 /** 選んだ発話が文書の中で続いているか（離れた発話は結合できない）。 */
 export function areAdjacent(
   segments: readonly Pick<SegmentView, "id">[],
@@ -43,7 +32,10 @@ export function paragraphJoin({
   flushDrafts,
   send,
 }: BodyEditContext) {
-  /** 発話を 1 つに結合し、最初の発話の終わりだった所へキャレットを置く。 */
+  /**
+   * 発話を 1 つに結合し、最初の発話の終わりだった所へキャレットを置く。
+   * 残るチャンクの境目もコアがつなげる（1 回の「元に戻す」で戻る）。
+   */
   const mergeSegments = async (doc: DocumentView, chosen: readonly SegmentView[]) => {
     const first = chosen[0];
     if (!first) return null;
@@ -53,19 +45,11 @@ export function paragraphJoin({
       type: "MergeSegments",
       baseDocRevision: doc.docRevision,
       segmentIds: ids,
+      joinChunks: true,
     });
     if (merged.status === "rejected") return null;
     const after = await waitChanged(doc, ids);
     const target = after?.segments[index];
-    // Enter で一緒に分けたチャンクは、発話の結合で元の 1 つに戻っている。残る境目だけをつなげる。
-    const chunkIds = after && target ? chunkIdsOf(after, [target]) : [];
-    if (after && chunkIds.length >= 2) {
-      await send({
-        type: "MergeChunks",
-        baseDocRevision: after.docRevision,
-        chunkIds,
-      });
-    }
     return target ? { segmentId: target.id, codeUnit: first.text.length } : null;
   };
 

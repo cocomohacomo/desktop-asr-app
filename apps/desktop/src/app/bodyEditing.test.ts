@@ -1,7 +1,7 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import { extractedSegments, rightOf, sharesChunkWithPrevious } from "./bodyEditing.ts";
-import { areAdjacent, chunkIdsOf } from "./paragraphJoin.ts";
+import { areAdjacent } from "./paragraphJoin.ts";
 
 const doc = (...segments: [id: string, text: string][]) => ({
   segments: segments.map(([id, text]) => ({ id, text }) as SegmentView),
@@ -25,18 +25,6 @@ describe("rightOf（分けた後ろ側の発話）", () => {
     const after = doc(["n1", "今日は"], ["n2", "晴れ。"]);
     expect(rightOf(before, after, "晴れ", 0)?.id).toBe("n2");
     expect(rightOf(before, null, "晴れ", 0)).toBeUndefined();
-  });
-});
-
-describe("chunkIdsOf（発話が掛かるチャンク）", () => {
-  it("掛かるチャンクだけを時間順に返す", () => {
-    const chunk = (id: string, start: number) => ({ id, start, end: start + 10 });
-    const chunks = [chunk("c2", 10), chunk("c1", 0), chunk("c3", 20)];
-    const segments = [{ chunkIds: ["c1", "c2"] }, { chunkIds: ["c2"] }];
-    expect(chunkIdsOf({ chunks } as Parameters<typeof chunkIdsOf>[0], segments)).toEqual([
-      "c1",
-      "c2",
-    ]);
   });
 });
 

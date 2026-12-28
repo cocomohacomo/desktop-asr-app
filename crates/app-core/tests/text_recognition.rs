@@ -453,6 +453,87 @@ fn 続く発話を1つのchunkに結合して認識し直し_1回で元に戻せ
     assert_eq!(core.document().chunks().len(), 2);
 }
 
+fn redo(core: &mut Core) {
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+}
+
+fn merge(core: &mut Core, segments: std::ops::Range<usize>) {
+    let segment_ids = segments.map(|i| pos(core, i, 0).segment_id).collect();
+    let command = Command::MergeSegments {
+        base_doc_revision: core.revision(),
+        segment_ids,
+        join_chunks: Some(true),
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+}
+
+#[test]
+fn 発話の結合は_残るchunkの境目と再認識も含めて_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    let chunks = core.document().chunks().to_vec();
+    merge(&mut core, 0..2);
+    assert_eq!(core.document().chunks().len(), 1);
+    assert_eq!(texts(&core), [before.concat()]);
+    // 結果が届く前でも後でも 1 回で戻る。
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks(), chunks);
+    redo(&mut core);
+    undo(&mut core);
+    assert_eq!(start(&mut core), None, "戻した発話は認識し直さない");
+    merge(&mut core, 0..2);
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 4000);
+    finish(&mut core, job, "まとめて聞いた文");
+    assert_eq!(texts(&core), ["まとめて聞いた文"]);
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks(), chunks);
+    redo(&mut core);
+    assert_eq!(texts(&core), ["まとめて聞いた文"]);
+}
+
+#[test]
+fn 分割で作った境目だけの結合は_認識し直さず手直しを残す() {
+    let mut core = core();
+    let before = texts(&core);
+    enter(&mut core, 0, 4);
+    let (at, base) = (pos(&core, 0, 4), core.revision());
+    assert_eq!(insert(&mut core, base, at, "ん"), CommandResult::Accepted);
+    merge(&mut core, 0..2);
+    assert_eq!(texts(&core), ["あいうえんおかきくけこ", &before[1]]);
+    assert_eq!(core.document().chunks().len(), 2);
+    assert_eq!(start(&mut core), None);
+}
+
+#[test]
+fn 裏の再認識の結果が届いても_やり直しは残る() {
+    // ほかの発話の編集と、同じ発話の編集を、戻してからやり直す。
+    for (index, offset) in [(2, 1), (0, 4)] {
+        let mut core = core();
+        enter(&mut core, 0, 4);
+        let (job, _) = start(&mut core).unwrap();
+        let (at, base) = (pos(&core, index, offset), core.revision());
+        assert_eq!(insert(&mut core, base, at, "ん"), CommandResult::Accepted);
+        let typed = texts(&core)[index].clone();
+        undo(&mut core);
+        finish(&mut core, job, "アイウエ");
+        assert_eq!(texts(&core)[0], "アイウエ");
+        redo(&mut core);
+        assert_eq!(texts(&core)[index], typed, "やり直した後の姿は変わらない");
+        undo(&mut core);
+        assert_eq!(texts(&core)[0], "アイウエ");
+        // 改段落まで戻し、もう一度最後までやり直せる。
+        undo(&mut core);
+        assert_eq!(texts(&core)[0], "あいうえおかきくけこ");
+        redo(&mut core);
+        redo(&mut core);
+        assert_eq!(texts(&core)[index], typed);
+        assert_ne!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    }
+}
+
 fn extract(core: &mut Core, from: (usize, u32), to: (usize, u32)) -> CommandResult {
     let command = Command::ExtractChunk {
         base_doc_revision: core.revision(),

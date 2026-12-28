@@ -19,8 +19,6 @@ const ATTEMPTS: u32 = 16;
 /// 自分で作った一時ファイル。落とすと消える。
 struct Temp {
     path: PathBuf,
-    /// 作成時のハンドルを保持し、書き込み量を実体から取得する。
-    file: File,
     /// 作ったファイル。開いたままなので、番号がほかのファイルに使い回されない。
     /// ファイルの番号が当てにならない保存先では None（確かめない）。
     made: Option<Handle>,
@@ -30,8 +28,8 @@ struct Temp {
 #[cfg(windows)]
 fn observe(_: &File, path: &Path) -> io::Result<Handle> {
     use std::os::windows::fs::OpenOptionsExt;
-    // FILE_READ_ATTRIBUTES だけを要求し、読み書き・削除の共有を許す。
-    // AAC (Media Foundation) が同じ一時ファイルを開く間も、識別用ハンドルが妨げない。
+    // AAC の変換器（Media Foundation）は、書き込みで開いている相手がいると開けない。属性を読むだけの
+    // 口なら妨げないので、残すのはこれだけにし、書くための口は `write` に渡して閉じさせる。
     let file = OpenOptions::new()
         .access_mode(0x80)
         .share_mode(0x1 | 0x2 | 0x4)
@@ -59,25 +57,7 @@ impl Temp {
                     let made = observe(&file, &temp)
                         .ok()
                         .filter(|made| Handle::from_path(&temp).is_ok_and(|now| now == *made));
-                    let writer = match file.try_clone() {
-                        Ok(writer) => writer,
-                        Err(error) => {
-                            if made.as_ref().is_some_and(|made| {
-                                Handle::from_path(&temp).is_ok_and(|now| now == *made)
-                            }) {
-                                let _ = std::fs::remove_file(&temp);
-                            }
-                            return Err(error);
-                        }
-                    };
-                    return Ok((
-                        Self {
-                            path: temp,
-                            file,
-                            made,
-                        },
-                        writer,
-                    ));
+                    return Ok((Self { path: temp, made }, file));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && tried < ATTEMPTS => tried += 1,
                 Err(e) => return Err(e),
@@ -87,21 +67,25 @@ impl Temp {
 
     /// 書いた大きさ（調べられなければ 0）。
     fn written(&self) -> u64 {
-        self.file.metadata().map_or(0, |m| m.len())
+        let size = match &self.made {
+            Some(made) => made.as_file().metadata(),
+            None => std::fs::metadata(&self.path),
+        };
+        size.map_or(0, |m| m.len())
     }
 
-    /// `file` が、自分の作ったファイル。
-    fn is_mine(&self, file: io::Result<Handle>) -> bool {
-        self.made
-            .as_ref()
-            .is_some_and(|made| file.is_ok_and(|now| now == *made))
+    /// `file` が、自分の作ったファイル。確かめられない保存先では None。
+    fn is_mine(&self, file: io::Result<Handle>) -> Option<bool> {
+        let made = self.made.as_ref()?;
+        Some(file.is_ok_and(|now| now == *made))
     }
 
     /// 書いたものをディスクに残す。ほかのファイルに置き換わっていたら断る。
     fn sync(&self) -> io::Result<()> {
         let file = OpenOptions::new().write(true).open(&self.path)?;
         file.sync_all()?;
-        if self.is_mine(Handle::from_file(file)) {
+        // 番号の当てにならない保存先でも、保存はできるようにする。
+        if self.is_mine(Handle::from_file(file)).unwrap_or(true) {
             Ok(())
         } else {
             Err(io::Error::other(
@@ -113,8 +97,8 @@ impl Temp {
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        // 置き換えた後は、もう無い。ほかのファイルに置き換わっていたら残す。
-        if self.is_mine(Handle::from_path(&self.path)) {
+        // 置き換えた後は、もう無い。ほかのファイルに置き換わっていたら、また確かめられなければ残す。
+        if self.is_mine(Handle::from_path(&self.path)) == Some(true) {
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -176,22 +160,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_identity_never_authorizes_deletion() {
+    fn a_place_without_reliable_identity_can_still_be_saved_to() {
         let dir = scratch("unknown");
-        let path = dir.join("unknown.tmp");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        let temp = Temp {
-            path: path.clone(),
-            file,
-            made: None,
-        };
-        assert!(!temp.is_mine(Handle::from_path(&path)));
+        let (mut temp, mut file) = Temp::beside(&dir.join("a.json"), || 1).unwrap();
+        temp.made = None;
+        file.write_all(b"new").unwrap();
+        drop(file);
+        assert_eq!(temp.written(), 3);
+        temp.sync().unwrap();
+        let path = temp.path.clone();
         drop(temp);
-        assert!(path.exists(), "識別できないファイルは削除しない");
+        assert!(
+            path.exists(),
+            "自分のものと確かめられないファイルは消さない"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

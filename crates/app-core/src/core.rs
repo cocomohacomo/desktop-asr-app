@@ -688,6 +688,12 @@ impl Core {
             Command::MergeSegments {
                 base_doc_revision,
                 segment_ids,
+                join_chunks: Some(true),
+            } => self.merge_with_chunks(*base_doc_revision, segment_ids),
+            Command::MergeSegments {
+                base_doc_revision,
+                segment_ids,
+                ..
             } => self.edit(*base_doc_revision, "発話結合", |doc, ids| {
                 let targets = segment_ids
                     .iter()

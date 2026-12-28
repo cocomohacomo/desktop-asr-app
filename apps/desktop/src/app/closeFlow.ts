@@ -101,7 +101,8 @@ async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
 
 /**
  * 閉じる操作を受けたとき。打った文字を文書に入れられなければ、失わないよう閉じずに知らせる。
- * 失敗した確定は二度目の要求で破棄確認へ進める。ただし確定処理そのものが未完了なら、完了するまで終了確認を出さない。
+ * 続けてもう一度閉じようとしたら、失うことを示して確かめる。確定の処理が返らないままでも同じ
+ * （返るまで待つと、返らないときに終了できなくなる。遅れて入っても、失う文字は増えない）。
  */
 export function closeRequestHandler(deps: {
   /** 打った文字を文書に入れる。断られたら false。 */
@@ -122,7 +123,6 @@ export function closeRequestHandler(deps: {
     const limitMs = deps.commitLimitMs ?? COMMIT_LIMIT_MS;
     if (late) {
       const settled = late.then(() => true);
-      // 先の確定処理がまだ動いている間は、終了確認へ進めない。
       if (!(await within(settled, limitMs))) return false;
     }
     // 先の処理が終わってから新しい期限を設け、待ち時間で猶予を消費しない。
@@ -142,7 +142,7 @@ export function closeRequestHandler(deps: {
     return done ?? false;
   };
   return async () => {
-    // 続けて届いた要求は、先のものにまとめる。未完了の確定が残る間は終了確認へ進まない。
+    // 続けて届いた要求は、先のものにまとめる（上限があるので、閉じられないままにはならない）。
     if (inFlight) return;
     inFlight = true;
     try {
@@ -151,11 +151,6 @@ export function closeRequestHandler(deps: {
         committed = await commit();
       } catch (error) {
         console.error("閉じる前に入力を文書へ入れられません", error);
-      }
-      if (!committed && late) {
-        refused = false;
-        deps.warn("入力の確定処理がまだ終わっていません。処理が終わってから、もう一度閉じてください。");
-        return;
       }
       if (!committed && !refused) {
         refused = true;
