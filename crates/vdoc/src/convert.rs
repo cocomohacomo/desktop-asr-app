@@ -196,10 +196,10 @@ fn check_count(len: usize, limits: &Limits, what: &str) -> VdocResult<()> {
     Ok(())
 }
 
-fn speakers_of(file: &SpeakersFile) -> VdocResult<Vec<Speaker>> {
+fn speakers_of(file: SpeakersFile) -> VdocResult<Vec<Speaker>> {
     let mut seen = HashSet::new();
     file.speakers
-        .iter()
+        .into_iter()
         .map(|s| {
             let id = SpeakerId(id(&s.id, "話者")?);
             if !seen.insert(id) {
@@ -207,8 +207,8 @@ fn speakers_of(file: &SpeakersFile) -> VdocResult<Vec<Speaker>> {
             }
             Ok(Speaker {
                 id,
-                name: s.name.clone(),
-                role: s.role.clone(),
+                name: s.name,
+                role: s.role,
             })
         })
         .collect()
@@ -310,31 +310,46 @@ pub(crate) fn from_files(
     let Some(rate) = SampleRate::new(sample_rate) else {
         return reference("サンプルレートが 0 です。");
     };
-    check_count(files.chunks.chunks.len(), limits, "Chunk")?;
-    check_count(files.transcript.segments.len(), limits, "Segment")?;
-    check_count(files.alignment.segments.len(), limits, "文字時刻")?;
-    check_count(files.speakers.speakers.len(), limits, "話者")?;
-    check_count(files.lineage.records.len(), limits, "系譜")?;
 
-    let speakers = speakers_of(&files.speakers)?;
+    // Consume each DTO collection as soon as its domain representation is built.
+    // This shortens the overlap between large serialized data and the final document.
+    let DocumentFiles {
+        chunks: chunks_file,
+        transcript: transcript_file,
+        alignment: alignment_file,
+        speakers: speakers_file,
+        lineage: lineage_file,
+    } = files;
+
+    check_count(chunks_file.chunks.len(), limits, "Chunk")?;
+    check_count(transcript_file.segments.len(), limits, "Segment")?;
+    check_count(alignment_file.segments.len(), limits, "文字時刻")?;
+    check_count(speakers_file.speakers.len(), limits, "話者")?;
+    check_count(lineage_file.records.len(), limits, "系譜")?;
+
+    let speakers = speakers_of(speakers_file)?;
     let speaker_ids: HashSet<SpeakerId> = speakers.iter().map(|s| s.id).collect();
 
-    let mut chunks = Vec::with_capacity(files.chunks.chunks.len());
-    for c in &files.chunks.chunks {
+    let mut chunks = Vec::with_capacity(chunks_file.chunks.len());
+    let mut expected_chunk_ids = Vec::with_capacity(chunks_file.chunks.len());
+    for c in chunks_file.chunks {
         crate::progress::check()?;
+        let chunk_id = ChunkId(id(&c.id, "Chunk")?);
         let chunk = Chunk {
-            id: ChunkId(id(&c.id, "Chunk")?),
+            id: chunk_id,
             range: range(c.start, c.end, "Chunk", &c.id)?,
         };
         if audio_frames.is_some_and(|frames| c.end > frames) {
             return reference(format!("チャンク {} が音声の外にあります。", c.id));
         }
+        expected_chunk_ids.push(chunk_id);
         chunks.push(chunk);
     }
+    drop(chunks_file);
 
     let mut times: HashMap<String, Vec<CharTimeDto>> =
-        HashMap::with_capacity(files.alignment.segments.len());
-    for t in files.alignment.segments {
+        HashMap::with_capacity(alignment_file.segments.len());
+    for t in alignment_file.segments {
         crate::progress::check()?;
         match times.entry(t.segment_id) {
             Entry::Vacant(slot) => {
@@ -345,20 +360,23 @@ pub(crate) fn from_files(
             }
         }
     }
-    let mut segments = Vec::with_capacity(files.transcript.segments.len());
-    for dto in files.transcript.segments {
+    drop(alignment_file);
+
+    let mut segments = Vec::with_capacity(transcript_file.segments.len());
+    for dto in transcript_file.segments {
         crate::progress::check()?;
         let segment = segment_of(&dto, times.remove(&dto.id).as_deref(), &speaker_ids)?;
         segments.push(Arc::new(segment));
     }
+    drop(transcript_file);
     if let Some(orphan) = times.keys().next() {
         return reference(format!("文字時刻の発話 {orphan} がありません。"));
     }
 
-    let mut lineage = Vec::with_capacity(files.lineage.records.len());
-    for r in &files.lineage.records {
+    let mut lineage = Vec::with_capacity(lineage_file.records.len());
+    for r in lineage_file.records {
         crate::progress::check()?;
-        let ids = |values: &[String]| -> VdocResult<Vec<Id16>> {
+        let ids = |values: Vec<String>| -> VdocResult<Vec<Id16>> {
             values.iter().map(|v| id(v, "系譜")).collect()
         };
         lineage.push(Arc::new(LineageRecord {
@@ -368,10 +386,11 @@ pub(crate) fn from_files(
                 LineageKindDto::ChunkMerge => LineageKind::ChunkMerge,
                 LineageKindDto::ReRecognition => LineageKind::ReRecognition,
             },
-            source_ids: ids(&r.source_ids)?,
-            result_ids: ids(&r.result_ids)?,
+            source_ids: ids(r.source_ids)?,
+            result_ids: ids(r.result_ids)?,
         }));
     }
+    drop(lineage_file);
 
     crate::progress::check()?;
     let document = TranscriptDocument::new(rate, chunks, segments, lineage)
@@ -380,8 +399,8 @@ pub(crate) fn from_files(
     if document
         .chunks()
         .iter()
-        .zip(&files.chunks.chunks)
-        .any(|(a, b)| a.id.to_string() != b.id)
+        .map(|chunk| chunk.id)
+        .ne(expected_chunk_ids)
     {
         return reference("チャンクが時間の順に並んでいません。");
     }
