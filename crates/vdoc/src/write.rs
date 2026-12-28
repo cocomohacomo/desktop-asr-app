@@ -14,7 +14,7 @@
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::Speaker;
-use crate::convert::to_files;
+use crate::convert::{
+    alignment_file, chunks_file, lineage_file, same_files, speakers_file, transcript_file,
+};
 use crate::encode::Clamped;
 use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
 use crate::flac::Encoded;
@@ -232,17 +234,26 @@ fn to_json(name: &str, value: &impl Serialize) -> VdocResult<Vec<u8>> {
         .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name}: {e}")))
 }
 
-fn with_extra<T: Serialize>(
+/// 文書のファイル 1 つの JSON。知らない項目 `extra` があれば足す。
+///
+/// 項目の並びは名前の順にそろえる。中身が同じなら前の版で保存したものと同じバイト列になり、
+/// 保存履歴で共有できる（JSON の形の項目も名前の順に並べてあり、普段はそのまま書ける）。
+fn document_json<T: Serialize>(
+    name: &str,
     value: &T,
     extra: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> serde_json::Value {
-    let mut json = serde_json::to_value(value).unwrap_or_default();
-    if let (Some(extra), serde_json::Value::Object(map)) = (extra, &mut json) {
+) -> VdocResult<Vec<u8>> {
+    let Some(extra) = extra.filter(|extra| !extra.is_empty()) else {
+        return to_json(name, value);
+    };
+    let mut json = serde_json::to_value(value)
+        .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name}: {e}")))?;
+    if let serde_json::Value::Object(map) = &mut json {
         for (k, v) in extra {
             map.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
-    json
+    to_json(name, &json)
 }
 
 /// 写した分を進み具合に数える。
@@ -561,22 +572,21 @@ fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
     Ok(())
 }
 
-/// 残す Revision の中身を書く。今回の文書と同じものは今書いた中身から、それ以外は前のファイルから写す。
-fn write_blobs(
+/// 残す Revision の中身のうち、今回の文書と同じもの（`written`。もう書いてある）以外を前のファイルから写す。
+fn copy_blobs(
     w: &mut Writer,
     history: &History,
-    bodies: &HashMap<String, Vec<u8>>,
+    written: &HashSet<String>,
     source: Option<&Path>,
 ) -> VdocResult<()> {
     let mut blobs: Vec<&str> = history.blobs().into_iter().collect();
     blobs.sort_unstable();
     let mut old: Option<ZipArchive<io::BufReader<File>>> = None;
     for sha in blobs {
-        let name = blob_name(sha);
-        if let Some(bytes) = bodies.get(sha) {
-            w.bytes(&name, false, bytes)?;
+        if written.contains(sha) {
             continue;
         }
+        let name = blob_name(sha);
         if old.is_none() {
             let Some(source) = source else {
                 return fail(VdocErrorKind::Io, "保存履歴の元のファイルがありません。");
@@ -638,30 +648,52 @@ fn write_container(
         extra: preserved.project_extra.clone(),
     };
     w.json(PROJECT, &project)?;
-    let files = to_files(&snapshot.document, &snapshot.speakers);
     let extra = |name: &str| preserved.file_extra.get(name);
-    let (mut shas, mut bodies) = (BTreeMap::new(), HashMap::new());
-    let mut add_document = |name: &str, value: serde_json::Value| -> VdocResult<()> {
-        let bytes = to_json(name, &value)?;
+    let mut shas = BTreeMap::new();
+    let mut add_document = |name: &str, bytes: Vec<u8>| -> VdocResult<()> {
         let sha = w.bytes(name, true, &bytes)?;
-        shas.insert(name.to_owned(), sha.clone());
-        bodies.insert(sha, bytes);
+        // 今回の文書は必ず Revision の中身になる。中身を持ち続けないよう、続けて書く。
+        if !shas.values().any(|written| *written == sha) {
+            w.bytes(&blob_name(&sha), false, &bytes)?;
+        }
+        shas.insert(name.to_owned(), sha);
         Ok(())
     };
-    // Serialize one document entry at a time rather than retaining five Value trees.
-    add_document(CHUNKS, with_extra(&files.chunks, extra(CHUNKS)))?;
-    add_document(TRANSCRIPT, with_extra(&files.transcript, extra(TRANSCRIPT)))?;
-    add_document(ALIGNMENT, with_extra(&files.alignment, extra(ALIGNMENT)))?;
-    add_document(SPEAKERS, with_extra(&files.speakers, extra(SPEAKERS)))?;
-    add_document(LINEAGE, with_extra(&files.lineage, extra(LINEAGE)))?;
-    drop(add_document);
+    let (document, speakers) = (&snapshot.document, &snapshot.speakers);
+    // 1 つずつ作って書き、次を作る前に手放す。
+    add_document(
+        CHUNKS,
+        document_json(CHUNKS, &chunks_file(document), extra(CHUNKS))?,
+    )?;
+    add_document(
+        TRANSCRIPT,
+        document_json(TRANSCRIPT, &transcript_file(document), extra(TRANSCRIPT))?,
+    )?;
+    add_document(
+        ALIGNMENT,
+        document_json(ALIGNMENT, &alignment_file(document), extra(ALIGNMENT))?,
+    )?;
+    add_document(
+        SPEAKERS,
+        document_json(SPEAKERS, &speakers_file(speakers), extra(SPEAKERS))?,
+    )?;
+    add_document(
+        LINEAGE,
+        document_json(LINEAGE, &lineage_file(document), extra(LINEAGE))?,
+    )?;
     debug_assert_eq!(DOCUMENT_FILES.len(), shas.len());
 
     copy_unknown(&mut w, preserved)?;
 
     let now = now_iso8601();
+    let written: HashSet<String> = shas.values().cloned().collect();
     let history = history::next(&snapshot.revision, shas, now.clone(), &snapshot.app);
-    write_blobs(&mut w, &history, &bodies, preserved.source.as_deref())?;
+    debug_assert!(
+        written
+            .iter()
+            .all(|sha| history.blobs().contains(sha.as_str()))
+    );
+    copy_blobs(&mut w, &history, &written, preserved.source.as_deref())?;
     let revisions = history::to_file(&history, extra(REVISIONS).cloned().unwrap_or_default());
     w.bytes(REVISIONS, false, &to_json(REVISIONS, &revisions)?)?;
     if !snapshot.changes.is_empty() {
@@ -854,10 +886,10 @@ fn save_with_stage_hook(
             format!("保存したファイルを検証できません: {}", e.message),
         ))
     })?;
-    let expected_files = to_files(&snapshot.document, &snapshot.speakers);
-    let actual_files = to_files(&project.document, &project.speakers);
-    if expected_files != actual_files
-        || project.manifest.entries != manifest.entries
+    if !same_files(
+        (&snapshot.document, &snapshot.speakers),
+        (&project.document, &project.speakers),
+    ) || project.manifest.entries != manifest.entries
         || project.history != history
     {
         return Err(cleanup(VdocError::new(
@@ -898,6 +930,69 @@ fn save_with_stage_hook(
 /// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
 pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
     save_with_stage_hook(target, snapshot, |_| Ok(()))
+}
+
+#[cfg(test)]
+mod document_json_tests {
+    use super::*;
+    use domain::SpeakerId;
+    use domain::testing::{aligned, chunk, doc};
+
+    /// 前の版は並びを名前の順にそろえてから書いていた。同じバイト列でないと、中身の変わらない
+    /// 保存でも保存履歴が増える。
+    #[test]
+    fn keys_are_written_in_name_order_like_older_versions() {
+        let speaker = SpeakerId(domain::Id16::parse("s000000000000001").unwrap());
+        let segment = aligned(3, 0, 1_600, "はい。そうです", Some(speaker));
+        let marked = std::sync::Arc::new(
+            domain::Segment::clone(&segment)
+                .mark_edited(true)
+                .with_marks(domain::SegmentMarks {
+                    reviewed: true,
+                    heading: Some("見出し".into()),
+                    note: Some("メモ".into()),
+                    paragraph: true,
+                })
+                .with_paragraph_starts(&[3]),
+        );
+        let document = doc(vec![chunk(1, 0, 16_000)], vec![marked]);
+        let speakers = [Speaker {
+            id: speaker,
+            name: "佐藤".into(),
+            role: Some("司会".into()),
+        }];
+        fn check<T: Serialize>(name: &str, value: &T) {
+            let sorted = to_json(name, &serde_json::to_value(value).unwrap()).unwrap();
+            let written = document_json(name, value, None).unwrap();
+            assert_eq!(
+                String::from_utf8(written).unwrap(),
+                String::from_utf8(sorted).unwrap()
+            );
+        }
+        check(CHUNKS, &chunks_file(&document));
+        check(TRANSCRIPT, &transcript_file(&document));
+        check(ALIGNMENT, &alignment_file(&document));
+        check(SPEAKERS, &speakers_file(&speakers));
+        check(
+            LINEAGE,
+            &crate::model::LineageDto {
+                kind: crate::model::LineageKindDto::SegmentMerge,
+                source_ids: vec!["a".into()],
+                result_ids: vec!["b".into()],
+            },
+        );
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_serialized_is_an_error_not_an_empty_file() {
+        let extra = serde_json::Map::from_iter([("later".to_owned(), true.into())]);
+        // JSON のキーにできない。
+        let broken = std::collections::HashMap::from([((1, 2), 3)]);
+        for extra in [None, Some(&extra)] {
+            let error = document_json(CHUNKS, &broken, extra).unwrap_err();
+            assert_eq!(error.kind, VdocErrorKind::Schema);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! 文書（domain）と .vdoc の JSON の相互変換。読み込み側は ID・参照・範囲をすべて検査する。
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -36,102 +37,133 @@ fn lineage_kind(kind: LineageKind) -> LineageKindDto {
     }
 }
 
-/// 文書 → JSON（最上位の `extra` は呼び出し側が戻す）。
-pub(crate) fn to_files(document: &TranscriptDocument, speakers: &[Speaker]) -> DocumentFiles {
-    let segments = document.segments();
-    DocumentFiles {
-        chunks: ChunksFile {
-            chunks: document
-                .chunks()
-                .iter()
-                .map(|c| ChunkDto {
-                    id: c.id.to_string(),
-                    start: c.range.start().0,
-                    end: c.range.end().0,
-                })
-                .collect(),
-            extra: serde_json::Map::new(),
-        },
-        transcript: TranscriptFile {
-            segments: segments
-                .iter()
-                .map(|s| SegmentDto {
-                    id: s.id().to_string(),
-                    start: s.range().start().0,
-                    end: s.range().end().0,
-                    precision: match s.precision() {
-                        TimePrecision::Segment => PrecisionDto::Segment,
-                        TimePrecision::ChunkFallback => PrecisionDto::Chunk,
-                    },
-                    language: s.language().map(str::to_owned),
-                    edited: s.is_edited(),
-                    text: s.text().to_owned(),
-                    speakers: s
-                        .speaker_spans()
-                        .into_iter()
-                        .map(|span| SpanDto {
-                            from: span.start,
-                            len: span.len,
-                            speaker: span.speaker.map(|sp| sp.to_string()),
-                        })
-                        .collect(),
-                    reviewed: s.marks().reviewed,
-                    heading: s.marks().heading.clone(),
-                    note: s.marks().note.clone(),
-                    paragraph: s.marks().paragraph,
-                    paragraph_starts: s.paragraph_starts(),
-                })
-                .collect(),
-            extra: serde_json::Map::new(),
-        },
-        alignment: AlignmentFile {
-            segments: segments
-                .iter()
-                .filter_map(|s| {
-                    let chars: Vec<CharTimeDto> = s
-                        .chars()
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, c)| {
-                            c.alignment.map(|a| CharTimeDto {
-                                index,
-                                start: a.start.0,
-                                end: a.end.map(|e| e.0),
-                            })
-                        })
-                        .collect();
-                    (!chars.is_empty()).then(|| AlignmentDto {
-                        segment_id: s.id().to_string(),
-                        chars,
-                    })
-                })
-                .collect(),
-            extra: serde_json::Map::new(),
-        },
-        speakers: SpeakersFile {
-            speakers: speakers
-                .iter()
-                .map(|s| SpeakerDto {
-                    id: s.id.to_string(),
-                    name: s.name.clone(),
-                    role: s.role.clone(),
-                })
-                .collect(),
-            extra: serde_json::Map::new(),
-        },
-        lineage: LineageFile {
-            records: document
-                .lineage()
-                .iter()
-                .map(|r| LineageDto {
-                    kind: lineage_kind(r.kind),
-                    source_ids: r.source_ids.iter().map(ToString::to_string).collect(),
-                    result_ids: r.result_ids.iter().map(ToString::to_string).collect(),
-                })
-                .collect(),
-            extra: serde_json::Map::new(),
-        },
+// 文書 → JSON（最上位の `extra` は呼び出し側が戻す）。大きな文書で全部の写しを同時に持たないよう、
+// ファイルごとに作る。
+
+pub(crate) fn chunks_file(document: &TranscriptDocument) -> ChunksFile {
+    ChunksFile {
+        chunks: document
+            .chunks()
+            .iter()
+            .map(|c| ChunkDto {
+                id: c.id.to_string(),
+                start: c.range.start().0,
+                end: c.range.end().0,
+            })
+            .collect(),
+        extra: serde_json::Map::new(),
     }
+}
+
+fn segment_dto(s: &Segment) -> SegmentDto {
+    SegmentDto {
+        id: s.id().to_string(),
+        start: s.range().start().0,
+        end: s.range().end().0,
+        precision: match s.precision() {
+            TimePrecision::Segment => PrecisionDto::Segment,
+            TimePrecision::ChunkFallback => PrecisionDto::Chunk,
+        },
+        language: s.language().map(str::to_owned),
+        edited: s.is_edited(),
+        text: s.text().to_owned(),
+        speakers: s
+            .speaker_spans()
+            .into_iter()
+            .map(|span| SpanDto {
+                from: span.start,
+                len: span.len,
+                speaker: span.speaker.map(|sp| sp.to_string()),
+            })
+            .collect(),
+        reviewed: s.marks().reviewed,
+        heading: s.marks().heading.clone(),
+        note: s.marks().note.clone(),
+        paragraph: s.marks().paragraph,
+        paragraph_starts: s.paragraph_starts(),
+    }
+}
+
+pub(crate) fn transcript_file(document: &TranscriptDocument) -> TranscriptFile {
+    TranscriptFile {
+        segments: document.segments().iter().map(|s| segment_dto(s)).collect(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+/// 発話の文字時刻（1 つも無ければ `None`）。
+fn alignment_dto(s: &Segment) -> Option<AlignmentDto> {
+    let chars: Vec<CharTimeDto> = s
+        .chars()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, c)| {
+            c.alignment.map(|a| CharTimeDto {
+                index,
+                start: a.start.0,
+                end: a.end.map(|e| e.0),
+            })
+        })
+        .collect();
+    (!chars.is_empty()).then(|| AlignmentDto {
+        segment_id: s.id().to_string(),
+        chars,
+    })
+}
+
+pub(crate) fn alignment_file(document: &TranscriptDocument) -> AlignmentFile {
+    AlignmentFile {
+        segments: document
+            .segments()
+            .iter()
+            .filter_map(|s| alignment_dto(s))
+            .collect(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+pub(crate) fn speakers_file(speakers: &[Speaker]) -> SpeakersFile {
+    SpeakersFile {
+        speakers: speakers
+            .iter()
+            .map(|s| SpeakerDto {
+                id: s.id.to_string(),
+                name: s.name.clone(),
+                role: s.role.clone(),
+            })
+            .collect(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+pub(crate) fn lineage_file(document: &TranscriptDocument) -> LineageFile {
+    LineageFile {
+        records: document
+            .lineage()
+            .iter()
+            .map(|r| LineageDto {
+                kind: lineage_kind(r.kind),
+                source_ids: r.source_ids.iter().map(ToString::to_string).collect(),
+                result_ids: r.result_ids.iter().map(ToString::to_string).collect(),
+            })
+            .collect(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+/// 保存すると同じ JSON になる文書か（保存したファイルの検証）。発話は 1 つずつ比べる。
+pub(crate) fn same_files(
+    (a, a_speakers): (&TranscriptDocument, &[Speaker]),
+    (b, b_speakers): (&TranscriptDocument, &[Speaker]),
+) -> bool {
+    a.segments().len() == b.segments().len()
+        && a.segments()
+            .iter()
+            .zip(b.segments())
+            .all(|(a, b)| segment_dto(a) == segment_dto(b) && alignment_dto(a) == alignment_dto(b))
+        && chunks_file(a) == chunks_file(b)
+        && speakers_file(a_speakers) == speakers_file(b_speakers)
+        && lineage_file(a) == lineage_file(b)
 }
 
 fn reference<T>(message: impl Into<String>) -> VdocResult<T> {
@@ -179,7 +211,7 @@ fn speakers_of(file: &SpeakersFile) -> VdocResult<Vec<Speaker>> {
 
 fn segment_of(
     dto: &SegmentDto,
-    times: Option<&AlignmentDto>,
+    times: Option<&[CharTimeDto]>,
     speakers: &HashSet<SpeakerId>,
 ) -> VdocResult<Segment> {
     let segment_id = SegmentId(id(&dto.id, "Segment")?);
@@ -190,9 +222,14 @@ fn segment_of(
     // 話者: 先頭から隙間なく全文字を覆う。
     let mut next = 0;
     for span in &dto.speakers {
-        if span.from != next || span.len == 0 || span.from + span.len > chars.len() {
+        // 壊れたファイルの大きな値で桁あふれしないよう、終わりの位置は 1 か所で求める。
+        let Some(end) = span
+            .from
+            .checked_add(span.len)
+            .filter(|end| span.from == next && span.len > 0 && *end <= chars.len())
+        else {
             return reference(format!("発話 {} の話者の範囲が不正です。", dto.id));
-        }
+        };
         let speaker = match &span.speaker {
             None => None,
             Some(value) => {
@@ -203,10 +240,10 @@ fn segment_of(
                 Some(speaker)
             }
         };
-        for c in &mut chars[span.from..span.from + span.len] {
+        for c in &mut chars[span.from..end] {
             c.speaker = speaker;
         }
-        next = span.from + span.len;
+        next = end;
     }
     if next != chars.len() {
         return reference(format!("発話 {} の話者の範囲が本文と合いません。", dto.id));
@@ -214,7 +251,7 @@ fn segment_of(
 
     if let Some(times) = times {
         let mut seen = HashSet::new();
-        for t in &times.chars {
+        for t in times {
             if t.index >= chars.len() || !seen.insert(t.index) || t.end.is_some_and(|e| e < t.start)
             {
                 return reference(format!("発話 {} の文字時刻が不正です。", dto.id));
@@ -257,8 +294,9 @@ fn segment_of(
 }
 
 /// JSON → 文書。参照と範囲が整っていなければ拒否する。
+/// 大きな文書で JSON の形と文書を丸ごと同時に持たないよう、変換した発話から順に手放す。
 pub(crate) fn from_files(
-    files: &DocumentFiles,
+    files: DocumentFiles,
     sample_rate: u32,
     audio_frames: Option<u64>,
     limits: &Limits,
@@ -287,15 +325,21 @@ pub(crate) fn from_files(
         chunks.push(chunk);
     }
 
-    let mut times: HashMap<&str, &AlignmentDto> = HashMap::new();
-    for t in &files.alignment.segments {
-        if times.insert(t.segment_id.as_str(), t).is_some() {
-            return reference(format!("文字時刻が重複しています: {}", t.segment_id));
+    let mut times: HashMap<String, Vec<CharTimeDto>> =
+        HashMap::with_capacity(files.alignment.segments.len());
+    for t in files.alignment.segments {
+        match times.entry(t.segment_id) {
+            Entry::Vacant(slot) => {
+                slot.insert(t.chars);
+            }
+            Entry::Occupied(slot) => {
+                return reference(format!("文字時刻が重複しています: {}", slot.key()));
+            }
         }
     }
     let mut segments = Vec::with_capacity(files.transcript.segments.len());
-    for dto in &files.transcript.segments {
-        let segment = segment_of(dto, times.remove(dto.id.as_str()), &speaker_ids)?;
+    for dto in files.transcript.segments {
+        let segment = segment_of(&dto, times.remove(&dto.id).as_deref(), &speaker_ids)?;
         segments.push(Arc::new(segment));
     }
     if let Some(orphan) = times.keys().next() {

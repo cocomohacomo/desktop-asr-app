@@ -14,10 +14,20 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
 use crate::AudioError;
+use crate::device_worker::DeviceWorkers;
 use crate::player::OutputSink;
 
 /// 出力に溜める長さ（ミリ秒）。シーク・切り替えの遅れと途切れにくさの釣り合い。
 const QUEUE_MS: u32 = 100;
+
+/// デバイスを開くのを待つ上限。
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// ストリームの片付けを待つ上限。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 使用中の 1 本と、応答しないまま手放したもの。
+static WORKERS: DeviceWorkers = DeviceWorkers::new("再生", 4);
 
 struct Shared {
     flush_requested: AtomicU64,
@@ -35,6 +45,7 @@ pub struct DeviceOutput {
     channels: u16,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
+    workers: &'static DeviceWorkers,
 }
 
 impl std::fmt::Debug for DeviceOutput {
@@ -47,8 +58,24 @@ impl std::fmt::Debug for DeviceOutput {
 }
 
 impl DeviceOutput {
-    /// 既定の出力デバイスを開く。
+    /// 既定の出力デバイスを開く。デバイスが応答しなければ [`OPEN_TIMEOUT`] であきらめる。
     pub fn open_default() -> Result<Self, AudioError> {
+        Self::open_with(&WORKERS, OPEN_TIMEOUT, open_stream)
+    }
+
+    /// `open` は専用スレッドで呼び、返したストリームもそのスレッドで破棄する。
+    fn open_with<S: 'static>(
+        workers: &'static DeviceWorkers,
+        limit: Duration,
+        open: impl FnOnce(&Arc<Shared>) -> Result<Opened<S>, AudioError> + Send + 'static,
+    ) -> Result<Self, AudioError> {
+        // 手放した後に終わったスレッドを片付けてから、枠を予約する。
+        workers.orphaned();
+        let Some(slot) = workers.reserve() else {
+            return Err(AudioError::Device(
+                "再生デバイスが応答しません。アプリを再起動してから再生してください。".into(),
+            ));
+        };
         let shared = Arc::new(Shared {
             flush_requested: AtomicU64::new(0),
             flush_done: AtomicU64::new(0),
@@ -61,20 +88,35 @@ impl DeviceOutput {
         let thread_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("audio-output".into())
-            .spawn(move || match open_stream(&thread_shared) {
-                Ok((stream, producer, rate, channels)) => {
-                    let _ = ready_tx.send(Ok((producer, rate, channels)));
-                    let _ = stop_rx.recv();
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
+            .spawn(move || {
+                // 枠はスレッドの終わりまで持つ（open がタイムアウトしても、片付けまで数える）。
+                let _slot = slot;
+                match open(&thread_shared) {
+                    Ok((stream, producer, rate, channels)) => {
+                        let _ = ready_tx.send(Ok((producer, rate, channels)));
+                        // 止める合図（`stop` の破棄）まで、ストリームを生かしておく。
+                        let _ = stop_rx.recv();
+                        drop(stream);
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
                 }
             })
             .map_err(|e| AudioError::Device(format!("再生スレッドを起動できません: {e}")))?;
-        let (producer, rate, channels) = ready_rx
-            .recv()
-            .map_err(|_| AudioError::Device("再生デバイスを開けません。".into()))??;
+        // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
+        let (producer, rate, channels) = match ready_rx.recv_timeout(limit) {
+            Ok(opened) => opened?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                workers.join_within(worker, Duration::ZERO);
+                return Err(AudioError::Device(
+                    "再生デバイスが応答しません。デバイスの接続を確かめてください。".into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(AudioError::Device("再生デバイスを開けません。".into()));
+            }
+        };
         Ok(Self {
             producer,
             shared,
@@ -82,6 +124,7 @@ impl DeviceOutput {
             channels,
             stop: Some(stop_tx),
             worker: Some(worker),
+            workers,
         })
     }
 }
@@ -90,7 +133,7 @@ impl Drop for DeviceOutput {
     fn drop(&mut self) {
         self.stop.take();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            self.workers.join_within(worker, CLOSE_TIMEOUT);
         }
     }
 }
@@ -148,7 +191,8 @@ impl OutputSink for DeviceOutput {
     }
 }
 
-type Opened = (cpal::Stream, rtrb::Producer<f32>, u32, u16);
+/// ストリーム・送り口・レート・チャンネル数。
+type Opened<S = cpal::Stream> = (S, rtrb::Producer<f32>, u32, u16);
 
 fn open_stream(shared: &Arc<Shared>) -> Result<Opened, AudioError> {
     let host = crate::host::default_host();
@@ -237,4 +281,74 @@ where
             None,
         )
         .map_err(|e| AudioError::Device(format!("再生を開始できません: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workers() -> &'static DeviceWorkers {
+        Box::leak(Box::new(DeviceWorkers::new("試験", 2)))
+    }
+
+    /// 破棄で知らせる、試験用のストリーム。`linger` だけ破棄に時間がかかる。
+    struct FakeStream(mpsc::Sender<()>, Duration);
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            thread::sleep(self.1);
+            let _ = self.0.send(());
+        }
+    }
+
+    fn opened(stream: FakeStream) -> Opened<FakeStream> {
+        (stream, rtrb::RingBuffer::new(16).0, 48_000, 2)
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_is_given_up_and_closed_when_it_does() {
+        let workers = workers();
+        let (release, wait) = mpsc::channel::<()>();
+        let (dropped, closed) = mpsc::channel();
+        let result = DeviceOutput::open_with(workers, Duration::from_millis(50), move |_| {
+            let _ = wait.recv();
+            Ok(opened(FakeStream(dropped, Duration::ZERO)))
+        });
+        assert!(result.unwrap_err().to_string().contains("応答しません"));
+        assert_eq!(workers.orphaned(), 1);
+        // 後から開けたストリームは、そのまま片付く。
+        release.send(()).unwrap();
+        closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn outputs_stop_opening_at_the_worker_limit() {
+        let workers = workers();
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let open = || {
+            let wait = Arc::clone(&wait);
+            DeviceOutput::open_with(workers, Duration::from_millis(20), move |_| {
+                let _ = wait.lock().unwrap().recv();
+                Err::<Opened<()>, _>(AudioError::Device("開けません".into()))
+            })
+        };
+        for _ in 0..5 {
+            assert!(open().is_err());
+        }
+        assert_eq!(workers.active(), 2);
+        drop(release);
+    }
+
+    #[test]
+    fn dropping_an_output_closes_its_stream() {
+        let (dropped, closed) = mpsc::channel();
+        let output = DeviceOutput::open_with(workers(), Duration::from_secs(5), move |_| {
+            Ok(opened(FakeStream(dropped, Duration::from_millis(20))))
+        })
+        .unwrap();
+        assert!(closed.try_recv().is_err(), "使っている間は閉じない");
+        drop(output);
+        closed.try_recv().expect("閉じ終えてから戻る");
+    }
 }

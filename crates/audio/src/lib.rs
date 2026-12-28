@@ -27,6 +27,8 @@ mod source_adapters;
 #[cfg(feature = "device")]
 mod capture;
 #[cfg(feature = "device")]
+mod device_worker;
+#[cfg(feature = "device")]
 mod host;
 #[cfg(feature = "device")]
 mod output;

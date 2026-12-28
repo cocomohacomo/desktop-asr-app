@@ -190,13 +190,12 @@ impl Segment {
             );
         }
         let texts: Vec<&str> = chars.iter().map(|c| c.text.as_str()).collect();
-        if !text::is_stable_sequence(&texts) {
+        let Some(text) = text::join_stable(&texts) else {
             return fail(
                 ErrorKind::GraphemeBoundary,
                 "書記素クラスタの境界が崩れる文字列は確定できません（結合文字等が隣接文字と結合します）。",
             );
-        }
-        let text = texts.concat();
+        };
         // 先頭の文字の印は、発話の印にそろえる（同じ区切りを 2 通りに持たない）。
         let marks = SegmentMarks {
             paragraph: std::mem::take(&mut chars[0].paragraph),

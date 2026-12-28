@@ -211,11 +211,15 @@ impl TranscriptDocument {
         let (Some(from), Some(to)) = (chunks.first(), chunks.last()) else {
             return Vec::new();
         };
+        let mut speakers: Vec<SpeakerId> = Vec::new();
         for segment in &self.segments {
             let range = segment.range();
             if range.end() <= from.range.start() || to.range.end() <= range.start() {
                 continue;
             }
+            // 話者は発話ごとに 1 回だけ数え、またがる Chunk のそれぞれに足す。
+            speakers.clear();
+            let has_unassigned = add_speakers(segment, &mut speakers);
             let first = chunks.partition_point(|chunk| chunk.range.end() <= range.start());
             for (offset, chunk) in chunks[first..].iter().enumerate() {
                 if chunk.range.start() >= range.end() {
@@ -226,11 +230,10 @@ impl TranscriptDocument {
                 }
                 let a = &mut acc[first + offset];
                 a.has_segments = true;
-                for c in segment.chars() {
-                    match c.speaker {
-                        Some(sp) if !a.speakers.contains(&sp) => a.speakers.push(sp),
-                        Some(_) => {}
-                        None => a.has_unassigned = true,
+                a.has_unassigned |= has_unassigned;
+                for speaker in &speakers {
+                    if !a.speakers.contains(speaker) {
+                        a.speakers.push(*speaker);
                     }
                 }
             }
@@ -247,12 +250,8 @@ impl TranscriptDocument {
     pub fn representative_speaker_of(&self, id: ChunkId) -> RepresentativeSpeaker {
         let mut speakers: Vec<SpeakerId> = Vec::new();
         let mut has_unassigned = false;
-        for c in self.segments_of(id).iter().flat_map(|s| s.chars()) {
-            match c.speaker {
-                Some(sp) if !speakers.contains(&sp) => speakers.push(sp),
-                Some(_) => {}
-                None => has_unassigned = true,
-            }
+        for segment in self.segments_of(id) {
+            has_unassigned |= add_speakers(&segment, &mut speakers);
         }
         representative(speakers, has_unassigned)
     }
@@ -284,6 +283,26 @@ pub struct ChunkSummary {
     /// 交差する Segment がある。
     pub has_segments: bool,
     pub representative_speaker: RepresentativeSpeaker,
+}
+
+/// 発話の話者を、出た順に重複なく足す。未割り当ての文字があれば `true`。
+fn add_speakers(segment: &Segment, speakers: &mut Vec<SpeakerId>) -> bool {
+    let mut has_unassigned = false;
+    let mut previous = None;
+    for c in segment.chars() {
+        match c.speaker {
+            // ほとんどの文字は前の文字と同じ話者。
+            Some(speaker) if previous != Some(speaker) => {
+                if !speakers.contains(&speaker) {
+                    speakers.push(speaker);
+                }
+                previous = Some(speaker);
+            }
+            Some(_) => {}
+            None => has_unassigned = true,
+        }
+    }
+    has_unassigned
 }
 
 fn representative(speakers: Vec<SpeakerId>, has_unassigned: bool) -> RepresentativeSpeaker {

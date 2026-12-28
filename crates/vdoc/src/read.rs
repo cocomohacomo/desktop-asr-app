@@ -629,31 +629,31 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     };
 
     let mut total = project_bytes.len() as u64;
-    let files = read_document_files(&mut container, &manifest, limits, &mut total)?;
+    let mut files = read_document_files(&mut container, &manifest, limits, &mut total)?;
     let (history, revisions_extra) = read_history(&mut container, &manifest, limits, &mut total)?;
     let changes = read_changes(&mut container, &manifest, limits, &mut total);
     let known = known_entries(&manifest, audio.as_ref().map(|a| a.meta.entry.as_str()));
     let unknown_entries = unknown_entries(&mut container, &manifest, &known, limits)?;
 
-    let (document, speakers) = from_files(
-        &files,
-        project.sample_rate,
-        audio.as_ref().map(|a| a.meta.frames),
-        limits,
-    )?;
-
     let file_extra = [
-        (CHUNKS, files.chunks.extra),
-        (TRANSCRIPT, files.transcript.extra),
-        (ALIGNMENT, files.alignment.extra),
-        (SPEAKERS, files.speakers.extra),
-        (LINEAGE, files.lineage.extra),
+        (CHUNKS, std::mem::take(&mut files.chunks.extra)),
+        (TRANSCRIPT, std::mem::take(&mut files.transcript.extra)),
+        (ALIGNMENT, std::mem::take(&mut files.alignment.extra)),
+        (SPEAKERS, std::mem::take(&mut files.speakers.extra)),
+        (LINEAGE, std::mem::take(&mut files.lineage.extra)),
         (REVISIONS, revisions_extra),
     ]
     .into_iter()
     .filter(|(_, extra)| !extra.is_empty())
     .map(|(name, extra)| (name.to_owned(), extra))
     .collect();
+    let (document, speakers) = from_files(
+        files,
+        project.sample_rate,
+        audio.as_ref().map(|a| a.meta.frames),
+        limits,
+    )?;
+
     Ok(OpenedProject {
         path: path.to_path_buf(),
         meta: ProjectMeta {
@@ -865,7 +865,7 @@ pub fn load_revision_with_limits(
         lineage: parse_json(&read(LINEAGE)?, limits, LINEAGE)?,
     };
     let (document, speakers) = from_files(
-        &files,
+        files,
         project.sample_rate,
         project.audio.as_ref().map(|a| a.frames),
         limits,

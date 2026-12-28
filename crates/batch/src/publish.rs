@@ -5,7 +5,7 @@
 //! 2. 一時成果物を .vdoc として開いて検証し、大きさと SHA-256 を数える。
 //! 3. 公開先の名前（既存のファイルと重ならない名前）と大きさ・SHA-256 を記録する（`publishing`）。
 //! 4. 公開先へハードリンクを張る（既にあれば張れない = 上書きしない。重なったら連番を進める）。
-//!    ハードリンクを張れないファイルシステムでは、直前に無いことを確かめて名前を変える。
+//!    ハードリンクを張れないファイルシステム（FAT・exFAT など）では、既にあれば失敗する名前の変更を使う。
 //! 5. 一時成果物の名前を消す。
 //! 6. 完了を記録する。
 
@@ -169,18 +169,126 @@ pub(crate) fn finish(
 /// `from` が無くなる場合（名前の変更）もある。
 fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e),
-        Err(link_error) => {
-            // ハードリンクの無いファイルシステム: 直前に無いことを確かめて名前を変える。
-            if to.exists() {
-                return Err(std::io::Error::new(
-                    ErrorKind::AlreadyExists,
-                    "公開先が既にあります",
-                ));
+        Err(link) if link.kind() != ErrorKind::AlreadyExists => rename_new(from, to).map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                e
+            } else {
+                std::io::Error::new(e.kind(), format!("{link} / {e}"))
             }
-            std::fs::rename(from, to)
-                .map_err(|e| std::io::Error::new(e.kind(), format!("{link_error} / {e}")))
+        }),
+        result => result,
+    }
+}
+
+/// `to` が無いときだけ `from` の名前を変える。無いことの確認と変更は OS が 1 つの操作で行うので、
+/// その間にほかのアプリが同じ名前のファイルを作っても上書きしない。
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match tempfile::TempPath::try_from_path(from)?.persist_noclobber(to) {
+        Ok(()) => Ok(()),
+        Err(failed) => {
+            // 一時成果物は残す（別の番号で公開し直す・回復で使う）。
+            let _ = failed.path.keep();
+            if failed.error.kind() == ErrorKind::AlreadyExists {
+                Err(failed.error)
+            } else {
+                // 上書きしない名前の変更も使えないファイルシステム（一部のネットワーク・FUSE）。
+                copy_new(from, to)
+            }
         }
+    }
+}
+
+/// 新しいファイルとして作れたときだけ中身を写す（作る操作は、既にあれば必ず失敗する）。
+/// 写し終える前に落ちても、公開の記録の SHA-256 と合わないので完了とはみなさない。
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    if copied.is_err() {
+        drop(target);
+        // 自分が作った書きかけだけを消す。
+        let _ = std::fs::remove_file(to);
+    }
+    copied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    type Publish = fn(&Path, &Path) -> std::io::Result<()>;
+    const WAYS: [(&str, Publish); 3] = [
+        ("link", link_new),
+        ("rename", rename_new),
+        ("copy", copy_new),
+    ];
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("batch-publish-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn every_way_of_publishing_keeps_an_existing_file_and_the_staged_one() {
+        let dir = dir("existing");
+        for (name, publish) in WAYS {
+            let (from, to) = (dir.join("staged"), dir.join(format!("{name}.vdoc")));
+            std::fs::write(&from, "新しい").unwrap();
+            std::fs::write(&to, "利用者のファイル").unwrap();
+            assert_eq!(
+                publish(&from, &to).unwrap_err().kind(),
+                ErrorKind::AlreadyExists,
+                "{name}"
+            );
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "利用者のファイル");
+            assert_eq!(std::fs::read_to_string(&from).unwrap(), "新しい");
+            std::fs::remove_file(&to).unwrap();
+            publish(&from, &to).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "新しい", "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 同時に同じ名前へ公開しても、成功するのは 1 つだけで、その中身が残る。
+    #[test]
+    fn only_one_of_many_simultaneous_publishers_wins() {
+        const RIVALS: usize = 8;
+        let dir = dir("race");
+        for (name, publish) in WAYS {
+            for round in 0..20 {
+                let to = dir.join(format!("{name}-{round}.vdoc"));
+                let start = Barrier::new(RIVALS);
+                let winners: Vec<usize> = std::thread::scope(|scope| {
+                    let rivals: Vec<_> = (0..RIVALS)
+                        .map(|n| {
+                            let from = dir.join(format!("staged-{n}"));
+                            std::fs::write(&from, n.to_string()).unwrap();
+                            let (to, start) = (&to, &start);
+                            scope.spawn(move || {
+                                start.wait();
+                                publish(&from, to).is_ok().then_some(n)
+                            })
+                        })
+                        .collect();
+                    rivals
+                        .into_iter()
+                        .filter_map(|r| r.join().unwrap())
+                        .collect()
+                });
+                assert_eq!(winners.len(), 1, "{name}");
+                assert_eq!(
+                    std::fs::read_to_string(&to).unwrap(),
+                    winners[0].to_string(),
+                    "{name}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

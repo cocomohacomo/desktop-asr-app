@@ -24,9 +24,16 @@ pub fn is_boundary(text: &str, byte_index: usize) -> bool {
 /// クラスタ列を連結して再分割したとき、同じクラスタ列に戻るかどうか。
 /// 挿入・削除・結合で隣接クラスタが結合（例: 基底文字の直後に結合文字が来る）すると false。
 pub fn is_stable_sequence<S: AsRef<str>>(clusters: &[S]) -> bool {
+    join_stable(clusters).is_some()
+}
+
+/// クラスタ列を連結する。再分割して同じクラスタ列に戻らなければ `None`（[`is_stable_sequence`]）。
+pub fn join_stable<S: AsRef<str>>(clusters: &[S]) -> Option<String> {
     let joined: String = clusters.iter().map(AsRef::as_ref).collect();
     let mut resplit = joined.graphemes(true);
-    clusters.iter().all(|c| resplit.next() == Some(c.as_ref())) && resplit.next().is_none()
+    let stable =
+        clusters.iter().all(|c| resplit.next() == Some(c.as_ref())) && resplit.next().is_none();
+    stable.then_some(joined)
 }
 
 /// 改行コードとして扱う文字（16.21.1: 発話の本文には残さず、貼り付けでは行ごとの段落にする）。

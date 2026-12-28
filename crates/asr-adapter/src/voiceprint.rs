@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::error::{AsrError, Result};
 use crate::library::{Library, cstring};
@@ -184,12 +184,7 @@ impl VoiceprintStore {
         let text = self.text("asr_voiceprint_db_list", |o, l| unsafe {
             (api.asr_voiceprint_db_list)(raw, o, l)
         })?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|e| Self::parse_error("asr_voiceprint_db_list", &e))?;
-        Ok(value
-            .as_array()
-            .map(|items| items.iter().map(profile).collect())
-            .unwrap_or_default())
+        parse_profiles(&text).map_err(|e| Self::parse_error("asr_voiceprint_db_list", &e))
     }
 
     /// 1 人の詳細。居なければ `ERR_NOT_FOUND`。
@@ -200,26 +195,7 @@ impl VoiceprintStore {
         let text = self.text("asr_voiceprint_db_get", |o, l| unsafe {
             (api.asr_voiceprint_db_get)(raw, id.as_ptr(), o, l)
         })?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|e| Self::parse_error("asr_voiceprint_db_get", &e))?;
-        let samples = value["sample_list"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|s| VoiceprintSample {
-                        id: string(&s["id"]),
-                        source: string(&s["source"]),
-                        seconds: s["seconds"].as_f64().unwrap_or(0.0),
-                        state: string(&s["state"]),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(VoiceprintDetail {
-            profile: profile(&value),
-            samples,
-        })
+        parse_detail(&text).map_err(|e| Self::parse_error("asr_voiceprint_db_get", &e))
     }
 
     /// mono の PCM（何 Hz でもよい）から登録する。同じ `id` なら追加。
@@ -326,21 +302,90 @@ fn optional(text: Option<&str>) -> Result<Option<CString>> {
     text.filter(|t| !t.is_empty()).map(cstring).transpose()
 }
 
-fn string(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
+/// ライブラリが返す 1 人（ヘッダーの `asr_voiceprint_db_list`）。知らない項目は無視する。
+///
+/// 足りない・型の違う値は、それらしい値（0・空・使う）で補わずエラーにする。補うと、ライブラリの版が
+/// 合わないときに、使わない設定の人を識別に使っているように見せてしまう。
+#[derive(Deserialize)]
+struct ProfileJson {
+    id: String,
+    name: String,
+    samples: u32,
+    seconds: f64,
+    status: StatusJson,
 }
 
-fn profile(value: &Value) -> VoiceprintProfile {
-    VoiceprintProfile {
-        id: string(&value["id"]),
-        name: string(&value["name"]),
-        samples: value["samples"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(0),
-        seconds: value["seconds"].as_f64().unwrap_or(0.0),
-        active: value["status"].as_str() != Some("inactive"),
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StatusJson {
+    Active,
+    Inactive,
+}
+
+#[derive(Deserialize)]
+struct SampleJson {
+    id: String,
+    source: String,
+    seconds: f64,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct DetailJson {
+    #[serde(flatten)]
+    profile: ProfileJson,
+    sample_list: Vec<SampleJson>,
+}
+
+fn invalid(message: &str) -> serde_json::Error {
+    serde::de::Error::custom(message)
+}
+
+fn checked_seconds(seconds: f64) -> serde_json::Result<f64> {
+    if seconds.is_finite() && seconds >= 0.0 {
+        Ok(seconds)
+    } else {
+        Err(invalid("長さ（seconds）が不正です"))
     }
+}
+
+fn profile(json: ProfileJson) -> serde_json::Result<VoiceprintProfile> {
+    if json.id.is_empty() {
+        return Err(invalid("ID が空です"));
+    }
+    Ok(VoiceprintProfile {
+        id: json.id,
+        name: json.name,
+        samples: json.samples,
+        seconds: checked_seconds(json.seconds)?,
+        active: matches!(json.status, StatusJson::Active),
+    })
+}
+
+fn parse_profiles(text: &str) -> serde_json::Result<Vec<VoiceprintProfile>> {
+    serde_json::from_str::<Vec<ProfileJson>>(text)?
+        .into_iter()
+        .map(profile)
+        .collect()
+}
+
+fn parse_detail(text: &str) -> serde_json::Result<VoiceprintDetail> {
+    let detail: DetailJson = serde_json::from_str(text)?;
+    Ok(VoiceprintDetail {
+        profile: profile(detail.profile)?,
+        samples: detail
+            .sample_list
+            .into_iter()
+            .map(|s| {
+                Ok(VoiceprintSample {
+                    id: s.id,
+                    source: s.source,
+                    seconds: checked_seconds(s.seconds)?,
+                    state: s.state,
+                })
+            })
+            .collect::<serde_json::Result<_>>()?,
+    })
 }
 
 #[cfg(test)]
@@ -367,21 +412,52 @@ mod tests {
         assert!(bad.to_options_string().is_err());
     }
 
+    const YAMADA: &str =
+        r#"{"id":"yamada","name":"山田","samples":3,"seconds":9.5,"status":"inactive"}"#;
+
     #[test]
     fn profiles_read_the_library_json() {
-        let value: Value = serde_json::from_str(
-            r#"{"id":"yamada","name":"山田","samples":3,"seconds":9.5,"status":"inactive"}"#,
-        )
-        .unwrap();
         assert_eq!(
-            profile(&value),
-            VoiceprintProfile {
+            parse_profiles(&format!("[{YAMADA}]")).unwrap(),
+            [VoiceprintProfile {
                 id: "yamada".into(),
                 name: "山田".into(),
                 samples: 3,
                 seconds: 9.5,
                 active: false,
-            }
+            }]
         );
+        assert_eq!(parse_profiles("[]").unwrap(), []);
+        // 詳細（ライブラリの `ProfileJson`）。知らない項目は無視する。
+        let detail = parse_detail(
+            r#"{"id":"a","name":"","samples":1,"seconds":3,"status":"active","active":true,
+                "sample_list":[{"id":"s1","source":"enroll","condition":"","seconds":3.0,
+                "weight":1,"state":"active"}]}"#,
+        )
+        .unwrap();
+        assert!(detail.profile.active);
+        assert_eq!(detail.samples.len(), 1);
+        assert_eq!(detail.samples[0].state, "active");
+    }
+
+    #[test]
+    fn broken_profiles_are_errors_not_plausible_values() {
+        for (from, to) in [
+            (r#""id":"yamada""#, r#""id":"""#),
+            (r#""id":"yamada""#, r#""id":7"#),
+            (r#""name":"山田","#, ""),
+            (r#""samples":3"#, r#""samples":-1"#),
+            (r#""samples":3"#, r#""samples":4294967296"#),
+            (r#""seconds":9.5"#, r#""seconds":-1.0"#),
+            (r#""seconds":9.5"#, r#""seconds":null"#),
+            (r#""inactive""#, r#""paused""#),
+            (r#","status":"inactive""#, ""),
+        ] {
+            let text = YAMADA.replace(from, to);
+            assert_ne!(text, YAMADA);
+            assert!(parse_profiles(&format!("[{text}]")).is_err(), "{text}");
+        }
+        assert!(parse_profiles("{}").is_err(), "一覧でない");
+        assert!(parse_detail(YAMADA).is_err(), "サンプルの一覧が無い");
     }
 }

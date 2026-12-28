@@ -175,12 +175,14 @@ pub struct ProjectMeta {
     pub created_by: AppStamp,
 }
 
+// 文書のファイルの形（ここから下）は、項目を JSON の名前の順に並べる（`write::document_json`）。
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChunkDto {
+    pub end: u64,
     pub id: String,
     pub start: u64,
-    pub end: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,23 +213,16 @@ pub(crate) struct SpanDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SegmentDto {
-    pub id: String,
-    pub start: u64,
-    pub end: u64,
-    pub precision: PrecisionDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
     /// ユーザーが手修正した（16.22.1 の保護対象）。
     #[serde(default)]
     pub edited: bool,
-    pub text: String,
-    pub speakers: Vec<SpanDto>,
-    /// 校正で確認済み。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reviewed: bool,
+    pub end: u64,
     /// 発話の前に置く見出し。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// 発話のメモ。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -237,6 +232,13 @@ pub(crate) struct SegmentDto {
     /// 発話の途中で新しい段落が始まる位置（書記素、昇順）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paragraph_starts: Vec<usize>,
+    pub precision: PrecisionDto,
+    /// 校正で確認済み。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed: bool,
+    pub speakers: Vec<SpanDto>,
+    pub start: u64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,17 +254,17 @@ pub(crate) struct TranscriptFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CharTimeDto {
-    pub index: usize,
-    pub start: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<u64>,
+    pub index: usize,
+    pub start: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AlignmentDto {
-    pub segment_id: String,
     pub chars: Vec<CharTimeDto>,
+    pub segment_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -305,8 +307,8 @@ pub(crate) enum LineageKindDto {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LineageDto {
     pub kind: LineageKindDto,
-    pub source_ids: Vec<String>,
     pub result_ids: Vec<String>,
+    pub source_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

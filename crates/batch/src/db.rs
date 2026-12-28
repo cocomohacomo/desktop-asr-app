@@ -61,15 +61,14 @@ pub struct JobDb {
     conn: Connection,
 }
 
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // 大きさ・フレーム数は i64 に収まる
-fn to_i64(v: u64) -> i64 {
-    v as i64
+/// 大きさ・フレーム数を DB の整数にする。収まらない値は、別の値に化けさせず断る。
+fn to_i64(v: u64) -> BatchResult<i64> {
+    i64::try_from(v).map_err(|_| BatchError(format!("バッチの記録に書けない大きな値です: {v}")))
 }
 
-#[allow(clippy::cast_sign_loss)]
-fn to_u64(v: i64) -> u64 {
-    v.max(0) as u64
-}
+/// 負の値など、書いたはずのない数。
+const BROKEN_NUMBERS: &str =
+    "バッチの記録の数値が壊れています。もう一度ファイルを追加してください。";
 
 fn now() -> String {
     vdoc::now_iso8601()
@@ -78,12 +77,26 @@ fn now() -> String {
 fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
     let job_state: String = row.get(9)?;
     let stage_name: Option<String> = row.get(10)?;
+    // 1 件の壊れた記録で一覧全体を失わないよう、その Job だけを再処理しない側（エラー）に倒す。
+    let mut broken = false;
+    let mut to_u64 = |v: i64| {
+        u64::try_from(v).unwrap_or_else(|_| {
+            broken = true;
+            0
+        })
+    };
+    let (size, done, total) = (
+        to_u64(row.get(3)?),
+        to_u64(row.get(11)?),
+        to_u64(row.get(12)?),
+    );
+    let output_size = row.get::<_, Option<i64>>(17)?.map(&mut to_u64);
     Ok(Job {
         id: row.get(0)?,
         seq: row.get(1)?,
         input: InputIdentity {
             path: row.get(2)?,
-            size: to_u64(row.get(3)?),
+            size,
             modified_ms: row.get(4)?,
             file_id: row.get(5)?,
             fingerprint: row.get(6)?,
@@ -91,15 +104,21 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         content_sha256: row.get(7)?,
         output_dir: row.get(8)?,
         // 読めない状態は再処理しない側（エラー）に倒す。
-        state: JobState::parse(&job_state).unwrap_or(JobState::Failed),
+        state: JobState::parse(&job_state)
+            .filter(|_| !broken)
+            .unwrap_or(JobState::Failed),
         stage: stage_name.as_deref().and_then(Stage::parse),
-        done: to_u64(row.get(11)?),
-        total: to_u64(row.get(12)?),
-        error: row.get(13)?,
+        done,
+        total,
+        error: if broken {
+            Some(BROKEN_NUMBERS.into())
+        } else {
+            row.get(13)?
+        },
         attempts: u32::try_from(row.get::<_, i64>(14)?).unwrap_or(u32::MAX),
         staging_path: row.get(15)?,
         output_path: row.get(16)?,
-        output_size: row.get::<_, Option<i64>>(17)?.map(to_u64),
+        output_size,
         output_sha256: row.get(18)?,
         created_at: row.get(19)?,
         updated_at: row.get(20)?,
@@ -166,15 +185,24 @@ impl JobDb {
     ///
     /// アクターは手が空くたびに確かめるので、終わった Job まで読まない。
     pub fn next_runnable(&self) -> BatchResult<Option<Job>> {
-        Ok(self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM jobs WHERE state IN ('{}', '{}') ORDER BY seq LIMIT 1",
-                JobState::Queued.as_str(),
-                JobState::Interrupted.as_str()
-            ))?
-            .query_row([], read_job)
-            .optional()?)
+        loop {
+            let job = self
+                .conn
+                .prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM jobs WHERE state IN ('{}', '{}') ORDER BY seq LIMIT 1",
+                    JobState::Queued.as_str(),
+                    JobState::Interrupted.as_str()
+                ))?
+                .query_row([], read_job)
+                .optional()?;
+            match job {
+                // 記録の数値が壊れた Job で止まらないよう、エラーと記録して次へ進む。
+                Some(job) if !job.state.runnable() => {
+                    self.set_state(&job.id, JobState::Failed, job.error.as_deref())?;
+                }
+                job => return Ok(job),
+            }
+        }
     }
 
     pub fn job(&self, id: &str) -> BatchResult<Option<Job>> {
@@ -206,7 +234,7 @@ impl JobDb {
                     id,
                     seq,
                     job.input.path,
-                    to_i64(job.input.size),
+                    to_i64(job.input.size)?,
                     job.input.modified_ms,
                     job.input.file_id,
                     job.input.fingerprint,
@@ -261,7 +289,7 @@ impl JobDb {
         self.update(
             id,
             "stage = ?1, done = ?2, total = ?3",
-            &[&stage.as_str(), &to_i64(done), &to_i64(total)],
+            &[&stage.as_str(), &to_i64(done)?, &to_i64(total)?],
         )
     }
 
@@ -275,7 +303,7 @@ impl JobDb {
         self.update(
             id,
             "state = 'publishing', output_path = ?1, output_size = ?2, output_sha256 = ?3",
-            &[&target, &to_i64(size), &sha],
+            &[&target, &to_i64(size)?, &sha],
         )
     }
 
@@ -320,7 +348,7 @@ impl JobDb {
              fingerprint = ?5",
             &[
                 &input.path,
-                &to_i64(input.size),
+                &to_i64(input.size)?,
                 &input.modified_ms,
                 &input.file_id,
                 &input.fingerprint,
@@ -361,4 +389,50 @@ fn new_id() -> String {
         .map(|_| char::from(CHARS[rng.random_range(0..CHARS.len())]))
         .collect();
     format!("job-{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(path: &str, size: u64) -> NewJob {
+        NewJob {
+            input: InputIdentity {
+                path: path.into(),
+                size,
+                modified_ms: 0,
+                file_id: None,
+                fingerprint: "f".into(),
+            },
+            output_dir: "/out".into(),
+        }
+    }
+
+    #[test]
+    fn sizes_that_do_not_fit_the_database_are_refused() {
+        let mut db = JobDb::open_in_memory().unwrap();
+        db.enqueue(&[job("a.wav", i64::MAX as u64)]).unwrap();
+        assert_eq!(db.jobs().unwrap()[0].input.size, i64::MAX as u64);
+        assert!(db.enqueue(&[job("b.wav", i64::MAX as u64 + 1)]).is_err());
+        assert_eq!(db.jobs().unwrap().len(), 1, "一部だけ入れない");
+    }
+
+    #[test]
+    fn a_broken_number_fails_only_its_own_job() {
+        let mut db = JobDb::open_in_memory().unwrap();
+        db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
+        db.conn
+            .execute(
+                "UPDATE jobs SET input_size = -1 WHERE input_path = 'a.wav'",
+                [],
+            )
+            .unwrap();
+        let jobs = db.jobs().unwrap();
+        assert_eq!(jobs[0].state, JobState::Failed);
+        assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_NUMBERS));
+        assert_eq!(jobs[1].state, JobState::Queued);
+        assert_eq!(jobs[1].input.size, 2);
+        // 壊れた Job に止められず、次の Job へ進む。
+        assert_eq!(db.next_runnable().unwrap().unwrap().id, jobs[1].id);
+    }
 }

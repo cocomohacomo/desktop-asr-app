@@ -9,7 +9,7 @@ use crate::{
     InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, MIC_DEFAULT, MeetingInput, MeetingSource,
     loopback_silence_deficit, loopback_target, meeting_targets,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -19,6 +19,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
 use crate::AudioError;
+use crate::device_worker::DeviceWorkers;
 use crate::recorder::{Source, SourceRead};
 
 /// リングバッファの長さ（秒）。録音スレッドが詰まってもこの間は取りこぼさない。
@@ -232,12 +233,12 @@ impl MicSource {
     /// `beside_computer` は PC の音と同時に録るマイクか（PC の音がマイクの代わりになったら失敗にする）。
     fn open_with(device_id: Option<&str>, beside_computer: bool) -> Result<Self, AudioError> {
         // 完了済み orphan を回収してから、起動中を含むワーカー枠を原子的に予約する。
-        orphaned_capture_threads();
-        let Some(reservation) = CaptureWorkerReservation::acquire(&ACTIVE_CAPTURE_WORKERS) else {
+        WORKERS.orphaned();
+        let Some(reservation) = WORKERS.reserve() else {
             eprintln!(
                 "audio: 取得ワーカーが上限です（稼働中 {} 本・手放したもの {} 本）",
-                active_capture_workers(),
-                orphaned_capture_threads()
+                WORKERS.active(),
+                WORKERS.orphaned()
             );
             return Err(AudioError::Device(
                 "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
@@ -288,7 +289,7 @@ impl MicSource {
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // open_stream が OS/driver 内で止まっていても、ハンドルを捨てず上限管理下に残す。
-                join_within(worker, CLOSE_TIMEOUT);
+                WORKERS.join_within(worker, CLOSE_TIMEOUT);
                 return Err(AudioError::Device(
                     "録音デバイスが応答しません。デバイスの接続や、ほかのアプリが使っていないかを確かめてください。"
                         .into(),
@@ -338,7 +339,7 @@ impl MicSource {
         self.shared.stopped.store(true, Ordering::Release);
         self.stop.take();
         if let Some(worker) = self.worker.take() {
-            join_within(worker, CLOSE_TIMEOUT);
+            WORKERS.join_within(worker, CLOSE_TIMEOUT);
         }
     }
 }
@@ -469,82 +470,7 @@ impl MicSource {
 /// Web会議はマイクと PC の音で 2 つ使うので、前の録音の片付けと重なる分を合わせて 4 つまで。
 const MAX_ACTIVE_CAPTURE_WORKERS: usize = 4;
 
-/// 起動中・稼働中・片付け中の取得ワーカー数。起動枠の予約と解放は原子的に行う。
-static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
-
-/// 取得ワーカー 1 本ぶんの予約枠（S1-002）。確保は spawn の前に CAS で行うので同時 open でも
-/// 上限を超えない。返すのは `Drop` だけ（spawn 失敗・open 失敗・タイムアウト・panic のどれでも同じ）。
-struct CaptureWorkerReservation(&'static AtomicUsize);
-
-impl CaptureWorkerReservation {
-    fn acquire(counter: &'static AtomicUsize) -> Option<Self> {
-        let mut active = counter.load(Ordering::Acquire);
-        loop {
-            if active >= MAX_ACTIVE_CAPTURE_WORKERS {
-                return None;
-            }
-            match counter.compare_exchange_weak(
-                active,
-                active + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(Self(counter)),
-                Err(observed) => active = observed,
-            }
-        }
-    }
-}
-
-impl Drop for CaptureWorkerReservation {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// 起動中・稼働中・片付け中の取得ワーカーの数（診断用。手放したものの数は
-/// [`orphaned_capture_threads`] で別に数える）。
-fn active_capture_workers() -> usize {
-    ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire)
-}
-
-/// 手放した取得スレッド。後から終わったものは開くときに片付ける。
-static ORPHANS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
-
-/// 手放した取得スレッドのうち、終わったものを片付け、まだ終わらない数を返す。
-pub fn orphaned_capture_threads() -> usize {
-    let mut orphans = ORPHANS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (finished, running): (Vec<_>, Vec<_>) =
-        orphans.drain(..).partition(JoinHandle::is_finished);
-    for worker in finished {
-        let _ = worker.join();
-    }
-    *orphans = running;
-    orphans.len()
-}
-
-/// 取得スレッドの終わりを `limit` まで待つ。終わらなければ手放す（OS のストリームの破棄が戻らない
-/// ことがあり、待ち続けると録音の停止・デバイスの切り替え・コアの応答まで止まる）。
-fn join_within(worker: JoinHandle<()>, limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while !worker.is_finished() {
-        if Instant::now() >= deadline {
-            let mut orphans = ORPHANS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            orphans.push(worker);
-            eprintln!(
-                "audio: 録音デバイスの片付けが {limit:?} で終わらないため、待たずに進めます（終わっていないもの {} 件）",
-                orphans.len()
-            );
-            return;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    let _ = worker.join();
-}
+static WORKERS: DeviceWorkers = DeviceWorkers::new("録音", MAX_ACTIVE_CAPTURE_WORKERS);
 
 /// 開いている入力。
 enum Capture {
@@ -820,57 +746,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn concurrent_capture_worker_reservations_never_exceed_the_limit() {
-        const CONTENDERS: usize = 8;
-        let active_workers: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-        let start = Arc::new(std::sync::Barrier::new(CONTENDERS));
-        let checked = Arc::new(std::sync::Barrier::new(CONTENDERS));
-        let workers: Vec<_> = (0..CONTENDERS)
-            .map(|_| {
-                let start = Arc::clone(&start);
-                let checked = Arc::clone(&checked);
-                thread::spawn(move || {
-                    start.wait();
-                    let reservation = CaptureWorkerReservation::acquire(active_workers);
-                    // Keep successful reservations alive until every contender has checked.
-                    checked.wait();
-                    let reserved = reservation.is_some();
-                    drop(reservation);
-                    reserved
-                })
-            })
-            .collect();
-        let reserved = workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .filter(|reserved| *reserved)
-            .count();
-        assert!(reserved > 0);
-        assert!(reserved <= MAX_ACTIVE_CAPTURE_WORKERS);
-        assert_eq!(active_workers.load(Ordering::Acquire), 0);
-    }
-
-    /// 予約枠を持ったクロージャが起動前に捨てられても（spawn 失敗と同じ）、panic で終わっても枠が返る。
-    #[test]
-    fn reservations_are_released_on_drop_and_panic() {
-        let counter: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-        let reservation = CaptureWorkerReservation::acquire(counter).unwrap();
-        let never_run = move || drop(reservation);
-        assert_eq!(counter.load(Ordering::Acquire), 1);
-        drop(never_run);
-        assert_eq!(counter.load(Ordering::Acquire), 0);
-
-        let reservation = CaptureWorkerReservation::acquire(counter).unwrap();
-        let panicked = thread::spawn(move || {
-            let _held = reservation;
-            panic!("capture worker panic");
-        })
-        .join();
-        assert!(panicked.is_err());
-        assert_eq!(counter.load(Ordering::Acquire), 0);
-    }
-
-    #[test]
     fn queued_pre_overrun_audio_is_returned_before_the_gap_counter() {
         let (mut producer, consumer) = rtrb::RingBuffer::new(4);
         for sample in [1.0, 2.0, 3.0, 4.0] {
@@ -949,30 +824,5 @@ mod tests {
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
         assert_eq!(out, [] as [f32; 0]);
         source.worker.take().unwrap().join().unwrap();
-    }
-
-    /// 片付けが戻らないストリームでも、録音の停止は上限で先へ進む。
-    #[test]
-    fn stuck_capture_thread_is_left_behind_after_the_limit() {
-        let release = Arc::new(AtomicBool::new(false));
-        let stuck_release = Arc::clone(&release);
-        let stuck = thread::spawn(move || {
-            while !stuck_release.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(2));
-            }
-        });
-        let started = Instant::now();
-        join_within(stuck, Duration::from_millis(50));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        // 手放したものは数えられ、終われば片付く（REV5-006）。
-        assert!(orphaned_capture_threads() >= 1);
-        release.store(true, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while orphaned_capture_threads() > 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(orphaned_capture_threads(), 0);
-        let done = thread::spawn(|| {});
-        join_within(done, Duration::from_secs(1));
     }
 }

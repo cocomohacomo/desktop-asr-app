@@ -77,6 +77,18 @@ macro_rules! check {
     }};
 }
 
+/// インターリーブの `samples` 個の値のフレーム数。フレームの途中で切れていれば、末尾を黙って
+/// 捨てずに断る（どのチャンネルの続きか分からず、以後の時刻もずれる）。
+fn interleaved_frames(samples: usize, channels: u16) -> Result<i32> {
+    if channels == 0 || samples % usize::from(channels) != 0 {
+        return Err(AsrError::InvalidOptions(format!(
+            "音声の長さ（{samples}）がチャンネル数（{channels}）で割り切れません"
+        )));
+    }
+    i32::try_from(samples / usize::from(channels))
+        .map_err(|_| AsrError::InvalidOptions("一度に渡す音声が長すぎます".into()))
+}
+
 impl Engine {
     /// エンジンを作り、コールバックを登録する。`stream` は受信イベントに付けるストリーム番号。
     pub fn create(
@@ -183,9 +195,8 @@ impl Engine {
 
     /// 時刻のそろった多チャンネルの 16 kHz PCM（インターリーブ）を渡す。扱いはオプション `input_mode`。
     pub fn push_interleaved(&mut self, frames: &[f32], channels: u16) -> Result<()> {
-        let channels_i32 = i32::from(channels.max(1));
-        let n = i32::try_from(frames.len() / usize::from(channels.max(1)))
-            .map_err(|_| AsrError::InvalidOptions("一度に渡す音声が長すぎます".into()))?;
+        let n = interleaved_frames(frames.len(), channels)?;
+        let channels_i32 = i32::from(channels);
         // SAFETY: frames は呼び出し中有効で、n * channels 個の値を持つ。
         check!(self, "asr_engine_push_pcm_interleaved", unsafe {
             (self.api.asr_engine_push_pcm_interleaved)(self.raw, frames.as_ptr(), n, channels_i32)
@@ -421,5 +432,26 @@ impl Drop for Engine {
     fn drop(&mut self) {
         // SAFETY: raw は有効で、以後使わない。ctx はこの後に解放される。
         unsafe { (self.api.asr_engine_destroy)(self.raw) };
+    }
+}
+
+#[cfg(test)]
+mod interleaved_tests {
+    use super::*;
+
+    #[test]
+    fn partial_frames_and_zero_channels_are_refused() {
+        assert_eq!(interleaved_frames(6, 1).unwrap(), 6);
+        assert_eq!(interleaved_frames(6, 2).unwrap(), 3);
+        assert_eq!(interleaved_frames(0, 8).unwrap(), 0);
+        for (samples, channels) in [(5, 2), (7, 8), (4, 0), (0, 0)] {
+            assert!(
+                matches!(
+                    interleaved_frames(samples, channels),
+                    Err(AsrError::InvalidOptions(_))
+                ),
+                "{samples}/{channels}"
+            );
+        }
     }
 }
