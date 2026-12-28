@@ -11,7 +11,37 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use same_file::Handle;
+/// Stable file identity captured without retaining an OS handle.
+/// A retained handle can prevent Media Foundation from opening the same temp file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    index: u64,
+}
+
+#[cfg(unix)]
+fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileIdentity { volume: metadata.dev(), index: metadata.ino() })
+}
+
+#[cfg(windows)]
+fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    use std::os::windows::fs::MetadataExt;
+    Some(FileIdentity {
+        volume: u64::from(metadata.volume_serial_number()?),
+        index: metadata.file_index()?,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity(_: &std::fs::Metadata) -> Option<FileIdentity> {
+    None
+}
+
+fn path_identity(path: &Path) -> Option<FileIdentity> {
+    std::fs::metadata(path).ok().and_then(|metadata| identity(&metadata))
+}
 
 /// 名前がたまたま重なったときに試す回数。
 const ATTEMPTS: u32 = 16;
@@ -19,27 +49,9 @@ const ATTEMPTS: u32 = 16;
 /// 自分で作った一時ファイル。落とすと消える。
 struct Temp {
     path: PathBuf,
-    /// 作ったファイル。開いたままなので、番号がほかのファイルに使い回されない。
+    /// 作成時に記録した識別情報。OSハンドルは保持しない（Media Foundationと競合させない）。
     /// ファイルの番号が当てにならない保存先では None（確かめない）。
-    made: Option<Handle>,
-}
-
-/// 書き込みの妨げにならない、見分けるためだけの 2 つ目の口。
-#[cfg(windows)]
-fn observe(_: &File, path: &Path) -> io::Result<Handle> {
-    use std::os::windows::fs::OpenOptionsExt;
-    // AAC の変換器（Media Foundation）は、書き込みで開いている相手がいると開けない。属性を読むだけの
-    // 口なら妨げないので、残すのはこれだけにし、書くための口は `write` に渡して閉じさせる。
-    let file = OpenOptions::new()
-        .access_mode(0x80)
-        .share_mode(0x1 | 0x2 | 0x4)
-        .open(path)?;
-    Handle::from_file(file)
-}
-
-#[cfg(not(windows))]
-fn observe(file: &File, _: &Path) -> io::Result<Handle> {
-    Handle::from_file(file.try_clone()?)
+    made: Option<FileIdentity>,
 }
 
 impl Temp {
@@ -53,10 +65,13 @@ impl Temp {
             let temp = dir.join(format!(".vdoc-write-{:016x}.tmp", tag()));
             match OpenOptions::new().write(true).create_new(true).open(&temp) {
                 Ok(file) => {
-                    // 同じファイルの番号が 2 度とも同じに読めるときだけ、番号を当てにする。
-                    let made = observe(&file, &temp)
+                    // ファイルの番号を記録するが、識別用ハンドルは残さない。
+                    // Media Foundation は同じ一時ファイルを自分で開くため、ハンドル保持は共有違反になる。
+                    let made = file
+                        .metadata()
                         .ok()
-                        .filter(|made| Handle::from_path(&temp).is_ok_and(|now| now == *made));
+                        .and_then(|metadata| identity(&metadata))
+                        .filter(|made| path_identity(&temp) == Some(*made));
                     return Ok((Self { path: temp, made }, file));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && tried < ATTEMPTS => tried += 1,
@@ -67,26 +82,25 @@ impl Temp {
 
     /// 書いた大きさ（調べられなければ 0）。
     fn written(&self) -> u64 {
-        let size = match &self.made {
-            Some(made) => made.as_file().metadata(),
-            None => std::fs::metadata(&self.path),
-        };
-        size.map_or(0, |m| m.len())
+        match (self.made, std::fs::metadata(&self.path)) {
+            (Some(made), Ok(metadata)) if identity(&metadata) == Some(made) => metadata.len(),
+            (None, Ok(metadata)) => metadata.len(),
+            _ => 0,
+        }
     }
 
     /// `file` が、自分の作ったファイル。確かめられない保存先では None。
-    fn is_mine(&self, file: io::Result<Handle>) -> Option<bool> {
-        let made = self.made.as_ref()?;
-        Some(file.is_ok_and(|now| now == *made))
+    fn is_mine(&self, file: &File) -> Option<bool> {
+        let made = self.made?;
+        Some(file.metadata().ok().and_then(|metadata| identity(&metadata)) == Some(made))
     }
 
     /// 書いたものをディスクに残す。ほかのファイルに置き換わっていたら断る。
     fn sync(&self) -> io::Result<()> {
         let file = OpenOptions::new().write(true).open(&self.path)?;
-        file.sync_all()?;
-        // 番号の当てにならない保存先でも、保存はできるようにする。
-        if self.is_mine(Handle::from_file(file)).unwrap_or(true) {
-            Ok(())
+        // 開いたファイル自身の識別を確認してから同期する。パスの再解決による取り違えを避ける。
+        if self.is_mine(&file).unwrap_or(true) {
+            file.sync_all()
         } else {
             Err(io::Error::other(
                 "書いている間に、一時ファイルがほかのファイルに置き換えられました",
@@ -98,7 +112,7 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         // 置き換えた後は、もう無い。ほかのファイルに置き換わっていたら、また確かめられなければ残す。
-        if self.is_mine(Handle::from_path(&self.path)) == Some(true) {
+        if self.made.is_some() && path_identity(&self.path) == self.made {
             let _ = std::fs::remove_file(&self.path);
         }
     }
