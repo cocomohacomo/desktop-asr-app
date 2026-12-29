@@ -26,6 +26,9 @@ const SEARCH: usize = 32_768;
 const MAX_LAG: usize = SEARCH / 2;
 /// 反対の向きの遅れと取り違えないよう、この分だけ前も測る（サンプル）。
 const BEFORE: isize = 1_600;
+/// 本当の遅れが範囲の外にないか、ここまで前を見る（サンプル）。自分の声が会議を通って戻ると、
+/// マイクから見た遅れはこの辺りまで負になる。
+const OUTSIDE: isize = 12_000;
 /// 遅れを測る間隔（区切りの数。0.25 秒）。
 const SEARCH_EVERY: usize = 32;
 /// 遅れを測る帯域（200〜4000 Hz）。
@@ -45,6 +48,13 @@ const HANG: usize = 19;
 const ACTIVE: f32 = 1e-6;
 /// 残りがこの割合（-10 dB）より小さければ、回り込みだけとみなして無音にする。
 const OWN_SHARE: f32 = 0.1;
+/// 学習の歩幅と、回り込みより大きい音（自分の声）が重なっているときの、その下限の割合。
+const STEP: f32 = 0.4;
+const MIN_STEP: f32 = 0.02;
+/// 残りがこの割合（-7 dB）より小さくなったら、フィルターは回り込みを学べている。
+const LEARNED: f32 = 0.2;
+/// 自分の声の戻りを探すのに要る、自分の声の区切りの数（0.4 秒）。消し残りの短い音で取り違えない。
+const OWN_VOICE_HOPS: usize = 50;
 
 type Spectrum = Vec<Complex32>;
 
@@ -61,6 +71,8 @@ struct Path {
     /// 重なったときに乱れた学習を使わない）。
     front: Spectrum,
     back: Spectrum,
+    /// 使うフィルターが回り込みを学べた。以後は、自分の声が重なる間の学習を控える。
+    learned: bool,
     /// 平滑した大きさ: 入力、使うフィルターの残り、学習中のフィルターの残り。
     levels: [f32; 3],
     /// 周波数ごとの、消した分と残りの平滑した大きさ、消した分に対する消し残りの割合。
@@ -85,6 +97,7 @@ impl Path {
             lag: None,
             front: zeros(),
             back: zeros(),
+            learned: false,
             levels: [0.0; 3],
             removed: vec![0.0; BINS],
             remaining: vec![0.0; BINS],
@@ -130,6 +143,7 @@ impl Path {
             self.front.fill(Complex32::ZERO);
             self.back.fill(Complex32::ZERO);
             self.leakage.fill(0.5);
+            self.learned = false;
         }
     }
 
@@ -163,9 +177,23 @@ impl Path {
         #[allow(clippy::cast_precision_loss)]
         let active = power.iter().sum::<f32>() > ACTIVE * (N * BINS / 2 * TAPS) as f32 * 0.1;
         if active {
+            // 引いた分より残りが大きい高さは、自分の声が重なっている。そのまま学ぶとフィルターが乱れ、
+            // 次に相手が話したときに消し残る。
+            let step: Vec<f32> = self
+                .removed
+                .iter()
+                .zip(&self.remaining)
+                .map(|(removed, remaining)| {
+                    if self.learned {
+                        STEP * (removed / remaining.max(1e-9)).clamp(MIN_STEP, 1.0)
+                    } else {
+                        STEP
+                    }
+                })
+                .collect();
             for (x, back) in taps().zip(self.back.chunks_exact_mut(BINS)) {
                 for b in 0..BINS {
-                    back[b] += error[b] * x[b].conj() * (0.4 / power[b]);
+                    back[b] += error[b] * x[b].conj() * (step[b] / power[b]);
                 }
             }
         }
@@ -186,9 +214,11 @@ impl Path {
             self.back.copy_from_slice(&self.front);
             self.levels[2] = front;
         }
+        self.learned |= active && front < input * LEARNED;
         if front > input * 1.1 {
             // かえって大きくなっている。学習し直すまで何もしない。
             self.front.fill(Complex32::ZERO);
+            self.learned = false;
             return true;
         }
         self.suppress(target, &removed, now[0])
@@ -403,10 +433,18 @@ impl EchoRemover {
         }
         self.waiting = false;
         let before = (self.frames.clone(), self.recent_cleaned.clone());
+        // 学習だけの回の終わりの音が、渡す回の始まりに混ざらないよう、待たせている分も戻す。
+        let gates = [0, 1].map(|c| {
+            let path = &self.paths[c];
+            (path.waiting.clone(), path.hang, path.gain)
+        });
         for hop in &held {
             self.render(hop, None);
         }
         (self.frames, self.recent_cleaned) = before;
+        for (path, gate) in self.paths.iter_mut().zip(gates) {
+            (path.waiting, path.hang, path.gain) = gate;
+        }
         for hop in &held {
             self.render(hop, Some(out));
         }
@@ -486,6 +524,10 @@ impl EchoRemover {
         if power(&recent[1 - c]) < ACTIVE || power(&recent[c][span.clone()]) < ACTIVE * 0.01 {
             return;
         }
+        let voiced = |samples: &[f32]| samples.chunks(HOP).filter(|h| power(h) > ACTIVE).count();
+        if c == 1 && voiced(&recent[0]) < OWN_VOICE_HOPS {
+            return;
+        }
         let transform = |mut samples: Vec<f32>| {
             let mut spectrum = self.search_fft.make_output_vec();
             let _ = self.search_fft.process(&mut samples, &mut spectrum);
@@ -546,16 +588,14 @@ const CLEAR: f32 = 8.0;
 fn peak(correlation: &[f32], lags: &std::ops::Range<isize>) -> Option<isize> {
     // 範囲の外にもっと大きい所があれば、そちらが本当の遅れ（反対の向きの回り込み）で、範囲の中は
     // 声の高さの周期によるもの。
-    let wide = -BEFORE..lags.end;
-    let (best, value) = wide
-        .clone()
+    let (best, value) = (-OUTSIDE..lags.end)
         .map(|lag| (lag, at(correlation, lag)))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     let spread = (lags
         .clone()
         .map(|lag| at(correlation, lag).powi(2))
         .sum::<f32>()
-        / wide.len() as f32)
+        / (lags.end + BEFORE) as f32)
         .sqrt();
     (value > spread * CLEAR && lags.contains(&best)).then_some(best)
 }
@@ -651,6 +691,58 @@ mod tests {
         let out = run(&input);
         assert!(level(&out, 1, 6..12) < -70.0, "{}", level(&out, 1, 6..12));
         assert!((level(&out, 0, 1..12) - level(&input, 0, 1..12)).abs() < 1.0);
+    }
+
+    /// 自分が大きく話して相手と重なった後も、相手だけの間のマイクに声を残さない（学習を乱さない）。
+    #[test]
+    fn talking_over_the_far_voice_does_not_spoil_what_was_learned() {
+        let (far, own) = (voice(5, 24), voice(6, 24));
+        // 相手は 10 秒から 1 秒ずつ話して休み、自分は 6〜14 秒に重ねる。回り込みは小さい。
+        let talks = |i: usize| i < 10 * RATE || (i / RATE) % 2 == 0;
+        let there = |i: usize| if talks(i) { far[i] } else { 0.0 };
+        let input: Vec<f32> = (0..24 * RATE)
+            .flat_map(|i| {
+                let mine = if (6 * RATE..14 * RATE).contains(&i) {
+                    own[i]
+                } else {
+                    0.0
+                };
+                let echo = i.checked_sub(400).map_or(0.0, |i| 0.12 * there(i));
+                [mine + echo, there(i)]
+            })
+            .collect();
+        let out = run(&input);
+        assert!(level(&out, 0, 15..23) < -80.0, "{}", level(&out, 0, 15..23));
+        assert!((level(&out, 0, 7..13) - level(&input, 0, 7..13)).abs() < 1.0);
+    }
+
+    /// 自分の声だけが会議から戻るとき、その遅れを「相手の声の回り込み」と取り違えない。
+    #[test]
+    fn returning_own_voice_is_not_taken_for_the_far_voice() {
+        // 似た音が 0.85 秒おきに続く声。戻りの 0.25 秒とは別の所にも山ができる。
+        let (word, other) = (voice(7, 2), voice(8, 14));
+        let own: Vec<f32> = (0..14 * RATE)
+            .map(|i| 0.7 * word[i % 13_600] + 0.7 * other[i])
+            .collect();
+        let input: Vec<f32> = (0..14 * RATE)
+            .flat_map(|i| [own[i], 0.3 * at_time(&own, i, 4_000)])
+            .collect();
+        let mut echo = EchoRemover::new();
+        echo.process(&input, &mut Vec::new());
+        assert_eq!(echo.lags()[0], None);
+    }
+
+    /// 遅れが分かるまで待たせた後も、声の始まりより前に別の所の音を出さない。
+    #[test]
+    fn nothing_is_heard_before_the_first_voice() {
+        let far = voice(9, 6);
+        for echo in [0.0, 0.3] {
+            let input: Vec<f32> = (0..7 * RATE)
+                .flat_map(|i| [echo * at_time(&far, i, RATE + 400), at_time(&far, i, RATE)])
+                .collect();
+            let out = run(&input);
+            assert!(out[..2 * (RATE - N)].iter().all(|x| x.abs() < 1e-3));
+        }
     }
 
     /// 短い音・空・壊れた値でも、長さを変えず、壊れた値を残さない。
