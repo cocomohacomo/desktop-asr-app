@@ -15,6 +15,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int he, uint f);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -88,6 +89,8 @@ function Start-App {
   }
   Start-Sleep 5; $p.Refresh(); $script:h = $p.MainWindowHandle
   [W]::MoveWindow($h, 40, 40, 860, 560, $true) | Out-Null
+  # 最小化から戻すと実行環境の別の窓の後ろになり、マウスがそちらへ当たるので、常に手前に置く。
+  [W]::SetWindowPos($h, [IntPtr]::new(-1), 0, 0, 0, 0, 3) | Out-Null
   [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 2
 }
 # 窓が消えるまでと、録音や認識の片付けを済ませて終わるまでを分けて測る。
