@@ -32,7 +32,7 @@ fn hear(core: &mut Core, event: AsrEvent) {
     core.apply_delivery(Delivery::Event(event));
 }
 
-/// 0〜3 秒が spk_0、3〜6 秒が `second`、6〜10 秒が spk_0（途中で人が替わる発話のつもり）。
+/// 0〜3 秒と 6〜10 秒が話者 0、3〜6 秒が `second`（最後は途中で人が替わる発話のつもり）。
 fn core(second: &str) -> Core {
     let mut core = Core::new(
         TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
