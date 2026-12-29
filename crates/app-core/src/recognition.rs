@@ -440,6 +440,8 @@ pub enum RecognitionInput {
         seconds: f64,
         rest: Box<RecognitionInput>,
     },
+    /// 離れた所の音を、間に無音を挟んで 1 つのセッションで聞かせる（声を比べる）。
+    Joined(Vec<RecognitionInput>),
 }
 
 /// 秒（ライブラリのセッション軸）→ サンプル位置。負は 0、音声長で頭打ち。
@@ -1095,6 +1097,15 @@ impl Core {
         }
         if let Some(rerecognition) = &mut self.recognition.rerecognition {
             rerecognition.finals.push(event.clone());
+            return Vec::new();
+        }
+        if self.recognition.text.speaker.is_running() {
+            let label = event.speaker.as_deref();
+            let label = self
+                .allowed_speaker(label, event.speaker_status.as_deref())
+                .map(str::to_owned);
+            let checks = &mut self.recognition.text.speaker;
+            checks.keep_final(event, label.as_deref());
             return Vec::new();
         }
         if self.recognition.text.keep_final(event) {

@@ -434,6 +434,11 @@ impl Core {
         self.settings.changed = true;
     }
 
+    /// この文書で話者を識別するか。
+    pub(crate) fn recognizes_speakers(&self) -> bool {
+        self.effective().2
+    }
+
     /// 実際に使う英語認識・正文化・話者識別（プロジェクトの上書き、無ければアプリ共通の値）。
     fn effective(&self) -> (bool, bool, bool) {
         let project = &self.project.settings;

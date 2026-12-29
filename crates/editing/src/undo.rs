@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use domain::{DomainError, DomainResult, ErrorKind, Segment, TranscriptDocument};
+use domain::{DomainError, DomainResult, ErrorKind, Segment, SegmentId, TranscriptDocument};
 
 use crate::change::DocumentChange;
 
@@ -152,6 +152,16 @@ impl<X: HeapSize> UndoHistory<X> {
         // 文書が変わったので、この単位から後の位置はどれも前と違う位置になる。
         self.renumber(index);
         true
+    }
+
+    /// 発話 `id` を最後に作った・変えた単位の、文書の外の変更。[`Self::amend_segment`] で差し替えた
+    /// 中身と一緒に戻すものを足す。
+    pub fn extra_of_mut(&mut self, id: SegmentId) -> Option<&mut X> {
+        self.undo
+            .iter_mut()
+            .rev()
+            .find(|e| e.change.segments_after().any(|s| s == id))
+            .map(|e| &mut e.extra)
     }
 
     /// 利用者の操作でない変更（裏の再認識の結果など）を1単位で記録する。`replaced` は差し替えた発話

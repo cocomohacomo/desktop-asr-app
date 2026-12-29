@@ -2,12 +2,14 @@
 //!
 //! 音声は先頭から順に、最後のサンプルまで渡す。どこまで渡すかは入力の範囲と `proceed` だけで決まる。
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use audio::AudioSource;
 use contract::{CoreEvent, NoticeLevel};
 
 use crate::recognition::{RecognitionInput, Recognizer};
+use crate::speaker_check::GAP_SECONDS;
 
 /// 渡した音声の中の、壊れて読めなかった所（無音として渡した）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,9 +94,54 @@ pub(crate) fn supply(
         recognizer.new_session()?;
         input
     };
+    let RecognitionInput::Joined(parts) = input else {
+        return supply_part(recognizer, input, 0, meeting, proceed, progress);
+    };
+    let (done, stopped) = (Cell::new(0), Cell::new(false));
+    let mut damage = Damage::default();
+    for (index, part) in parts.iter().enumerate() {
+        let before = done.get();
+        let gap = if index == 0 { 0 } else { GAP_SECONDS };
+        let part = supply_part(
+            recognizer,
+            part,
+            gap,
+            meeting,
+            &mut |length| {
+                stopped.set(stopped.get() || !proceed(length));
+                !stopped.get()
+            },
+            &|fed| {
+                done.set(before + fed);
+                progress(before + fed);
+            },
+        )?;
+        damage.rate = part.rate;
+        damage.ranges.extend(part.ranges);
+        if stopped.get() {
+            break;
+        }
+    }
+    Ok(damage)
+}
+
+/// 続きの指定の無い 1 つの入力を、`gap` 秒の無音の後に渡す。
+fn supply_part(
+    recognizer: &dyn Recognizer,
+    input: &RecognitionInput,
+    gap: usize,
+    meeting: bool,
+    proceed: &mut dyn FnMut(Duration) -> bool,
+    progress: &dyn Fn(u64),
+) -> Result<Damage, String> {
     match input {
-        RecognitionInput::Continued { .. } => Err("音声の続きの指定が重なっています。".into()),
+        RecognitionInput::Continued { .. } | RecognitionInput::Joined(_) => {
+            Err("音声の続きの指定が重なっています。".into())
+        }
         RecognitionInput::Samples(samples) => {
+            if gap > 0 {
+                recognizer.feed(vec![0.0; gap * asr_adapter::SAMPLE_RATE])?;
+            }
             let mut done = 0;
             for piece in samples.chunks(asr_adapter::SAMPLE_RATE) {
                 #[allow(clippy::cast_precision_loss)]
@@ -110,7 +157,7 @@ pub(crate) fn supply(
         }
         RecognitionInput::File(source) => supply_file(
             recognizer,
-            source,
+            (source, gap),
             (0, u64::MAX),
             meeting,
             proceed,
@@ -118,7 +165,7 @@ pub(crate) fn supply(
         ),
         RecognitionInput::FileRange { source, start, end } => supply_file(
             recognizer,
-            source,
+            (source, gap),
             (*start, *end),
             meeting,
             proceed,
@@ -127,10 +174,10 @@ pub(crate) fn supply(
     }
 }
 
-/// 音声ファイルの `start..end`（元の音声のフレーム）を 16 kHz へ変換しながら渡す。
+/// 音声ファイルの `start..end`（元の音声のフレーム）を、`gap` 秒の無音の後に、16 kHz へ変換しながら渡す。
 fn supply_file(
     recognizer: &dyn Recognizer,
-    source: &AudioSource,
+    (source, gap): (&AudioSource, usize),
     (start, end): (u64, u64),
     meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
@@ -139,6 +186,13 @@ fn supply_file(
     let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
     let rate = reader.sample_rate();
     let mut feeder = FileFeeder::new(recognizer, rate, reader.channels(), meeting)?;
+    if gap > 0 {
+        let channels = usize::from(feeder.converter.output_channels());
+        feeder.deliver(
+            recognizer,
+            vec![0.0; gap * asr_adapter::SAMPLE_RATE * channels],
+        )?;
+    }
     let (mut position, mut raw) = (start, Vec::new());
     if start > 0 && feeder.echo.is_some() {
         // 途中からでは回り込みの遅れが分からないので、少し前から聞かせておく。
@@ -413,6 +467,12 @@ mod tests {
             (RecognitionInput::File(source.clone()), 52_800, 145_530),
             (range(44_100, 88_200), 16_000, 44_100),
             (continued, 36_800, 101_430),
+            // つなぐ音の間に 1 秒の無音が入る。
+            (
+                RecognitionInput::Joined(vec![range(0, 44_100), range(88_200, 132_300)]),
+                48_000,
+                88_200,
+            ),
         ] {
             let seen = Seen {
                 keeps: false,

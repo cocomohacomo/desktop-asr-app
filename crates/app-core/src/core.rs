@@ -719,22 +719,31 @@ impl Core {
                 base_doc_revision,
                 target,
                 speaker_id: speaker,
-            } => self.edit(*base_doc_revision, "話者の変更", |doc, _| {
-                let speaker = speaker.as_ref().map(speaker_id).transpose()?;
-                let result = match target {
-                    AssignSpeakerTarget::Segments { segment_ids } => {
-                        let targets = segment_ids
-                            .iter()
-                            .map(segment_id)
-                            .collect::<DomainResult<Vec<_>>>()?;
-                        structure::assign_speaker(doc, &targets, speaker)?
-                    }
-                    AssignSpeakerTarget::SpanAt { at } => {
-                        structure::assign_speaker_to_span_at(doc, position(at)?, speaker)?
-                    }
-                };
-                Ok(result.document)
-            }),
+            } => {
+                let mut chosen = Vec::new();
+                let outcome = self.edit(*base_doc_revision, "話者の変更", |doc, _| {
+                    let speaker = speaker.as_ref().map(speaker_id).transpose()?;
+                    let result = match target {
+                        AssignSpeakerTarget::Segments { segment_ids } => {
+                            let targets = segment_ids
+                                .iter()
+                                .map(segment_id)
+                                .collect::<DomainResult<Vec<_>>>()?;
+                            chosen.clone_from(&targets);
+                            structure::assign_speaker(doc, &targets, speaker)?
+                        }
+                        AssignSpeakerTarget::SpanAt { at } => {
+                            chosen.push(position(at)?.segment);
+                            structure::assign_speaker_to_span_at(doc, position(at)?, speaker)?
+                        }
+                    };
+                    Ok(result.document)
+                });
+                if outcome.0 == CommandResult::Accepted {
+                    self.recognition.text.speaker.choose(chosen);
+                }
+                outcome
+            }
             Command::Undo | Command::Redo if self.saving_rejection().is_some() => {
                 (self.saving_rejection().expect("確認済み"), Vec::new())
             }

@@ -48,6 +48,7 @@ mod rerecognition;
 pub mod resources;
 mod settings;
 mod settings_file;
+mod speaker_check;
 mod speaker_fix;
 mod speakers;
 

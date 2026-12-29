@@ -58,6 +58,14 @@ impl SpokenFinals {
         });
     }
 
+    /// 話者 ID の付いた声と、その区間（秒）。Web会議のマイクの声は含めない。
+    pub(crate) fn voices(&self) -> impl Iterator<Item = (&str, (f64, f64))> {
+        self.finals.iter().filter_map(|f| {
+            let label = f.label.as_deref().filter(|l| *l != MICROPHONE_SPEAKER)?;
+            Some((label, f.span))
+        })
+    }
+
     pub(crate) fn channel_of(&self, segment: SegmentId) -> Option<i32> {
         self.finals
             .iter()
@@ -132,6 +140,9 @@ impl SpokenFinals {
 impl Core {
     /// 付け直しの 1 件。まとまりの最後が届いたら、変わった分をまとめて反映する。
     pub(crate) fn apply_relabel(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
+        if self.current_job().is_some() && self.recognition.text.speaker.keep_relabel(event) {
+            return Vec::new();
+        }
         if self.current_job().is_none()
             || self.recognition.rerecognition.is_some()
             || self.recognition.text.is_running()

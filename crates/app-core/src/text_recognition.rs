@@ -10,6 +10,7 @@
 //! - 選んだ範囲: 本文で選んだ文字に当たる音を認識し直し、選んだ文字だけを差し替える。発話をまたげば
 //!   発話ごとに認識し、全部そろってから 1 回で反映する。
 //! - どちらも発話 ID・時間範囲・話者・印を変えない（キャレットと画面の表示位置が動かない）。
+//! - 分けた発話の話者は、文字の再認識がすべて済んでから声で判定する（`speaker_check`）。
 //! - 待つ間に利用者が直した・元に戻した発話の結果は捨てる。空の結果・失敗では元の文字を残す。
 
 use std::collections::{HashMap, VecDeque};
@@ -30,6 +31,7 @@ use asr_adapter::{AsrEvent, MICROPHONE_SPEAKER};
 use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id, speaker_id};
 use crate::recognition::{EngineAvailability, StartedJob};
 use crate::rerecognition::recognized;
+use crate::speaker_check::SpeakerChecks;
 use crate::text_match::unchanged;
 use crate::text_stage::{key, moved_starts};
 
@@ -53,6 +55,8 @@ pub(crate) struct TextRecognitions {
     /// 手で直した文字を残したことを、この文書で知らせた（続けて区切るたびには知らせない）。
     told_kept: bool,
     originals: Originals,
+    /// 分けた発話の話者の判定（文字の再認識が済んでから行う）。
+    pub(crate) speaker: SpeakerChecks,
 }
 
 /// 手で直した発話の、直す前の文字。発話を分けたときに、直していない側を見分けるために使う。
@@ -180,7 +184,7 @@ struct Running {
 
 impl TextRecognitions {
     pub(crate) fn is_running(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || self.speaker.is_running()
     }
 
     /// 裏で動いている（利用者が始めた認識・録音に順番を譲る）。
@@ -189,7 +193,8 @@ impl TextRecognitions {
     }
 
     pub(crate) fn has_next(&self) -> bool {
-        !self.is_running() && (self.selection.is_some() || !self.waiting.is_empty())
+        !self.is_running()
+            && (self.selection.is_some() || !self.waiting.is_empty() || self.speaker.has_next())
     }
 
     /// 別の文書になった。
@@ -198,6 +203,7 @@ impl TextRecognitions {
         self.replaced.clear();
         self.told_kept = false;
         self.originals.clear();
+        self.speaker.clear();
     }
 
     /// 実行中なら Final を預かる。
@@ -465,7 +471,10 @@ impl Core {
         let right = segments
             .iter()
             .position(|s| s.range().start() == boundary)?;
-        let sides = &segments[right.saturating_sub(1)..=right];
+        let sides = segments[right.saturating_sub(1)..=right].to_vec();
+        if let [left, right] = &sides[..] {
+            self.queue_speaker_check(before, left, right);
+        }
         let kept = sides.iter().any(|s| is_checked(s));
         let sides: Vec<_> = sides
             .iter()
@@ -494,6 +503,7 @@ impl Core {
 
     /// 直した発話の、直す前の文字を覚える。
     pub(crate) fn remember_originals(&mut self, change: &DocumentChange) {
+        self.recognition.text.speaker.carry_chosen(change);
         let blocks = change.segment_blocks.iter();
         for (old, new) in blocks.flat_map(|b| {
             let same = |new: &Arc<Segment>| b.before.iter().find(|old| old.id() == new.id());
@@ -867,9 +877,13 @@ impl Core {
         {
             return None;
         }
-        let target = match &mut self.recognition.text.selection {
-            Some(selection) => selection.rest.pop_front()?,
-            None => self.next_split_target()?,
+        let target = if let Some(selection) = &mut self.recognition.text.selection {
+            selection.rest.pop_front()?
+        } else if let Some(target) = self.next_split_target() {
+            target
+        } else {
+            let (job, input) = self.start_speaker_check()?;
+            return Some((job, input, vec![self.refresh_view()]));
         };
         let audio = self.recognition.audio.as_ref()?;
         let samples = audio.input_range(target.input.start().0, target.input.end().0);
@@ -967,7 +981,7 @@ impl Core {
     /// 1 つの発話の再認識の終了。
     pub(crate) fn finish_text_recognition(&mut self, error: Option<String>) -> Vec<CoreEvent> {
         let Some(running) = self.recognition.text.running.take() else {
-            return Vec::new();
+            return self.finish_speaker_check(error);
         };
         let cancelled = self.recognition.job.take().is_some_and(|j| j.cancelling);
         let selecting = self.recognition.text.selection.is_some();
@@ -1133,11 +1147,7 @@ impl Core {
             }
             core.commit(document)
         });
-        let replaced = &mut self.recognition.text.replaced;
-        replaced.extend(results.iter().cloned());
-        while replaced.len() > KEPT_REPLACED {
-            replaced.pop_front();
-        }
+        self.remember_replaced(results.iter().cloned());
         events.push(CoreEvent::FinalCommitted {
             doc_revision: self.revision(),
             segment_ids: results
@@ -1148,8 +1158,16 @@ impl Core {
         events
     }
 
+    pub(crate) fn remember_replaced(&mut self, results: impl IntoIterator<Item = Replaced>) {
+        let replaced = &mut self.recognition.text.replaced;
+        replaced.extend(results);
+        while replaced.len() > KEPT_REPLACED {
+            replaced.pop_front();
+        }
+    }
+
     /// 発話（同じ `Arc`）を差し替えた文書。1 つでも変わっていれば `None`。
-    fn with_replaced(&self, results: &[Replaced]) -> Option<TranscriptDocument> {
+    pub(crate) fn with_replaced(&self, results: &[Replaced]) -> Option<TranscriptDocument> {
         let document = self.document();
         let mut segments = document.segments().to_vec();
         for (old, new) in results {
