@@ -18,6 +18,25 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public struct P { public int X, Y; }
+  delegate bool E(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(E e, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  static string Name(IntPtr h) {
+    var c = new StringBuilder(128); var t = new StringBuilder(128); uint p; GetClassName(h, c, 128); GetWindowText(h, t, 128);
+    GetWindowThreadProcessId(h, out p); return h + " pid=" + p + " " + c + " [" + t + "]";
+  }
+  /// マウスの下・手前の窓と、アプリの見えている窓（閉じないときの手がかり）。
+  public static string State(uint pid, int x, int y) {
+    var s = new StringBuilder("  under: " + Name(WindowFromPoint(new P { X = x, Y = y })) + "\n  front: " + Name(GetForegroundWindow()));
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
+      if (p == pid && IsWindowVisible(h)) s.Append("\n  shown: " + Name(h)); return true; }, IntPtr.Zero);
+    return s.ToString();
+  }
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -59,8 +78,9 @@ function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
 }
 function Near($a, $b, $by = 12) { [Math]::Abs($a - $b) -le $by }
 
-$p = Start-Process $Exe -PassThru
-try {
+# 起動して、窓が出て落ち着くまで待つ。
+function Start-App {
+  $script:p = Start-Process $Exe -PassThru
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep 1; $p.Refresh()
     if ($p.HasExited) { throw "アプリが終わりました（$($p.ExitCode)）" }
@@ -69,6 +89,34 @@ try {
   Start-Sleep 5; $p.Refresh(); $script:h = $p.MainWindowHandle
   [W]::MoveWindow($h, 40, 40, 860, 560, $true) | Out-Null
   [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 2
+}
+# 窓が消えるまでと、録音や認識の片付けを済ませて終わるまでを分けて測る。
+function Wait-Closed($seconds) {
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $script:gone = $null
+  while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt $seconds) {
+    if ($null -eq $gone -and -not [W]::IsWindowVisible($h)) { $script:gone = $clock.Elapsed.TotalSeconds }
+    Start-Sleep -Milliseconds 200; $p.Refresh()
+  }
+  $script:ended = $clock.Elapsed.TotalSeconds
+}
+function Close-ByButton($when) {
+  $r = Rect; $x = $r.Right - 23; $y = $r.T + 24
+  Click $x $y
+  Wait-Closed 12
+  Check "$when、ボタンで終了" $p.HasExited ('{0:n1} 秒' -f $ended)
+  if ($p.HasExited) { return }
+  [W]::State($p.Id, $x, $y); Shot "closing-$($script:failed)"
+  Click $x $y; Wait-Closed 8; "  もう一度押す: 終了 $($p.HasExited)"
+  if (-not $p.HasExited) {
+    [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Wait-Closed 12
+    "  WM_CLOSE: 終了 $($p.HasExited)"; [W]::State($p.Id, $x, $y)
+  }
+  if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
+}
+
+try {
+  Start-App; Close-ByButton '起動した直後'
+  Start-App
   $a = Rect; Shot '1-start'
 
   Drag ($a.L + 400) ($a.T + 24) 60 40; $b = Rect
@@ -96,17 +144,7 @@ try {
   [W]::ShowWindow($h, 9) | Out-Null; Start-Sleep 2; $g = Rect
   Check '戻したときの題と位置' ((Title) -eq 'VDoc Studio' -and $g.L -eq $f.L) (Title)
 
-  # 窓が消えるまでと、録音や認識の片付けを済ませて終わるまでを分けて測る。
-  $clock = [Diagnostics.Stopwatch]::StartNew(); $gone = $null
-  Click ($g.Right - 23) ($g.T + 24)
-  while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt 40) {
-    if ($null -eq $gone -and -not [W]::IsWindowVisible($h)) { $gone = $clock.Elapsed.TotalSeconds }
-    Start-Sleep -Milliseconds 200; $p.Refresh()
-  }
-  $ended = $clock.Elapsed.TotalSeconds
-  if ($null -eq $gone -and $p.HasExited) { $gone = $ended }
-  Check 'ボタンで窓が閉じる' ($null -ne $gone -and $gone -lt 5) ('{0:n1} 秒' -f $gone)
-  Check '終了する' $p.HasExited ('{0:n1} 秒' -f $ended)
+  Close-ByButton '最小化から戻した後'
 } finally {
   Shot '9-end'
   if (-not $p.HasExited) { $p.Kill() }

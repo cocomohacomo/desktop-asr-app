@@ -15,7 +15,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-use crate::hung_page;
+use crate::{applog, hung_page};
 
 /// 主のウィンドウ。
 pub const MAIN: &str = "main";
@@ -90,6 +90,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let guard = app.state::<CloseGuard>();
             if guard.active.load(Ordering::Acquire) && !guard.confirmed.load(Ordering::Acquire) {
                 api.prevent_close();
+                applog::log("閉じる操作: 画面に確認を頼みます");
                 let _ = app.emit_to(MAIN, CLOSE_REQUESTED, ());
                 // 画面が固まっていて受け取れないときは、本体が確認する。
                 hung_page::close_requested(app);
