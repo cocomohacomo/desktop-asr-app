@@ -22,6 +22,11 @@
   text-overflow: ellipsis;
 }
 
+/* 短い状態の名前は、長い案内に押されても切らない。 */
+.fixed {
+  flex-shrink: 0;
+}
+
 .spacer {
   flex: 1 1 auto;
 }

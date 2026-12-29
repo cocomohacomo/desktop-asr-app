@@ -38,7 +38,7 @@ function Shot($name) {
   [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$Out\$name.png")
 }
-function Click($x, $y, $times = 1) {
+function Click([int]$x, [int]$y, [int]$times = 1) {
   [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300
   for ($i = 0; $i -lt $times; $i++) {
     [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
@@ -46,7 +46,7 @@ function Click($x, $y, $times = 1) {
   }
   Start-Sleep -Milliseconds 1200
 }
-function Drag($x, $y, $dx, $dy) {
+function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
   [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 400
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   for ($i = 1; $i -le 20; $i++) {

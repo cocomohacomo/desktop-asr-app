@@ -156,7 +156,9 @@ export function StatusBar({
   return (
     <div className={styles.bar} role="status">
       <span
-        className={[styles.item, recording ? styles.recording : ""].join(" ")}
+        className={[styles.item, styles.fixed, recording ? styles.recording : ""].join(
+          " ",
+        )}
       >
         {recording ? (
           <Mic size={16} aria-hidden />
@@ -176,7 +178,9 @@ export function StatusBar({
         </span>
       )}
       {device && <span className={styles.item}>{device}</span>}
-      <span className={styles.item}>{asrLabel(status)}</span>
+      <span className={[styles.item, styles.fixed].join(" ")}>
+        {asrLabel(status)}
+      </span>
       {batch && <span className={styles.item}>{batch}</span>}
       {offlineEngine && <span className={styles.item}>{offlineEngine}</span>}
       <span className={styles.spacer} />
