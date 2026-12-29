@@ -193,6 +193,15 @@ fn input_mode(mode: contract::RecognitionMode) -> &'static str {
     }
 }
 
+/// 左右を分けて認識するとき、話者を声で決めるか（`channel_diarization`）。
+///
+/// 自動なら声で決める。Web会議の PC の音には何人もの声が入り、「チャンネル = 話者」では 1 人に
+/// まとまるため。「1 人 1 マイク」を選んだときはチャンネルで決める。ライブラリの既定は版で違う
+/// （`85217f9` から声）ので、どちらも明示する。
+fn speakers_by_voice(mode: contract::RecognitionMode) -> bool {
+    mode != contract::RecognitionMode::Separate
+}
+
 impl EngineFactory for LiveEngines {
     fn english_unavailable(&self) -> Option<String> {
         self.english.as_ref().err().cloned()
@@ -331,12 +340,11 @@ impl LiveEngines {
         options
             .extra
             .push(("input_mode".into(), input_mode(config.mode).into()));
-        // 自動で左右を分けて認識するとき、話者は声で決める。Web会議の PC の音には何人もの声が入り、
-        // 「チャンネル = 話者」では 1 人にまとまるため。「1 人 1 マイク」を選んだときはチャンネルで決める。
-        if options.diarization && config.mode == contract::RecognitionMode::Auto {
-            options
-                .extra
-                .push(("channel_diarization".into(), "1".into()));
+        if options.diarization {
+            options.extra.push((
+                "channel_diarization".into(),
+                u8::from(speakers_by_voice(config.mode)).to_string(),
+            ));
         }
         options
             .extra
@@ -1057,6 +1065,14 @@ mod tests {
             "Struct"
         );
         assert_eq!(variant_name(&contract::Command::Undo), "Undo");
+    }
+
+    #[test]
+    fn 一人一マイクだけチャンネルで話者を決める() {
+        use contract::RecognitionMode::{Auto, Mix, Separate};
+        assert!(super::speakers_by_voice(Auto));
+        assert!(super::speakers_by_voice(Mix));
+        assert!(!super::speakers_by_voice(Separate));
     }
 
     #[test]

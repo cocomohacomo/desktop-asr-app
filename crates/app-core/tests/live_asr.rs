@@ -486,10 +486,12 @@ fn settings_reach_the_real_engine() {
         CommandResult::Accepted
     );
     wait(&|s| s.engine == SettingsApply::Applying);
-    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    // 作り直した後もホットワードは反映し直される。エンジンとどちらが先に済むかは決まらない。
+    let settings = wait(&|s| {
+        s.engine != SettingsApply::Applying && s.hotwords_apply != SettingsApply::Applying
+    });
     assert_eq!(settings.engine, SettingsApply::Applied);
-    // 作り直した後もホットワードは反映し直される。
-    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied);
+    assert_eq!(settings.hotwords_apply, SettingsApply::Applied);
     assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
 
     // 作り直したエンジンで認識できる。
