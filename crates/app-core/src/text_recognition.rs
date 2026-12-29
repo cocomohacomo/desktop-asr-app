@@ -456,18 +456,15 @@ impl Core {
             return None;
         }
         let document = self.document();
-        let Some(boundary) = document
+        let boundary = document
             .chunks()
             .windows(2)
             .find(|w| w.iter().all(|c| before.chunk(c.id).is_none()))
-            .map(|w| w[1].range.start())
-        else {
-            return None;
-        };
+            .map(|w| w[1].range.start())?;
         let segments = document.segments();
-        let Some(right) = segments.iter().position(|s| s.range().start() == boundary) else {
-            return None;
-        };
+        let right = segments
+            .iter()
+            .position(|s| s.range().start() == boundary)?;
         let sides = &segments[right.saturating_sub(1)..=right];
         let kept = sides.iter().any(|s| is_checked(s));
         let sides: Vec<_> = sides
