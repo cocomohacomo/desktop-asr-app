@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   anchoredScroll,
   bandColor,
+  bandLanes,
+  formatClockTick,
   clampZoom,
   loadTimelineZoom,
   pxPerSecond,
@@ -349,5 +351,27 @@ describe("キーで動かすチャンクの端", () => {
     expect(chunkIndexAt(chunks, 100)).toBe(1);
     expect(chunkIndexAt(chunks, 240)).toBe(2);
     expect(chunkIndexAt([], 0)).toBe(-1);
+  });
+});
+
+describe("録音時刻と帯の列", () => {
+  it("時刻の目盛りは日をまたぐと 0 時から数える", () => {
+    expect(formatClockTick(36_000, 15)).toBe("10:00:00");
+    expect(formatClockTick(86_400 + 61, 1)).toBe("00:01:01");
+    expect(formatClockTick(36_000.5, 0.5)).toBe("10:00:00.5");
+  });
+  it("同じ時間に話している発話だけを左右に分ける", () => {
+    const at = (id: string, start: number, end: number) => ({ id, start, end });
+    const lanes = bandLanes(
+      [at("a", 0, 100), at("b", 50, 120), at("c", 119, 200), at("d", 200, 300), at("e", 310, 400)],
+      100,
+    );
+    // b と c の重なりは 0.1 秒に満たないので、分けない。
+    expect(Object.fromEntries(lanes)).toEqual({ a: 0, b: 1 });
+  });
+  it("長い発話の間の短い発話は、すべて反対の列に置く", () => {
+    const list = [["a", 0, 1000], ["b", 100, 200], ["c", 300, 400]] as const;
+    const lanes = bandLanes(list.map(([id, start, end]) => ({ id, start, end })), 100);
+    expect(Object.fromEntries(lanes)).toEqual({ a: 0, b: 1, c: 1 });
   });
 });

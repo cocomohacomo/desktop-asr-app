@@ -69,6 +69,43 @@ export function formatTick(seconds: number, step: number): string {
   return `${base}.${tenth}`;
 }
 
+/** 時刻の目盛り（`14:05:30`）。`seconds` は 0 時からの秒で、日をまたいだら 0 時から数え直す。 */
+export function formatClockTick(seconds: number, step: number): string {
+  const day = ((seconds % 86_400) + 86_400) % 86_400;
+  const whole = Math.floor(day + 1e-6);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const base = [Math.floor(whole / 3600) % 24, Math.floor((whole % 3600) / 60), whole % 60].map(two).join(":");
+  return step >= 1 ? base : `${base}.${Math.round((day - whole) * 10) % 10}`;
+}
+
+/** 発話の区切りの前後は少し重なることがあるので、これより長く重なったときだけ列を分ける（秒）。 */
+const LANE_OVERLAP_SEC = 0.1;
+
+/**
+ * 同じ時間に話している発話（Web会議の自分と相手など）を、左右 2 列に分ける。1 列に重ねると、下の帯が
+ * 隠れて押せない。重ならない発話は入れない（帯の幅いっぱいに出す）。発話は開始順。
+ */
+export function bandLanes(
+  segments: readonly Pick<SegmentView, "id" | "start" | "end">[],
+  rate: number,
+): Map<string, 0 | 1> {
+  const lanes = new Map<string, 0 | 1>();
+  const margin = LANE_OVERLAP_SEC * rate;
+  /** 列ごとの、いちばん後まで続く発話。 */
+  const last: [typeof segments[number] | null, typeof segments[number] | null] = [null, null];
+  for (const segment of segments) {
+    const busy = (lane: 0 | 1) => last[lane] !== null && last[lane].end - segment.start > margin;
+    const lane = busy(0) && !busy(1) ? 1 : 0;
+    const other = last[lane === 0 ? 1 : 0];
+    if (busy(lane === 0 ? 1 : 0) && other) {
+      lanes.set(segment.id, lane);
+      if (!lanes.has(other.id)) lanes.set(other.id, lane === 0 ? 1 : 0);
+    }
+    if (!last[lane] || segment.end >= last[lane].end) last[lane] = segment;
+  }
+  return lanes;
+}
+
 /** 話者の色番号（1〜9。話者メニューの番号と Alt+数字に対応）。10 人目からは 9 色を繰り返す。 */
 export function speakerColorIndex(
   speakers: readonly Pick<SpeakerView, "id">[],

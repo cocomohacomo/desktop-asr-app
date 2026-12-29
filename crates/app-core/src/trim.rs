@@ -18,6 +18,15 @@ impl Core {
         self.trim
     }
 
+    /// 保存で音声の頭から切り取る長さ（秒。録音開始時刻をその分だけ遅らせる）。
+    pub(crate) fn trimmed_head(&self) -> u64 {
+        let rate = self.recognition.audio.as_ref().map(|a| a.sample_rate);
+        self.trim.zip(rate).map_or(0, |(keep, rate)| {
+            let rate = u64::from(rate).max(1);
+            (keep.start().0 + rate / 2) / rate
+        })
+    }
+
     /// 切り取りを保存していないので、今の音声の全体を使う操作は断る。
     pub(crate) fn trim_rejection(&self) -> Option<CommandResult> {
         let pending = self.trim.is_some();

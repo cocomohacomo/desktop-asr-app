@@ -14,7 +14,8 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 12px 0 24px;
+  padding: 12px 0 var(--under-player, 24px);
+  scroll-padding-bottom: var(--under-player, 0);
   background: var(--bg-panel);
   font-family: var(--type-body);
   font-size: var(--type-body-size);

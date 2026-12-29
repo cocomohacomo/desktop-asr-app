@@ -39,6 +39,7 @@ import { runSaveFlow } from "./saveFlow.ts";
 import { chooseSaveAsPath, trimSaveResult } from "./trimSave.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
+import { useRecordingStart } from "./useRecordingStart.ts";
 import { useWindowFrame, WindowFrameContext } from "./windowFrame.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
@@ -119,6 +120,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     if (!started) return;
     setScreen((current) => (current === "home" ? "editor" : current));
   }, [recordingState]);
+  useRecordingStart(session, recordingState);
   // 主のウィンドウを閉じる前の確認（録音中・未保存・バッチの残り）。
   const [closeReasons, setCloseReasons] = useState<string[] | null>(null);
   const [closeBusy, setCloseBusy] = useState(false);
@@ -236,6 +238,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     return result;
   };
   const [asrSettingsRequest, setAsrSettingsRequest] = useState(0);
+  const [projectInfoRequest, setProjectInfoRequest] = useState(0);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");
   const [returnScreen, setReturnScreen] = useState<Screen>("home");
   const [unsavedResolver, setUnsavedResolver] = useState<
@@ -636,7 +639,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   const newProject = () => {
     void runGuarded({ type: "NewProject" }).then((result) => {
-      if (result.status === "accepted") setScreen("editor");
+      if (result.status !== "accepted") return;
+      setScreen("editor");
+      setProjectInfoRequest((n) => n + 1);
     });
   };
   const importMedia = (kind: MediaKind) => {
@@ -801,6 +806,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
+          projectInfoRequest={projectInfoRequest}
           onStartRecording={() => afterDrafts(startRecording)}
           onReserve={canReserve ? () => setReserveOpen(true) : undefined}
           reservationChip={reservationChip}

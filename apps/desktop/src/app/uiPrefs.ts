@@ -11,6 +11,7 @@ import {
   parseCommandChoices,
   parseQuickLayout,
   parseSideItems,
+  QUICK_REV,
   SIDE_PANELS,
   type CommandChoices,
   type QuickLayout,
@@ -57,8 +58,11 @@ export interface SubtitlePrefs {
 }
 
 export interface SideMenuPrefs {
-  /** パネルを開いているか（既定は折りたたみ）。 */
+  /** ピン留めしたパネルを開いているか。ピン留めしていないときは、マウスを載せている間だけ出す。 */
   open: boolean;
+  pinned: boolean;
+  /** パネルの幅（px）。 */
+  width: number;
   /** 最後に見ていた見出し。 */
   tab: SidePanelTab;
 }
@@ -78,12 +82,15 @@ export interface UiPrefs {
   subtitle: SubtitlePrefs;
   /** クイックメニュー（タイトルバー）の割り付け。 */
   quick: QuickLayout;
+  quickRev: number;
   /** サイドメニューに並べるもの。 */
   side: readonly SideItemId[];
   /** サイドメニューのパネルの開閉。 */
   sideMenu: SideMenuPrefs;
   /** 再生ツールバーのボタンのうち、出す・隠すを既定から変えたもの。 */
   commands: CommandChoices;
+  /** タイムラインの目盛りを、実際の時刻（録音時刻）で出す。 */
+  timelineClock: boolean;
   /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
   focusMode: boolean;
 }
@@ -100,12 +107,16 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
   quick: DEFAULT_QUICK,
+  quickRev: QUICK_REV,
   side: DEFAULT_SIDE,
-  sideMenu: { open: false, tab: "segment" },
+  sideMenu: { open: false, pinned: false, width: 304, tab: "segment" },
   commands: {},
+  timelineClock: false,
   focusMode: false,
 };
 
+export const SIDE_WIDTH_MIN = 240;
+export const SIDE_WIDTH_MAX = 640;
 export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
 /** アイコンの大きさ。`scale` は「小」に対する倍率。 */
@@ -194,14 +205,19 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
-    quick: parseQuickLayout(v.quick),
+    quick: parseQuickLayout(v.quick, v.quickRev ?? 1),
+    quickRev: QUICK_REV,
     side: parseSideItems(v.side),
     // 以前の `panel`（既定が開いた状態）は引き継がない。
     sideMenu: {
       open: bool(p.open, d.sideMenu.open),
+      // ピン留めができる前に開いたままにしていた人は、開いたままにする。
+      pinned: bool(p.pinned, bool(p.open, d.sideMenu.pinned)),
+      width: Math.round(num(p.width, SIDE_WIDTH_MIN, SIDE_WIDTH_MAX, d.sideMenu.width)),
       tab: oneOf(p.tab, SIDE_PANELS.map((t) => t.id), d.sideMenu.tab),
     },
     commands: parseCommandChoices(v.commands),
+    timelineClock: bool(v.timelineClock, d.timelineClock),
     focusMode: bool(v.focusMode, d.focusMode),
   };
 }

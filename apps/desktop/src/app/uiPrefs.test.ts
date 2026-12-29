@@ -35,6 +35,26 @@ describe("parseUiPrefs", () => {
     expect(scale('{"buttonSize":"huge","iconSize":"small"}')).toBe("1.5");
   });
 
+  it("前の既定のままのクイックメニューだけを、新しい既定へ移す", () => {
+    const old = {
+      left: ["home", "save", "undo", "redo", "copyAll"],
+      center: ["documentName", "projectInfo", "saveState"],
+      right: ["findInText", "exportText", "openSettings"],
+    };
+    const center = (saved: unknown) => parseUiPrefs(JSON.stringify(saved)).quick.center;
+    expect(center({ quick: old })).toEqual(["documentName", "saveState"]);
+    expect(center({ quick: { ...old, left: ["home"] } })).toEqual(old.center);
+    // 新しい既定になった後に、自分で戻した割り付けは変えない。
+    expect(center({ quick: old, quickRev: 2 })).toEqual(old.center);
+  });
+
+  it("開いたままにしていたサイドメニューは、ピン留めにする", () => {
+    const menu = (saved: unknown) => parseUiPrefs(JSON.stringify({ sideMenu: saved })).sideMenu;
+    expect(menu({ open: true })).toMatchObject({ open: true, pinned: true, width: 304 });
+    expect(menu({ open: false })).toMatchObject({ pinned: false });
+    expect(menu({ open: true, pinned: false, width: 9999 })).toMatchObject({ pinned: false, width: 640 });
+  });
+
   it("テーマは明るさに合わせて選ぶ", () => {
     const dark = appearanceAttrs({ ...DEFAULT_UI_PREFS, themeMode: "dark", darkTheme: "midnight" }, false);
     expect(dark).toMatchObject({ theme: "dark", palette: "midnight" });

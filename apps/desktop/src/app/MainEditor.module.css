@@ -16,9 +16,8 @@
   min-height: 0;
 }
 
-/* 左の列: タイムラインと本文、その下に再生ツールバー。サイドメニューはこの列の横で下まで届く。 */
+/* 左の列: タイムラインと本文。サイドメニューはこの列の横で下まで届く。 */
 .column {
-  container: editor-column / inline-size;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -36,10 +35,18 @@
   background: var(--bg-panel);
 }
 
-.editor > :last-child {
+/* 本文と、その下の真ん中に浮かせる再生バー。 */
+.text {
+  position: relative;
+  container: editor-text / inline-size;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+}
+
+/* 本文の終わりとキャレットが、浮いた再生バーの下に隠れないようにする。 */
+.text:has(> [data-player]) {
+  --under-player: calc(var(--layout-player-height) + 32px);
 }
 
 .review {

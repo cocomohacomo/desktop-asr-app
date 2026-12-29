@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { commandShown, type EditorCommandId } from "../app/editorCommands.ts";
 import { formatClock, formatShort } from "../app/format.ts";
 import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
@@ -51,14 +51,16 @@ export interface PlayerBarProps {
   /** キーと同じ操作を行う。 */
   onAction: (action: ShortcutAction) => void;
   onSetPoint: (point: "a" | "b") => void;
+  /** 録音・文字起こしの操作（要るときだけ。無ければ null）。 */
+  activity?: ReactNode;
 }
 
 /**
- * 再生ツールバー（APP-01 v5.1）。文字起こしの列の下に置き、再生だけを受け持つ:
- * 戻る・再生・進む・時刻 │ くり返し・速度・音量。
+ * 再生バー（APP-01 v5.2）。本文の下の真ん中に浮かせる: 戻る・再生・進む・時刻 │ くり返し・速度・音量 │
+ * 録音・文字起こしの操作（録音中・認識中・文字起こしの前だけ）。使うものが無ければ出さない。
  */
 export function PlayerBar(props: PlayerBarProps) {
-  const { recording, playback, audio, run, onAction, onSetPoint } = props;
+  const { recording, playback, audio, run, onAction, onSetPoint, activity = null } = props;
   const bindings = useContext(ShortcutBindingsContext);
   const { buttonSize, commands } = useUiPrefs();
   const shows = (id: EditorCommandId) => commandShown(commands, id);
@@ -98,16 +100,16 @@ export function PlayerBar(props: PlayerBarProps) {
     onSelect: () => onSetPoint(point),
   });
 
+  if (!audio && !activity) return null;
   return (
     <div
       className={styles.bar}
       role="toolbar"
-      aria-label="再生ツールバー"
+      aria-label="再生バー"
       data-command-labels={buttonSize === "small" ? "none" : "row"}
       data-player=""
     >
-      <span aria-hidden="true" />
-      <div className={styles.center} role="group" aria-label="再生" data-command-labels="none">
+      {audio && <div className={styles.center} role="group" aria-label="再生" data-command-labels="none">
         {shows("seekBack") && (
           <IconButton
             icon={RotateCcw}
@@ -153,9 +155,9 @@ export function PlayerBar(props: PlayerBarProps) {
         {audio && !recording && (
           <PlaybackTime store={props.store} total={audio.totalSamples} rate={rateHz} />
         )}
-      </div>
+      </div>}
 
-      <div className={styles.right}>
+      {audio && <div className={styles.right}>
         {shows("loop") && (
           <PopoverButton
             side="above"
@@ -241,7 +243,8 @@ export function PlayerBar(props: PlayerBarProps) {
             )}
           </PopoverButton>
         )}
-      </div>
+      </div>}
+      {activity && <div className={styles.activity}>{activity}</div>}
     </div>
   );
 }

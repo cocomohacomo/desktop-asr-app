@@ -9,7 +9,7 @@ import type {
 import { Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
-import { ActivityControls } from "../components/ActivityControls.tsx";
+import { ActivityControls, hasActivity } from "../components/ActivityControls.tsx";
 import { commandIcon } from "../components/menuCommandIcons.ts";
 import type { MenuCommands } from "../components/menuCommands.ts";
 import { ProjectName } from "../components/ProjectName.tsx";
@@ -71,6 +71,7 @@ import {
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
+import { recordedClock } from "./projectMetadata.ts";
 import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
@@ -106,6 +107,8 @@ export interface MainEditorProps {
   recoveries: RecoveryView[];
   /** 増えるたびに設定のパネルを開く（知らせの「認識設定を開く」, C1）。 */
   asrSettingsRequest?: number;
+  /** 増えるたびに文書情報を出す（空のプロジェクトを作った）。 */
+  projectInfoRequest?: number;
   /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
   onStartRecording?: () => void;
   /** 録音を予約する（使えないときは渡さない）。 */
@@ -157,6 +160,7 @@ export function MainEditor({
   leftovers,
   recoveries,
   asrSettingsRequest = 0,
+  projectInfoRequest = 0,
   onStartRecording,
   onImportMedia,
   onReserve,
@@ -217,6 +221,26 @@ export function MainEditor({
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const panel = useSidePanel();
+  const { showBeside, release } = panel;
+  const showInfo = useRef(showBeside);
+  showInfo.current = showBeside;
+  useEffect(() => {
+    if (projectInfoRequest) showInfo.current("projectInfo");
+  }, [projectInfoRequest]);
+  // 録音・読み込みが始まって空でなくなったら、横に並べた文書情報をしまう。
+  const releaseInfo = useRef(release);
+  releaseInfo.current = release;
+  const blank = !session.document?.audio && (session.document?.segments.length ?? 0) === 0;
+  useEffect(() => {
+    if (!blank) releaseInfo.current();
+  }, [blank]);
+  /** 文書情報を開き、録音開始時刻の欄へ移る。 */
+  const askStartTime = () => {
+    panel.show("projectInfo");
+    window.setTimeout(() =>
+      window.document.querySelector<HTMLInputElement>("[data-recorded-at]")?.focus(),
+    );
+  };
   /** 発話の変更履歴のダイアログ（全体はサイドメニュー）。 */
   const [historyFor, setHistoryFor] = useState<{ segmentId: string } | null>(null);
   const openHistory = (segmentId: string | null) => {
@@ -321,6 +345,19 @@ export function MainEditor({
     session.status?.issues.find((i) => i.code === "asrUnavailable")?.message ??
     "認識エンジンが使えません";
   const readOnly = Boolean(session.project?.readOnly);
+  const startClock = recordedClock(session.project?.metadata?.recordedAt);
+  /** タイムラインの目盛りを、録音時間と録音時刻とで切り替える。 */
+  const toggleTimelineClock = () => {
+    const next = !getUiPrefs().timelineClock;
+    updateUiPrefs({ timelineClock: next });
+    if (!next || startClock !== null || !session.document) return;
+    if (readOnly) {
+      session.notify("録音開始時刻が分からないため、録音時間で表示しています（読み取り専用です）");
+      return;
+    }
+    session.notify("録音開始時刻が分かりません。文書情報の「録音開始時刻」を入れると、録音時刻で表示します。", "warning");
+    askStartTime();
+  };
   const projectName = session.project?.name ?? "無題";
   const hasAudio = Boolean(session.document?.audio);
 
@@ -345,6 +382,20 @@ export function MainEditor({
             : !hasAudio
               ? "音声がありません（先に取り込むか録音してください）"
               : undefined;
+
+  // 再生バーの中に出す、録音・文字起こしの操作。
+  const activity = {
+    recording,
+    asr: session.status?.asr,
+    start:
+      recognitionDisabledReason !== undefined
+        ? null
+        : session.status?.asr.resumable
+          ? ("resume" as const)
+          : hasContent
+            ? null
+            : ("new" as const),
+  };
 
   const saveStateView: HeaderSaveState =
     session.status?.save.state === "saving"
@@ -740,6 +791,9 @@ export function MainEditor({
       case "zoomReset":
         timelineApi.current?.zoomBy(0);
         return;
+      case "toggleTimelineClock":
+        toggleTimelineClock();
+        return;
       case "bodyLarger":
       case "bodySmaller": {
         const size = getUiPrefs().bodySize + (action === "bodyLarger" ? 1 : -1);
@@ -988,6 +1042,8 @@ export function MainEditor({
         return { pressed: showSpeakers };
       case "focusMode":
         return { pressed: uiPrefs.focusMode };
+      case "toggleTimelineClock":
+        return { pressed: uiPrefs.timelineClock };
       case "toggleTheme":
         return { text: dark ? "ライトの画面にする" : "ダークの画面にする" };
       default:
@@ -1058,22 +1114,7 @@ export function MainEditor({
           saving={saving}
           readOnly={readOnly}
           commands={menuCommands}
-          activity={
-            <>
-            {reservationChip}
-            <ActivityControls
-              store={stream}
-              sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-              recording={recording}
-              paused={paused}
-              waitingDevice={waitingDevice}
-              asr={session.status?.asr}
-              run={runAfterDrafts}
-              onAction={runShortcut}
-            />
-            </>
-          }
-          activityKey={`${recordingState}:${session.status?.asr.jobId ? session.status.asr.state : ""}:${reservationChip !== null}`}
+          reservation={reservationChip}
           onCustomize={customizeMenus}
         />
         {session.project?.readOnly && (
@@ -1093,11 +1134,6 @@ export function MainEditor({
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
           onCommand={runAfterDrafts}
-          resume={
-            session.status?.asr.resumable && !asrRunning && !recording
-              ? { blocked: recognitionDisabledReason }
-              : null
-          }
         />
         <div className={`${styles.workspace} ${uiPrefs.focusMode ? styles.focus : ""}`}>
           <div className={styles.column}>
@@ -1116,6 +1152,10 @@ export function MainEditor({
                 void session.run({ type: "Seek", position: Math.round(position) })
               }
               onJumpToSegment={jumpToSegment}
+              clock={uiPrefs.timelineClock}
+              startClock={startClock}
+              onToggleClock={toggleTimelineClock}
+              onSetStart={readOnly ? undefined : askStartTime}
               scrollRef={timelineScrollRef}
               apiRef={timelineApi}
               readOnly={saving || readOnly}
@@ -1166,6 +1206,7 @@ export function MainEditor({
               activeSegmentId={activeSegmentId}
               selectedSegments={selectedSegments}
             />
+            <div className={styles.text}>
             <Transcript
               document={session.document}
               partial={session.partial}
@@ -1227,6 +1268,29 @@ export function MainEditor({
                 }
               }}
             />
+            <PlayerBar
+              store={stream}
+              recording={recording}
+              playback={session.playback}
+              audio={session.document?.audio ?? null}
+              run={runAfterDrafts}
+              onAction={runShortcut}
+              onSetPoint={(point) => void playback.setLoopPoint(point)}
+              activity={
+                hasActivity(activity) && (
+                  <ActivityControls
+                    {...activity}
+                    store={stream}
+                    sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+                    paused={paused}
+                    waitingDevice={waitingDevice}
+                    run={runAfterDrafts}
+                    onAction={runShortcut}
+                  />
+                )
+              }
+            />
+            </div>
           </div>
         {/* 本文の下に置く（上に出すと、本文が動き、クイックメニューの説明や一覧と重なる）。 */}
         {session.document?.trim && (
@@ -1236,22 +1300,9 @@ export function MainEditor({
             onCancel={() => void trimTo(null)}
           />
         )}
-        <PlayerBar
-          store={stream}
-          recording={recording}
-          playback={session.playback}
-          audio={session.document?.audio ?? null}
-          run={runAfterDrafts}
-          onAction={runShortcut}
-          onSetPoint={(point) => void playback.setLoopPoint(point)}
-        />
           </div>
           <SideMenu
-            open={panel.open}
-            overlay={panel.overlay}
-            tab={panel.tab}
-            onShow={panel.show}
-            onClose={panel.close}
+            panel={panel}
             session={session}
             commands={menuCommands}
             nameField={

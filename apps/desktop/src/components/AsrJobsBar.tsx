@@ -16,8 +16,6 @@ export interface AsrJobsBarProps {
   rate: number;
   readOnly: boolean;
   onCommand: (command: Command) => Promise<CommandResult>;
-  /** 途中で終わった文字起こしの続きがある（始められない理由があれば添える）。 */
-  resume?: { blocked: string | undefined } | null;
 }
 
 function progressText(lock: RecognitionLock): string {
@@ -40,15 +38,15 @@ function contextText(lock: RecognitionLock): string {
 
 /**
  * 編集画面の認識ジョブの帯: 実行中の再認識（進み具合と取り消し）と、
- * 前回中断した認識の復旧候補（復旧して続きを反映）、途中で止めた文字起こしの続き。どちらも無いときは出さない。
+ * 前回中断した認識の復旧候補（復旧して続きを反映）。どちらも無いときは出さない。
  */
-export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand, resume = null }: AsrJobsBarProps) {
+export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: AsrJobsBarProps) {
   // `active` は、認識中のままアプリが落ちた記録（まだ一度も復旧を始めていない）。
   const interrupted = candidates.filter(
     (c) => c.lifecycle === "active" || c.lifecycle === "interrupted",
   );
   const [pendingRecovery, setPendingRecovery] = useState<AsrRecoveryCandidateView | null>(null);
-  if (locks.length === 0 && interrupted.length === 0 && !resume) return null;
+  if (locks.length === 0 && interrupted.length === 0) return null;
   return (
     <div className={styles.wrap}>
       {locks.map((lock) => (
@@ -66,19 +64,6 @@ export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand, resum
           </Button>
         </section>
       ))}
-      {resume && (
-        <section className={`${styles.bar} ${styles.warn}`} aria-label="文字起こしの続き">
-          <p className={styles.text}>文字起こしが途中で止まっています。</p>
-          <Button
-            variant="primary"
-            disabled={resume.blocked !== undefined}
-            title={resume.blocked}
-            onClick={() => void onCommand({ type: "StartRecognition" })}
-          >
-            続きから文字起こし
-          </Button>
-        </section>
-      )}
       {interrupted.map((candidate) => (
         <section
           key={candidate.journalId}

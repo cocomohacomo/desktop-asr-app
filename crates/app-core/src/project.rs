@@ -54,6 +54,8 @@ struct SaveJob {
     audio: Option<AudioSource>,
     /// 音声の前後を切り取って保存している。
     trimmed: bool,
+    /// 頭から切り取った長さ（秒）。
+    head: u64,
 }
 
 /// 保存の依頼（アクターが別スレッドで `vdoc::save` する）。
@@ -1462,7 +1464,10 @@ impl Core {
                 .collect(),
             audio: self.audio_payload(trim),
             settings: self.project.settings.clone(),
-            metadata: self.project.metadata.clone(),
+            metadata: crate::project_metadata::started_later(
+                &self.project.metadata,
+                self.trimmed_head(),
+            ),
             preserved: self.project.preserved.clone(),
             app: app_stamp(),
             expected,
@@ -1486,6 +1491,7 @@ impl Core {
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
             trimmed: trim.is_some(),
+            head: self.trimmed_head(),
         });
         Ok((
             SaveRequest {
@@ -1564,6 +1570,8 @@ impl Core {
                 let mut edits = job.edits;
                 if job.trimmed {
                     let unchanged = edits == self.project.edits;
+                    self.project.metadata =
+                        crate::project_metadata::started_later(&self.project.metadata, job.head);
                     events = self.adopt_trimmed(saved.document);
                     if unchanged {
                         edits = self.project.edits;

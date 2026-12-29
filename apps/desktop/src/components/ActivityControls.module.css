@@ -53,9 +53,11 @@ button.job:not(:disabled) {
   color: var(--state-selected);
 }
 
-/* 狭い窓: 録音の印・時間とボタンだけにする。 */
-:global([data-tight]) .label {
-  display: none;
+/* 本文の列が狭いとき: 録音の印・時間とボタンだけにする。 */
+@container editor-text (max-width: 560px) {
+  .label {
+    display: none;
+  }
 }
 
 /* 予約の時刻は、狭い窓でも名前の代わりに残す。 */

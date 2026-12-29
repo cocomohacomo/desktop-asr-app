@@ -1,5 +1,5 @@
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
-import { CircleStop, Pause, Play, Square } from "lucide-react";
+import { Captions, CircleStop, Pause, Play, Square } from "lucide-react";
 import { useContext } from "react";
 import { formatShort } from "../app/format.ts";
 import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
@@ -21,11 +21,18 @@ export interface ActivityControlsProps {
   /** マイクを開き直していて、まだ再開できない。 */
   waitingDevice: boolean;
   asr: StatusView["asr"] | undefined;
+  /** 文字起こしを始められる音声がある（続きからなら `resume`）。 */
+  start: "new" | "resume" | null;
   run: (command: Command) => Promise<CommandResult>;
   onAction: (action: ShortcutAction) => void;
 }
 
-/** 動いている録音と文字起こしの状態と、止めるボタン。クイックメニューの割り付けによらず出す。 */
+/** 録音・文字起こしの操作のうち、今出すものがあるか。 */
+export function hasActivity(props: Pick<ActivityControlsProps, "recording" | "asr" | "start">): boolean {
+  return props.recording || Boolean(props.asr?.jobId) || props.start !== null;
+}
+
+/** 動いている録音と文字起こしの状態と止めるボタン、まだ文字にしていない音声の文字起こしの開始。再生バーの中に出す。 */
 export function ActivityControls(props: ActivityControlsProps) {
   const { recording, paused, asr, run, onAction } = props;
   const bindings = useContext(ShortcutBindingsContext);
@@ -79,6 +86,20 @@ export function ActivityControls(props: ActivityControlsProps) {
           tip="ここまでの文字は残ります。後で続きから始められます。"
           disabled={stopping}
           onClick={() => void run({ type: "CancelJob", jobId })}
+        />
+      )}
+      {props.start && !recording && !jobId && (
+        <IconButton
+          icon={Captions}
+          text={props.start === "resume" ? "続きから文字起こし" : "文字起こし"}
+          className={styles.job}
+          label={withShortcut(
+            props.start === "resume" ? "続きから文字起こしする" : "文字起こしを始める",
+            bindings,
+            "startRecognition",
+          )}
+          tip="この音声を聞き取り、話した内容を文字にします。"
+          onClick={() => onAction("startRecognition")}
         />
       )}
     </>

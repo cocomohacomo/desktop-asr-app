@@ -164,6 +164,17 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
     let dir = dir("save");
     let mut core = recognized(&dir);
     let target = dir.join("会議.vdoc");
+    let metadata = contract::ProjectMetadataView {
+        title: None,
+        description: None,
+        author: None,
+        recorded_at: Some("2026-12-30T10:00:00".into()),
+        location: None,
+        participants: Vec::new(),
+        tags: Vec::new(),
+        custom: Vec::new(),
+    };
+    accept(&mut core, &Command::SetProjectMetadata { metadata });
     save_now(&mut core, target.to_str());
     accept(&mut core, &trim(2 * SECOND, 5 * SECOND));
 
@@ -195,6 +206,11 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
 
     let saved = vdoc::open(&target).unwrap();
     assert_eq!(texts(&saved.document), expected);
+    // 頭の 2 秒を切り取ったので、録音開始時刻も 2 秒遅らせる。
+    let started = Some("2026-12-30T10:00:02");
+    assert_eq!(saved.metadata.recorded_at.as_deref(), started);
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::ProjectChanged { project } if project.metadata.recorded_at.as_deref() == started)));
     let entry = saved.audio.as_ref().unwrap();
     assert_eq!(entry.meta.frames, 3 * SECOND);
     let mut reader = audio::open_source(&entry.source(&target)).unwrap();
