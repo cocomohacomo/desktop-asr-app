@@ -72,6 +72,18 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
+        self.ensure_after_reading(source, sha256, extension, None)
+    }
+
+    /// [`Self::ensure`] と同じ。`just_read` は、いま全体を読んで SHA-256 が `sha256` だった音声。
+    /// それがこの写しそのものなら、同じ中身をもう一度は読まない（保存は写しを読んで書く）。
+    pub fn ensure_after_reading(
+        &self,
+        source: &AudioSource,
+        sha256: &str,
+        extension: &str,
+        just_read: Option<&AudioSource>,
+    ) -> Result<AudioSource, String> {
         vdoc::progress::stage(vdoc::progress::ProgressStage::Caching);
         let _process_guard = self
             .gate
@@ -98,9 +110,15 @@ impl AudioCache {
                 .map_err(|e| format!("音声の大きさを調べられません: {e}"))?
                 .len(),
         };
-        let reusable = std::fs::metadata(&target)
-            .is_ok_and(|m| m.is_file() && m.len() == expected_len)
-            && hash_matches(&target, sha256)?;
+        let same_size =
+            std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() == expected_len);
+        let already_read =
+            same_size && just_read.is_some_and(|read| read.slice.is_none() && read.path == target);
+        if already_read {
+            // 呼び出し側が見積もった、読み直す分は要らない。
+            vdoc::progress::release(expected_len);
+        }
+        let reusable = already_read || (same_size && hash_matches(&target, sha256)?);
         if !reusable {
             // A same-sized but corrupted cache entry must never be treated as valid.
             let _ = std::fs::remove_file(&target);
@@ -325,6 +343,46 @@ mod tests {
         let rebuilt = cache.ensure(&source, &expected, "wav").unwrap();
         assert_eq!(std::fs::read(rebuilt.path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_that_was_just_read_is_not_read_again_but_others_are() {
+        let dir = std::env::temp_dir().join(format!("audio-cache-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir.join("cache")).unwrap();
+        let bytes = b"trusted audio bytes";
+        let source = AudioSource::file(dir.join("source.wav"));
+        std::fs::write(&source.path, bytes).unwrap();
+        let expected = sha(bytes);
+        let local = cache.ensure(&source, &expected, "wav").unwrap();
+        let ensure = |read: Option<&AudioSource>| {
+            cache
+                .ensure_after_reading(&source, &expected, "wav", read)
+                .unwrap();
+            std::fs::read(&local.path).unwrap()
+        };
+
+        // 中身を変えて、読み直したかどうかを見分ける（読み直せば元から作り直す）。
+        let changed = b"changed audio bytes";
+        std::fs::write(&local.path, changed).unwrap();
+        assert_eq!(
+            ensure(Some(&local)),
+            changed,
+            "読んだばかりなら読み直さない"
+        );
+        assert_eq!(
+            ensure(Some(&source)),
+            bytes,
+            "別のファイルを読んでも確かめる"
+        );
+        std::fs::write(&local.path, changed).unwrap();
+        assert_eq!(ensure(None), bytes, "開くときは必ず確かめる");
+        // 読んだ後に大きさが変わった・消えたものは使わない。
+        std::fs::write(&local.path, b"short").unwrap();
+        assert_eq!(ensure(Some(&local)), bytes);
+        std::fs::remove_file(&local.path).unwrap();
+        assert_eq!(ensure(Some(&local)), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
