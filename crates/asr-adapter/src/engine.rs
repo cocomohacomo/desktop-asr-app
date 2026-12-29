@@ -269,6 +269,17 @@ impl Engine {
         .map(drop)
     }
 
+    /// 先頭 `channels` チャンネルの話者を声で調べない（話者 = チャンネル）。次のストリームから効く。
+    /// 話者を声で決める設定（`channel_diarization`）のときだけ意味がある。古いライブラリは失敗する。
+    pub fn set_fixed_speakers(&mut self, channels: u32) -> Result<()> {
+        let text = cstring(&format!("channel_fixed_speakers={channels}"))?;
+        // SAFETY: raw と text は有効。
+        check!(self, "asr_engine_set_options", unsafe {
+            (self.api.asr_engine_set_options)(self.raw, text.as_ptr())
+        })
+        .map(drop)
+    }
+
     pub fn set_partials(&mut self, cadence: &PartialCadence) -> Result<()> {
         let text = cstring(&cadence.to_options_string())?;
         // SAFETY: raw と text は有効。

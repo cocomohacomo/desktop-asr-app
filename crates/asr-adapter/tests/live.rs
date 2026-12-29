@@ -175,3 +175,50 @@ fn a_session_after_a_late_feed_starts_at_the_given_time() {
         assert!((time - expected).abs() < 0.1, "{times:?} != {expected}");
     }
 }
+
+/// Web会議のセッションではマイクの声を話者識別に使わず、次のふつうのセッションでは元に戻る。
+#[test]
+#[ignore = "ASRライブラリとモデルが必要"]
+fn a_meeting_does_no_voice_work_on_the_microphone() {
+    let f = fixture();
+    let mut options = EngineOptions::live(&f.root);
+    options.diarization = true;
+    options.extra.push(("input_mode".into(), "separate".into()));
+    options
+        .extra
+        .push(("channel_diarization".into(), "1".into()));
+    let (engine, log) = spawn(&f, options);
+    let microphone_only: Vec<f32> = f.audio.iter().flat_map(|&v| [v, 0.0]).collect();
+    // （声を調べた回数, 発話の話者）
+    let run = || {
+        let calls = || {
+            let stats = engine.engine_stats().unwrap();
+            stats.get("embed_calls").unwrap().as_f64().unwrap()
+        };
+        engine.new_session().unwrap();
+        let (calls_before, finals_before) = (calls(), finals(&log).len());
+        engine.feed_interleaved(microphone_only.clone(), 2).unwrap();
+        engine.finish().unwrap();
+        let speakers: Vec<_> = finals(&log)[finals_before..]
+            .iter()
+            .map(|e| e.speaker.clone().unwrap_or_default())
+            .collect();
+        assert_ne!(speakers.len(), 0);
+        (calls() - calls_before, speakers)
+    };
+    engine.set_next_meeting();
+    let (calls, speakers) = run();
+    assert!(calls == 0.0, "{calls}");
+    assert!(
+        speakers
+            .iter()
+            .all(|s| s == asr_adapter::MICROPHONE_SPEAKER)
+    );
+    let (calls, speakers) = run();
+    assert!(calls > 0.0);
+    assert!(
+        speakers.iter().all(|s| s.starts_with("spk_")),
+        "{speakers:?}"
+    );
+    engine.shutdown(false);
+}

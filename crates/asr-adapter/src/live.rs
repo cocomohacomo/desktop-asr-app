@@ -930,11 +930,16 @@ impl LiveEngine {
                     eprintln!("asr-adapter: 入力の扱いを {next} に替えられません: {e}");
                 }
             }
-            if let Some(on) = crosstalk
-                && let Err(e) = engine.set_crosstalk_removal(on)
-            {
-                // 古いライブラリは途中で替えられない。ほとんどの場合はそのままでも二重にならない。
-                eprintln!("asr-adapter: 回り込みの除去を切り替えられません: {e}");
+            if let Some(on) = crosstalk {
+                if let Err(e) = engine.set_crosstalk_removal(on) {
+                    // 古いライブラリは途中で替えられない。ほとんどの場合はそのままでも二重にならない。
+                    eprintln!("asr-adapter: 回り込みの除去を切り替えられません: {e}");
+                }
+                // マイクの話者は決まっている（Gate::for_session）ので、声を調べない。
+                if let Err(e) = engine.set_fixed_speakers(u32::from(!on)) {
+                    // 古いライブラリは調べ続ける。遅くなるだけで、結果の話者は同じマイクになる。
+                    eprintln!("asr-adapter: マイクの話者の処理を省けません: {e}");
+                }
             }
             engine.new_session()
         })?;
