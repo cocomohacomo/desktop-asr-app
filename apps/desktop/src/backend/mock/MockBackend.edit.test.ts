@@ -79,8 +79,9 @@ describe("MockBackend APP-04 split/merge/assign", () => {
       speakerId: null,
     });
     const joined = await latest();
-    expect(joined.segments[1]!.paragraph).toBeUndefined();
-    expect(joined.segments[1]!.speakerSpans[0]!.speakerId).toBeNull();
+    expect(joined.segments[0]!.text).toBe(first.text);
+    expect(joined.segments[0]!.chunkIds).toHaveLength(1);
+    expect(joined.segments[0]!.speakerSpans[0]!.speakerId).toBeNull();
     await backend.invoke({ type: "Undo" });
     expect((await latest()).segments[1]!.paragraph).toBe(true);
     await backend.invoke({ type: "Undo" });

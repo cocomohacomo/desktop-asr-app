@@ -12,7 +12,7 @@
 //! - どちらも発話 ID・時間範囲・話者・印を変えない（キャレットと画面の表示位置が動かない）。
 //! - 待つ間に利用者が直した・元に戻した発話の結果は捨てる。空の結果・失敗では元の文字を残す。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -52,12 +52,99 @@ pub(crate) struct TextRecognitions {
     replaced: VecDeque<Replaced>,
     /// 手で直した文字を残したことを、この文書で知らせた（続けて区切るたびには知らせない）。
     told_kept: bool,
+    originals: Originals,
+}
+
+/// 手で直した発話の、直す前の文字。発話を分けたときに、直していない側を見分けるために使う。
+/// 保存しないので、開き直した文書では、直した発話のどこを直したかは分からない（全体を残す）。
+type Originals = HashMap<SegmentId, Vec<String>>;
+
+fn char_texts(segment: &Segment) -> Vec<String> {
+    segment.chars().iter().map(|c| c.text.clone()).collect()
+}
+
+/// `now` の各文字に当たる、直す前の文字 `original` の位置。
+fn kept_from(original: &[String], now: &Segment) -> Vec<Option<usize>> {
+    unchanged(original, now.chars(), |a, b| *a == b.text)
+}
+
+/// 対応 `kept` の `range` の中と両端に、利用者の修正が無いか。
+fn untouched(kept: &[Option<usize>], original: usize, range: &Range<usize>) -> bool {
+    let own: Option<Vec<usize>> = kept[range.clone()].iter().copied().collect();
+    let Some(own) = own.filter(|own| own.windows(2).all(|w| w[1] == w[0] + 1)) else {
+        return false;
+    };
+    let (Some(&first), Some(&last)) = (own.first(), own.last()) else {
+        return false;
+    };
+    // 端の外の文字が直されていれば、足りない分はその文字の修正。直されていないのに足りなければ、
+    // ちょうど境目で消していて、どちら側の修正か分からない。
+    let clean_start = match range.start.checked_sub(1).map(|i| kept[i]) {
+        None => first == 0,
+        Some(Some(before)) => before + 1 == first,
+        Some(None) => true,
+    };
+    let clean_end = match kept.get(range.end) {
+        None => last + 1 == original,
+        Some(Some(after)) => last + 1 == *after,
+        Some(None) => true,
+    };
+    clean_start && clean_end
+}
+
+/// 直した発話を分けた `after` のうち、直していない側の「直した」印を外す。
+fn unmark_untouched(
+    before: &TranscriptDocument,
+    after: TranscriptDocument,
+    originals: &mut Originals,
+) -> DomainResult<TranscriptDocument> {
+    let fresh: Vec<usize> = (0..after.segments().len())
+        .filter(|&i| before.index_of(after.segments()[i].id()).is_none())
+        .collect();
+    let mut gone = before
+        .segments()
+        .iter()
+        .filter(|s| after.index_of(s.id()).is_none());
+    let (&[left, right], Some(source), None) = (&fresh[..], gone.next(), gone.next()) else {
+        return Ok(after);
+    };
+    let Some(original) = originals.get(&source.id()).filter(|_| source.is_edited()) else {
+        return Ok(after);
+    };
+    let kept = kept_from(original, source);
+    let cut = after.segments()[left].len();
+    let mut segments = after.segments().to_vec();
+    if cut + segments[right].len() != source.len() {
+        return Ok(after);
+    }
+    // 直す前の文字の、分かれ目。
+    let at = kept[cut..]
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(original.len());
+    let parts = [
+        (left, 0..cut, original[..at].to_vec()),
+        (right, cut..source.len(), original[at..].to_vec()),
+    ];
+    let whole = original.len();
+    for (index, range, part) in parts {
+        if untouched(&kept, whole, &range) {
+            segments[index] = Arc::new(segments[index].as_ref().clone().unmark_edited());
+        } else {
+            originals.insert(segments[index].id(), part);
+        }
+    }
+    after.with_segments(segments)
 }
 
 /// 裏で認識し直す発話（待ち始めたときの内容）。
 #[derive(Debug, Clone)]
 struct Waiting {
     segment: Arc<Segment>,
+    /// 認識し直す文字。`None` なら全部。
+    chars: Option<Range<usize>>,
     /// 利用者が頼んだ（手で直した・確かめた文字も置き換える）。
     asked: bool,
     /// 前後の音も聞かせる発話の Chunk（切り出した範囲）。元に戻して無くなったら認識しない。
@@ -110,6 +197,7 @@ impl TextRecognitions {
         self.waiting.clear();
         self.replaced.clear();
         self.told_kept = false;
+        self.originals.clear();
     }
 
     /// 実行中なら Final を預かる。
@@ -362,10 +450,7 @@ fn with_result(
 impl Core {
     /// 改段落で `before` から分かれた Chunk の両側の発話を、再認識の順番に並べる。
     /// 手で直した発話を並べなかったら、それを知らせる。
-    pub(crate) fn queue_split_recognition(
-        &mut self,
-        before: &TranscriptDocument,
-    ) -> Option<CoreEvent> {
+    fn queue_split_recognition(&mut self, before: &TranscriptDocument) -> Option<CoreEvent> {
         // 録音中は音声がまだ無いので、録音が終わってから始める。
         if !self.engine_usable() {
             return None;
@@ -390,6 +475,7 @@ impl Core {
             .filter(|s| is_machine_text(s))
             .map(|s| Waiting {
                 segment: Arc::clone(s),
+                chars: None,
                 asked: false,
                 extracted: None,
             })
@@ -405,13 +491,51 @@ impl Core {
         (first && self.recognition.audio.is_some()).then(|| CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "editedTextKept".into(),
-            message: "手で直した文字を残して、区切りだけを変えました。認識し直すときは、文字を選んで「再認識」を使います。".into(),
+            message: "手で直したチャンクの文字は残し、直していないチャンクだけを認識し直します。残した文字も認識し直すときは、選んで「再認識」を使います。".into(),
         })
     }
 
+    /// 直した発話の、直す前の文字を覚える。
+    pub(crate) fn remember_originals(&mut self, change: &DocumentChange) {
+        let blocks = change.segment_blocks.iter();
+        for (old, new) in blocks.flat_map(|b| {
+            let same = |new: &Arc<Segment>| b.before.iter().find(|old| old.id() == new.id());
+            b.after
+                .iter()
+                .filter_map(move |new| Some((same(new)?, new)))
+        }) {
+            if new.is_edited() && !old.is_edited() {
+                let originals = &mut self.recognition.text.originals;
+                originals.insert(new.id(), char_texts(old));
+            }
+        }
+    }
+
+    /// 発話を分け、Chunk も分かれたら、手で直していない側を再認識の順番に並べる。
+    pub(crate) fn edit_splitting(
+        &mut self,
+        base: u64,
+        label: &str,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        let before = self.document().clone();
+        let mut originals = std::mem::take(&mut self.recognition.text.originals);
+        let mut outcome = self.edit(base, label, |doc, ids| {
+            unmark_untouched(doc, operation(doc, ids)?, &mut originals)
+        });
+        self.recognition.text.originals = originals;
+        if outcome.0 == CommandResult::Accepted {
+            outcome.1.extend(self.queue_split_recognition(&before));
+        }
+        outcome
+    }
+
     /// 段落を前の段落へつなげる。つなぎ目の Chunk も 1 つになったら、再認識の順番に並べる
-    /// （ADR-0002 I-24）。手で直した・確かめた文字と、マイクと PC の音をまたぐ段落の文字は残す
-    /// （後者は、片方の側だけを認識し直すと、もう片方の文が消えるため）。
+    /// （ADR-0002 I-24）。片側だけを手で直して（確かめて）いれば、もう片側の文字だけを認識し直す。
+    /// マイクと PC の音をまたぐ段落の文字は残す（片方の側だけを認識し直すと、もう片方の文が消える）。
     pub(crate) fn join_paragraph(
         &mut self,
         base: u64,
@@ -422,44 +546,98 @@ impl Core {
             .recognizes_audio_as_meeting()
             .then(|| self.microphone_speaker())
             .flatten();
-        let (mut merged, mut checked, mut both_sides) = (None, false, false);
+        let mut sides: Option<[Arc<Segment>; 2]> = None;
+        let mut merged = None;
         let mut outcome = self.edit(base, "段落をつなげる", |doc, ids| {
             let targets = segments
                 .iter()
                 .map(segment_id)
                 .collect::<DomainResult<Vec<_>>>()?;
             let speaker = speaker.map(speaker_id).transpose()?;
-            let first = targets.first().and_then(|id| doc.index_of(*id));
-            if let Some(first) = first.filter(|i| *i > 0) {
-                let sides = &doc.segments()[first - 1..=first];
-                let own = |s: &Segment| s.chars().iter().any(|c| c.speaker == microphone);
-                checked = sides.iter().any(|s| is_checked(s));
-                both_sides = microphone.is_some() && own(&sides[0]) != own(&sides[1]);
+            if let Some(first) = targets
+                .first()
+                .and_then(|id| doc.index_of(*id))
+                .filter(|i| *i > 0)
+            {
+                sides = Some([
+                    Arc::clone(&doc.segments()[first - 1]),
+                    Arc::clone(&doc.segments()[first]),
+                ]);
             }
             let (document, joined) = structure::join_paragraph(doc, &targets, speaker, ids)?;
             merged = joined;
             Ok(document)
         });
-        if outcome.0 != CommandResult::Accepted || !self.engine_usable() {
-            return outcome;
-        }
-        let document = self.document();
-        let Some(segment) = merged
-            .and_then(|id| document.segments().get(document.index_of(id)?))
-            .map(Arc::clone)
-        else {
+        let (Some(id), Some([before, after])) = (merged, sides) else {
             return outcome;
         };
-        if checked {
+        if outcome.0 != CommandResult::Accepted {
+            return outcome;
+        }
+        let cut = before.len();
+        let whole = 0..cut + after.len();
+        let chars = match (is_checked(&before), is_checked(&after)) {
+            (false, false) => Some(whole),
+            (true, false) => Some(cut..whole.end),
+            (false, true) => Some(0..cut),
+            (true, true) => None,
+        };
+        if chars.as_ref() != Some(&(0..cut + after.len())) {
+            self.join_originals(id, [&before, &after]);
+        }
+        if !self.engine_usable() {
+            return outcome;
+        }
+        let own = |s: &Segment| s.chars().iter().any(|c| c.speaker == microphone);
+        let both_sides = microphone.is_some() && own(&before) != own(&after);
+        let document = self.document();
+        let segment = document
+            .index_of(id)
+            .map(|i| Arc::clone(&document.segments()[i]));
+        if is_checked(&before) || is_checked(&after) {
             outcome.1.extend(self.kept_notice());
-        } else if !both_sides {
+        }
+        if let (Some(segment), Some(chars), false) = (segment, chars, both_sides) {
             self.recognition.text.waiting.push_back(Waiting {
                 segment,
+                chars: Some(chars),
                 asked: true,
                 extracted: None,
             });
         }
         outcome
+    }
+
+    /// つなげた発話 `id` の、直す前の文字。どこを直したか分からない側は、全部を直したことにする。
+    fn join_originals(&mut self, id: SegmentId, sides: [&Segment; 2]) {
+        let originals = &mut self.recognition.text.originals;
+        let joined = sides
+            .into_iter()
+            .flat_map(|side| match originals.get(&side.id()) {
+                _ if !side.is_edited() => char_texts(side),
+                Some(original) => original.clone(),
+                None => vec![String::new(); side.len()],
+            })
+            .collect();
+        originals.insert(id, joined);
+    }
+
+    /// 発話の一部だけを認識し直した: 直す前の文字も同じところを差し替える。
+    fn replace_original(&mut self, target: &Target, new: &Segment) {
+        let old = &target.segment;
+        let Some(original) = self.recognition.text.originals.get_mut(&old.id()) else {
+            return;
+        };
+        let kept = kept_from(original, old);
+        let range = &target.chars;
+        let (Some(Some(first)), Some(Some(last))) =
+            (kept.get(range.start), kept.get(range.end - 1))
+        else {
+            return;
+        };
+        let end = new.len() - (old.len() - range.end);
+        let heard = char_texts(new)[range.start..end].to_vec();
+        original.splice(*first..=*last, heard);
     }
 
     /// Chunk の端を動かし、変わった発話を再認識の順番に並べる。
@@ -581,6 +759,7 @@ impl Core {
             .filter_map(|id| document.segments().get(document.index_of(*id)?))
             .map(|segment| Waiting {
                 segment: Arc::clone(segment),
+                chars: None,
                 asked: true,
                 extracted: extracted
                     .then(|| document.chunks().iter())
@@ -723,6 +902,8 @@ impl Core {
                 continue;
             };
             let rate = u64::from(self.document().sample_rate().hertz());
+            let all = 0..segment.len();
+            let chars = waiting.chars.unwrap_or_else(|| all.clone());
             let input = match waiting.extracted {
                 Some(chunk) if self.document().chunk(chunk).is_none() => continue,
                 Some(_) => {
@@ -732,13 +913,25 @@ impl Core {
                     };
                     input
                 }
+                None if chars != all => {
+                    let audio = self.recognition.audio.as_ref();
+                    let Some(input) = sound_of_chars(&segment, &chars)
+                        .and_then(|sound| audio.and_then(|a| a.with_context(sound)))
+                    else {
+                        continue;
+                    };
+                    input
+                }
                 None => sound_of(self.document(), &segment),
             };
-            if waiting.extracted.is_none() && input.len() * 1000 < rate * MIN_MILLISECONDS {
+            if chars == all
+                && waiting.extracted.is_none()
+                && input.len() * 1000 < rate * MIN_MILLISECONDS
+            {
                 continue;
             }
             return Some(Target {
-                chars: 0..segment.len(),
+                chars,
                 segment,
                 input,
                 asked: waiting.asked,
@@ -785,6 +978,7 @@ impl Core {
             self.recognition.text.selection = None;
             if cancelled && !selecting {
                 self.recognition.text.waiting.push_front(Waiting {
+                    chars: Some(running.target.chars),
                     segment: running.target.segment,
                     asked: running.target.asked,
                     extracted: running.target.extracted,
@@ -798,6 +992,9 @@ impl Core {
             let Some(result) = result else {
                 return vec![self.refresh_view()];
             };
+            if running.target.chars.len() < result.0.len() {
+                self.replace_original(&running.target, &result.1);
+            }
             let mut events = self.commit_text_results(None, std::slice::from_ref(&result));
             let id = Id16(result.1.id().to_string());
             events.extend(self.suggest_for_rerecognized(&running.finals, &running.texts, &[id]));

@@ -277,6 +277,13 @@ impl Segment {
         self
     }
 
+    /// 編集済みの印を外したSegment（分けた発話のうち、利用者が直していない側）。
+    #[must_use]
+    pub fn unmark_edited(mut self) -> Self {
+        self.edited = false;
+        self
+    }
+
     /// 確認済み・見出し・メモ。
     pub fn marks(&self) -> &SegmentMarks {
         &self.marks

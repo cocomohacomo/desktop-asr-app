@@ -903,24 +903,6 @@ impl Core {
         notice_estimated(outcome, estimated)
     }
 
-    /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。
-    fn edit_splitting(
-        &mut self,
-        base: u64,
-        label: &str,
-        operation: impl FnOnce(
-            &TranscriptDocument,
-            &mut dyn IdSource,
-        ) -> DomainResult<TranscriptDocument>,
-    ) -> Outcome {
-        let before = self.document.clone();
-        let mut outcome = self.edit(base, label, operation);
-        if outcome.0 == CommandResult::Accepted {
-            outcome.1.extend(self.queue_split_recognition(&before));
-        }
-        outcome
-    }
-
     /// 本文の操作と話者一覧の変更を 1 つの Undo 単位として確定する（話者の統合）。
     pub(crate) fn edit_with_speakers(
         &mut self,
@@ -979,6 +961,7 @@ impl Core {
         match applied {
             Ok(document) => self.with_history_op(|core| {
                 core.log_change(label, &change, false);
+                core.remember_originals(&change);
                 if ops.is_empty() {
                     core.record(label, change);
                 } else {

@@ -173,25 +173,91 @@ fn 段落をつなげるとchunkも1つになって認識し直し_1回で元に
     assert_eq!(core.document().chunks().len(), 2);
 }
 
+/// 0 番目の発話の先頭に「え」を打つ。
+fn correct_head(core: &mut Core) {
+    let (at, base) = (pos(core, 0, 0), core.revision());
+    assert_eq!(insert(core, base, at, "え"), CommandResult::Accepted);
+}
+
 #[test]
-fn 手で直した段落はつなげても文字を残し_1回だけ知らせる() {
+fn 片側だけを直した段落をつなげると直していない側だけを認識し直す() {
     let mut core = core();
-    let (at, base) = (pos(&core, 0, 0), core.revision());
-    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    correct_head(&mut core);
     let before = texts(&core);
-    assert!(told(&join(&mut core, 1, None), "editedTextKept"));
+    let events = join(&mut core, 1, None);
+    assert!(told(&events, "editedTextKept"));
     assert_eq!(core.document().chunks().len(), 1);
-    assert_eq!(texts(&core), [before.concat()]);
+    // 後ろの 2 秒と、前の文脈 1.5 秒を聞かせる。
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 3500);
+    finish(&mut core, job, "うえおかきくけこサシスセソタチツテト");
+    assert_eq!(texts(&core), ["えあいうえおかきくけこサシスセソタチツテト"]);
     assert_eq!(start(&mut core), None);
+
+    // つなげた所でもう一度分けると、直した側だけを残す。
+    let events_after = {
+        enter(&mut core, 0, 11);
+        core.document().segments().to_vec()
+    };
+    assert_eq!(
+        events_after
+            .iter()
+            .map(|s| s.is_edited())
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
     undo(&mut core);
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks().len(), 2);
+    // 知らせるのは文書ごとに 1 回。
     assert!(!told(&join(&mut core, 1, None), "editedTextKept"));
+}
+
+#[test]
+fn 直した段落を分けると直していないchunkだけを認識し直す() {
+    let mut core = core();
+    correct_head(&mut core);
+    enter(&mut core, 0, 5);
+    let edited = |core: &Core| {
+        let segments = core.document().segments();
+        segments.iter().map(|s| s.is_edited()).collect::<Vec<_>>()
+    };
+    assert_eq!(edited(&core), [true, false, false]);
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "オカキクケコ");
+    assert_eq!(start(&mut core), None);
+    assert_eq!(&texts(&core)[..2], ["えあいうえ", "オカキクケコ"]);
+    // 直した側をさらに分けても、直した文字のある方だけを残す。
+    undo(&mut core);
+    assert_eq!(edited(&core), [true, false]);
+}
+
+#[test]
+fn 境目でちょうど消した文字があればどちらのchunkも残す() {
+    let mut core = core();
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![TextOp::Delete {
+            range: contract::TextSpan {
+                start: pos(&core, 0, 4),
+                end: pos(&core, 0, 5),
+            },
+        }],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    enter(&mut core, 0, 4);
+    assert_eq!(core.document().chunks().len(), 3);
+    assert_eq!(start(&mut core), None);
 }
 
 #[test]
 fn 手で直した発話と確認済みの発話は認識し直さない() {
     let mut core = core();
-    let (at, base) = (pos(&core, 0, 0), core.revision());
-    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    for offset in [0, 8] {
+        let (at, base) = (pos(&core, 0, offset), core.revision());
+        assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    }
     enter(&mut core, 0, 5);
     // チャンクは分かれる。
     assert_eq!(core.document().chunks().len(), 3);
