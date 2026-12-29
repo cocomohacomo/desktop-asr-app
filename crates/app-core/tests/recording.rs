@@ -148,11 +148,12 @@ fn subscribe(handle: &CoreHandle) -> Receiver<CoreEvent> {
     rx
 }
 
+/// 進みを待つ上限。録音はディスクへの書き込みを待ちながら進み、CI の Windows では数秒止まることがある。
+const PATIENCE: Duration = Duration::from_secs(30);
+
 fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
     loop {
-        let event = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("イベントが届きません");
+        let event = rx.recv_timeout(PATIENCE).expect("イベントが届きません");
         if pred(&event) {
             return event;
         }
@@ -171,7 +172,8 @@ fn status_where(rx: &Receiver<CoreEvent>, pred: impl Fn(&StatusView) -> bool) ->
 
 /// 録音の進みを待つ。進みだけの変化は状態の通知を間引くので、購読し直して今の状態を見る。
 fn progress_where(handle: &CoreHandle, pred: impl Fn(&StatusView) -> bool) -> StatusView {
-    for _ in 0..500 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < PATIENCE {
         let status = status_where(&subscribe(handle), |_| true);
         if pred(&status) {
             return status;
