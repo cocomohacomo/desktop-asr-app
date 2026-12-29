@@ -787,6 +787,8 @@ fn prepare_core(
             ));
             let mut options = EngineOptions::live(&root);
             options.voiceprint_store = voiceprint_store();
+            // 認識経過表示の既定は無効。有効ならコアがエンジンを作った直後に伝える。
+            options.partials.emit_partials = Some(false);
             let voiceprints = voiceprints(&library, &options);
             let usable = matches!(voiceprints, VoiceprintService::Store(_));
             // 暗号化できない環境では DB のバックアップを作らない（平文では作らない, 16.19.10）。

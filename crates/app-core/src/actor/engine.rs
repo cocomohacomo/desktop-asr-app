@@ -225,6 +225,8 @@ pub(super) struct EngineSlot {
     pending_from: Option<PathBuf>,
     /// 反映を頼んだホットワード（世代・版・先に効かせる辞書）。
     hotwords: Option<(u64, u64, Option<PathBuf>)>,
+    /// 伝えた認識経過表示（世代・値）。
+    partials: Option<(u64, bool)>,
     pub(super) shared: SharedRecognizer,
     /// `EventPump` callback と Actor が共有する、現在の認識 Job の durable event journal。
     pub(super) journal: SharedEventJournal,
@@ -351,6 +353,7 @@ impl Actor {
                 }
             }
         }
+        self.apply_partials();
         self.apply_hotwords();
         events.extend(self.core.take_settings_changes());
         self.broadcast(&events);
@@ -506,6 +509,18 @@ impl Actor {
             .collect();
         self.engine.pending_from = new_path.cloned();
         self.engine.hotwords = None;
+    }
+
+    /// 認識経過表示を今の認識器へ伝える（値か認識器が替わったときだけ）。認識の途中でも効く。
+    fn apply_partials(&mut self) {
+        let wanted = (self.engine.generation, self.core.live_partials());
+        if self.engine.partials == Some(wanted) {
+            return;
+        }
+        if let Some(recognizer) = &self.services.recognizer {
+            recognizer.set_partials(wanted.1);
+            self.engine.partials = Some(wanted);
+        }
     }
 
     /// ホットワードを今の認識器へ反映する（版か認識器が替わったときだけ）。

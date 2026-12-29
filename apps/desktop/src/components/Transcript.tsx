@@ -53,6 +53,8 @@ import { useDrafts } from "../app/useDrafts.ts";
 import { useCaretKeeper } from "../app/useCaretKeeper.ts";
 import { useInputGuard } from "../app/useInputGuard.ts";
 import { useNameEditing } from "../app/useNameEditing.ts";
+import { useFollowTail } from "../app/useFollowTail.ts";
+import { useTextReveal, type ShownPartials } from "../app/useTextReveal.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
 import type { CaretGoal } from "../app/verticalCaret.ts";
 import { BREAK_SPEAKER_ATTR } from "./paintTextRuns.ts";
@@ -91,8 +93,12 @@ export interface TranscriptApi {
 export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
-  /** Partial の文字送りの速さ（文字/秒、0 は送らない, UX-15）。 */
+  /** 文字送りの速さ（文字/秒、0 は送らない, UX-15）。途中の文字と、認識が確定した本文に使う。 */
   partialRate?: number;
+  /** 認識が進んでいる（録音・文字起こし中）。足された発話を文字送りで出す。 */
+  recognizing?: boolean;
+  /** 途中の文字を出さずに録音している（`preparing` は音声認識の準備中）。本文の終わりにそのことを出す。 */
+  listening?: "preparing" | "ready" | null;
   /** 本文の行間（倍率）。段落のあいだも合わせて広がる。⚙ › 表示。 */
   lineHeight?: number;
   readOnly?: boolean;
@@ -143,6 +149,8 @@ export function Transcript({
   document,
   partial,
   partialRate = DEFAULT_PARTIAL_RATE,
+  recognizing = false,
+  listening = null,
   lineHeight = DEFAULT_LINE_HEIGHT,
   readOnly = false,
   focusSegmentId = null,
@@ -182,6 +190,15 @@ export function Transcript({
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
   const suggestions = useSuggestionPopover();
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  /** 本文の終わりの行（途中の文字・聞き取り中）。 */
+  const tailRef = useRef<HTMLDivElement | null>(null);
+  const shownPartials = useRef<ShownPartials>({ texts: [], at: 0 });
+  useTextReveal({ document, active: recognizing, rate: partialRate, partials: shownPartials });
+  const notePartial = (index: number, text: string) => {
+    const texts = [...shownPartials.current.texts];
+    texts[index] = text;
+    shownPartials.current = { texts, at: performance.now() };
+  };
   const crossSelection = useCrossSelection(bodyRef);
   /** 文書の操作の結果を待っている（その間の入力は隠し欄に溜める）。 */
   const holding = useRef(false);
@@ -226,8 +243,12 @@ export function Transcript({
     // 本文を直している間は、認識の追従で画面を動かさない。
     if (bodyRef.current?.contains(window.document.activeElement)) return;
     const el = window.document.getElementById(`segment-${followSegmentId}`);
-    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    // 最後の発話なら、その下の行（途中の文字・聞き取り中）まで見せる。
+    const last = updates.docRef.current?.segments.at(-1)?.id === followSegmentId;
+    const target = (last && tailRef.current) || el;
+    target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
+  useFollowTail(bodyRef, tailRef, Boolean(partial ?? listening));
 
   const { textHost, restorePoints, lastCaret } = useBodySelection({
     bodyRef,
@@ -541,7 +562,8 @@ export function Transcript({
         {segmentList}
         {partial && (
           <div
-            className={`${styles.paragraph} ${styles.partial}`}
+            ref={tailRef}
+            className={styles.paragraph}
             aria-live="polite"
           >
             {showSpeakers && (
@@ -553,11 +575,25 @@ export function Transcript({
               </span>
             )}
             <div className={styles.paragraphText}>
-              <PartialText text={partial.text} rate={partialRate} />
-              {partial.others.map((text, i) => (
-                <PartialText key={i} text={text} rate={partialRate} />
+              {[partial.text, ...partial.others].map((text, i) => (
+                <PartialText
+                  key={i}
+                  text={text}
+                  rate={partialRate}
+                  onShown={(shown) => notePartial(i, shown)}
+                />
               ))}
             </div>
+          </div>
+        )}
+        {listening && !partial && (
+          <div ref={tailRef} className={styles.listening}>
+            <span className={styles.listeningDot} aria-hidden />
+            {listening === "preparing"
+              ? "録音しています。文字は音声認識の準備ができてから出ます。"
+              : segments.length === 0
+                ? "聞き取っています。文字は話の区切りごとに出ます。"
+                : "聞き取り中"}
           </div>
         )}
         {document && document.segments.length === 0 && !partial && empty}
@@ -575,8 +611,19 @@ export function Transcript({
 }
 
 /** Partial の本文（文字送り。確定とは独立した表示の演出）。 */
-function PartialText({ text, rate }: { text: string; rate: number }) {
+function PartialText({
+  text,
+  rate,
+  onShown,
+}: {
+  text: string;
+  rate: number;
+  onShown: (shown: string) => void;
+}) {
   const shown = useTypewriter(text, rate);
+  const latest = useRef(onShown);
+  latest.current = onShown;
+  useEffect(() => latest.current(shown), [shown]);
   return (
     <p className={styles.partialText} aria-label={text}>
       {shown}

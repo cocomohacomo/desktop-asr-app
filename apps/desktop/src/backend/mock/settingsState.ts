@@ -48,6 +48,7 @@ export function defaultAsrSettings(
     effectiveSpeakers: true,
     knownSpeakers: null,
     suggestTerms: true,
+    livePartials: false,
     editorName: "",
     defaultEditorName: "プレビュー",
     recordChanges: true,

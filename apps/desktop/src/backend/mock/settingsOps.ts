@@ -265,6 +265,14 @@ export function handleSettingsCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "SetLivePartials") {
+    bundle.asr = { ...bundle.asr, livePartials: command.enabled };
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
   if (command.type === "SetProjectRecognitionMode") {
     bundle.asr = recomputeEffective({
       ...bundle.asr,

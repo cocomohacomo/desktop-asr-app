@@ -246,6 +246,25 @@ impl app_core::Microphone for FileMic {
 #[test]
 #[ignore = "ASR ライブラリとモデルが要る"]
 fn recording_is_recognized_live() {
+    let (partials, _) = record_live(|elapsed| elapsed == 0.0);
+    assert!(partials > 0);
+}
+
+/// 認識経過表示: 切っている間は途中の文字が届かず、確定する本文は変わらない。録音の途中でも切り替わる。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn live_partials_can_be_switched_while_recording() {
+    let (none, off) = record_live(|_| false);
+    assert_eq!(none, 0);
+    // 半分まで話したところで有効にする。
+    let (some, switched) = record_live(|elapsed| elapsed > 0.5);
+    assert!(some > 0);
+    assert_eq!(off, switched);
+}
+
+/// 実時間で録音し、届いた途中の文字の数と確定した本文を返す。`wanted` は録音の進み（0〜1）での
+/// 認識経過表示の値（真になったら有効にする）。
+fn record_live(wanted: impl Fn(f64) -> bool) -> (usize, String) {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
     let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
     let decoded = library
@@ -265,7 +284,11 @@ fn recording_is_recognized_live() {
     };
     let engine =
         LiveEngine::spawn(&library, config, handle.asr_sink()).expect("エンジンのスレッド");
-    let dir = std::env::temp_dir().join(format!("live-rec-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "live-rec-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
     handle.attach(
         Services {
             recognizer: Some(Arc::new(engine)),
@@ -275,6 +298,14 @@ fn recording_is_recognized_live() {
         },
         EngineAvailability::Preparing,
     );
+    let mut enabled = false;
+    let mut switch = |progress: f64| {
+        if !enabled && wanted(progress) {
+            enabled = true;
+            handle.execute(Command::SetLivePartials { enabled });
+        }
+    };
+    switch(0.0);
     assert_eq!(
         handle.execute(Command::StartRecording),
         CommandResult::Accepted
@@ -283,7 +314,9 @@ fn recording_is_recognized_live() {
     let frames = u64::try_from(decoded.to_mono().len()).unwrap();
     let length = Duration::from_millis(frames * 1000 / u64::from(decoded.sample_rate));
     let (mut partials, mut finals, mut stop_sent) = (0, 0, false);
+    let mut text = String::new();
     loop {
+        switch(started.elapsed().as_secs_f64() / length.as_secs_f64());
         if !stop_sent && started.elapsed() > length + Duration::from_millis(300) {
             assert_eq!(
                 handle.execute(Command::StopRecording),
@@ -304,6 +337,11 @@ fn recording_is_recognized_live() {
                     partial.text
                 );
             }
+            CoreEvent::DocumentPatch { patch } => {
+                for segment in patch.segment_blocks.iter().flat_map(|b| &b.insert) {
+                    text.push_str(&segment.text);
+                }
+            }
             CoreEvent::FinalCommitted { .. } => {
                 finals += 1;
                 eprintln!("{:>5} ms final", started.elapsed().as_millis());
@@ -321,6 +359,7 @@ fn recording_is_recognized_live() {
     }
     eprintln!("partials: {partials}, finals: {finals}");
     assert!(finals > 0);
+    (partials, text)
 }
 
 /// 試験用のエンジン生成（製品の `LiveEngines` と同じ組み立て）。

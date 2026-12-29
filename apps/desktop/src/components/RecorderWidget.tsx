@@ -4,6 +4,8 @@ import type { Backend } from "../backend/index.ts";
 import { formatShort } from "../app/format.ts";
 import { useDocumentSession } from "../app/useDocumentSession.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
+import { loadPartialRate } from "../app/typewriter.ts";
+import { useTextReveal } from "../app/useTextReveal.ts";
 import { confirmedLines, recordingActive, recordingWord } from "../app/windowStatus.ts";
 import { activeSource } from "./RecordingSourcePicker.tsx";
 import styles from "./RecorderWidget.module.css";
@@ -18,6 +20,8 @@ const SOURCES = {
   loopback: [MonitorSpeaker, "PC の音"],
 } as const;
 
+const lineHost = (id: string) => window.document.getElementById(`line-${id}`);
+
 /**
  * 録音のミニウィンドウ（常に手前の、枠の無い小窓）。録音・停止、録音時間、確定した文を 3 行見せ、
  * 前の文はスクロールで読める。録音中は閉じられない。
@@ -31,6 +35,10 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const linesRef = useRef<HTMLDivElement>(null);
   // 末尾を見ている間だけ、新しい文へ送る（前の文を読み返しているときは動かさない）。
   const atEnd = useRef(true);
+  /** 自分で送っている途中（途中の位置を、利用者のスクロールと取り違えない）。 */
+  const sending = useRef(false);
+  const revealing = useRef(false);
+  const [textRate] = useState(loadPartialRate);
 
   useEffect(() => {
     // 音源（Web会議 / マイク / PC の音）の表示に使う。
@@ -52,9 +60,29 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const lines = useMemo(() => confirmedLines(session.document), [session.document]);
   const readOnly = Boolean(session.project?.readOnly);
 
-  useLayoutEffect(() => {
+  /** 末尾を見ている間、出している文字（`tip`）か末尾が見えるところまで滑らかに送る。 */
+  const follow = (tip: Range | null) => {
+    revealing.current = tip !== null;
     const el = linesRef.current;
-    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+    if (!el || !atEnd.current) return;
+    const by = tip
+      ? tip.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 2
+      : el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (by < 1) return;
+    sending.current = true;
+    el.scrollTo({ top: el.scrollTop + by, behavior: "smooth" });
+  };
+  useTextReveal({
+    document: session.document,
+    active,
+    rate: textRate,
+    hostOf: lineHost,
+    onTip: follow,
+  });
+  useLayoutEffect(() => {
+    // 前の文書で送っていた途中なら止める（残すと、次の文が届いたとたんに末尾へ飛ぶ）。
+    if (lines.length === 0) linesRef.current?.scrollTo?.({ top: 0, behavior: "instant" });
+    if (!revealing.current) follow(null);
   }, [lines, error]);
 
   const report = (result: Awaited<ReturnType<typeof session.run>>) => {
@@ -167,7 +195,18 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
         tabIndex={0}
         onScroll={(e) => {
           const el = e.currentTarget;
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          const end = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          if (end) sending.current = false;
+          if (!sending.current) atEnd.current = end;
+        }}
+        onWheel={() => {
+          sending.current = false;
+        }}
+        onPointerDown={() => {
+          sending.current = false;
+        }}
+        onKeyDown={() => {
+          sending.current = false;
         }}
       >
         {error ? (
@@ -175,7 +214,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             {error}
           </p>
         ) : lines.length > 0 ? (
-          lines.map((line) => <p key={line.id}>{line.text}</p>)
+          lines.map((line) => <p key={line.id} id={`line-${line.id}`}>{line.text}</p>)
         ) : (
           <p className={styles.empty}>
             {active

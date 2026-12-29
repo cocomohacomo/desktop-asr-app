@@ -45,6 +45,10 @@ knownSpeakers: Array<ProjectDictionaryView> | null,
  */
 suggestTerms: boolean, 
 /**
+ * 認識経過表示（既定は無効）。無効なら `PartialUpdated` は届かない。
+ */
+livePartials: boolean, 
+/**
  * 認識モード（アプリ共通, UX-07）。
  */
 recognitionMode: RecognitionMode, 

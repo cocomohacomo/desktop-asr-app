@@ -26,7 +26,7 @@ speakers: boolean | null,
 /**
  * 本文の修正から用語の候補を出す（登録はユーザーの操作だけ, 16.19.6）。
  */
-suggestTerms: boolean | null, } | { "type": "SetRecognitionOptions", mode: RecognitionMode | null, 
+suggestTerms: boolean | null, } | { "type": "SetLivePartials", enabled: boolean, } | { "type": "SetRecognitionOptions", mode: RecognitionMode | null, 
 /**
  * 主言語の言語コード（`AsrSettingsView.languages` のうち使えるもの）。
  */

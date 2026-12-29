@@ -1052,6 +1052,15 @@ export function MainEditor({
             document={session.document}
             partial={session.partial}
             partialRate={partialRate}
+            recognizing={asrRunning || recording}
+            listening={
+              recordingState === "recording" &&
+              asrRunning &&
+              !engineUnavailable &&
+              session.asrSettings?.livePartials === false
+                ? session.status?.engines.live === "ready" ? "ready" : "preparing"
+                : null
+            }
             lineHeight={lineHeight}
             onCommand={session.run}
             readOnly={saving || readOnly}

@@ -50,6 +50,13 @@ describe("AsrSettingsPane", () => {
     }
   });
 
+  it("認識経過表示は「表示」に 1 つだけあり、既定はオフ", () => {
+    const html = render(true);
+    const toggles = html.match(/<button[^>]*aria-label="認識経過表示"[^>]*>/g) ?? [];
+    expect(toggles).toHaveLength(1);
+    expect(toggles[0]).toContain('aria-checked="false"');
+  });
+
   it("範囲は大分類（編集中のプロジェクトのみ・全プロジェクト共通）にまとめ、項目のバッジは出さない", () => {
     const html = render(true);
     for (const label of ["編集中のプロジェクトのみ", "全プロジェクト共通"]) {
