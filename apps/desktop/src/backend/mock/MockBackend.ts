@@ -402,6 +402,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     };
   };
 
+  const alarm = { timer: 0, handlers: new Set<() => void>() };
   return {
     kind: "mock",
     contractVersion: async () => CONTRACT_VERSION,
@@ -458,6 +459,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       window.close();
     },
     // タスクバーの代わりにタブの題で見せる。
+    setAlarm: async (at) => {
+      window.clearTimeout(alarm.timer);
+      if (at === null) return;
+      alarm.timer = window.setTimeout(() => {
+        for (const handler of alarm.handlers) handler();
+      }, Math.min(2 ** 31 - 1, Math.max(0, at - Date.now() + 5)));
+    },
+    onAlarm(handler) {
+      alarm.handlers.add(handler);
+      return () => alarm.handlers.delete(handler);
+    },
+    documentsDir: async () => "C:/Users/mock/Documents",
     setTaskbarStatus: async ({ label }) => {
       window.document.title = label ? `${label} — VDoc Studio` : "VDoc Studio";
     },

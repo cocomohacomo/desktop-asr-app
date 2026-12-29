@@ -57,3 +57,10 @@ button.job:not(:disabled) {
 :global([data-tight]) .label {
   display: none;
 }
+
+/* 予約の時刻は、狭い窓でも名前の代わりに残す。 */
+.reserved button {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--state-recording) 10%, transparent);
+  color: var(--state-recording);
+}

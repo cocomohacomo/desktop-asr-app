@@ -153,6 +153,14 @@ export interface Backend {
   onCloseRequested?(handler: () => void): Unsubscribe;
   /** 確認のうえで主のウィンドウを閉じる（アプリが終わる）。 */
   confirmClose?(): Promise<void>;
+  /**
+   * 録音の予約の時計（1 つだけ。前の時刻とは置き換わる）。`null` でやめる。待つ間は PC を自動で眠らせない。
+   * 時刻になったら `onAlarm` で知らせる。無ければ予約を出さない。
+   */
+  setAlarm?(at: number | null): Promise<void>;
+  onAlarm?(handler: () => void): Unsubscribe;
+  /** 書類のフォルダー。 */
+  documentsDir?(): Promise<string>;
   /** OS の通知（トースト）を出す。 */
   notify?(title: string, body: string): Promise<void>;
   /**

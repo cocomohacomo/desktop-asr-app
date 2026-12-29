@@ -40,6 +40,15 @@
   white-space: nowrap;
 }
 
+/* 窓のボタンの手前に寄せる。 */
+.reservation {
+  margin-left: auto;
+}
+
+.reservation + * {
+  margin-left: 0;
+}
+
 .body {
   display: grid;
   grid-template-columns: 211px minmax(0, 1fr);

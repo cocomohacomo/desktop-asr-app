@@ -43,6 +43,10 @@ import { useWindowFrame, WindowFrameContext } from "./windowFrame.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
 import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
+import { ReservationChip } from "../components/ReservationChip.tsx";
+import { ReservationDialog } from "../components/ReservationDialog.tsx";
+import { formatWhen, rescueName, saveSettled } from "./reservation.ts";
+import { useReservation } from "./useReservation.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
 
 export interface AppShellProps {
@@ -80,6 +84,9 @@ const PATH_KINDS = {
 /**
  * ホーム / 編集 / ライブラリを切り替えるアプリ殻。
  */
+/** 予約の録音を始める前に、保存や文字起こしの停止を待つ長さ（ms）。 */
+const RESERVE_WAIT_MS = 120_000;
+
 /** 画面側で扱うので、知らせに出さない断り。 */
 const QUIET_REJECTIONS: ReadonlySet<RejectCode> = new Set<RejectCode>([
   "UnsavedChanges",
@@ -145,6 +152,40 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (ok) next();
     });
   };
+  const documentRef = useRef(session.document);
+  documentRef.current = session.document;
+  const locksRef = useRef(session.recognitionLocks);
+  locksRef.current = session.recognitionLocks;
+  const projectNameRef = useRef("無題");
+  projectNameRef.current = session.project?.name ?? "無題";
+  const { supported: canReserve, reservation, reserve } = useReservation(backend, {
+    status: () => closeState.current.status,
+    // 終わらないものを待ち続けて、録音を逃さない。
+    waitFor: (predicate) =>
+      Promise.race([
+        waitForStatus(predicate),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => reject(new Error("状態が変わりません")), RESERVE_WAIT_MS);
+        }),
+      ]),
+    run: session.run,
+    commitDrafts: async () => commitDraftsRef.current?.(),
+    trimmed: () => Boolean(documentRef.current?.trim),
+    jobs: () => locksRef.current.map((lock) => lock.jobId),
+    rescuePath: async () => {
+      const folder = (await backend.documentsDir?.()) ?? "C:/Users/mock/Documents";
+      return joinPath(folder, rescueName(projectNameRef.current, Date.now()));
+    },
+    recording: recordingActive(recordingState),
+    onStarted: () => setScreen("editor"),
+    notify: session.notify,
+  });
+  const reservationRef = useRef(reservation);
+  reservationRef.current = reservation;
+  const [reserveOpen, setReserveOpen] = useState(false);
+  const reservationChip = reservation && !reservation.started && (
+    <ReservationChip reservation={reservation} onOpen={() => setReserveOpen(true)} />
+  );
   const bindings = useMemo(() => resolveBindings(session.keyBindings), [session.keyBindings]);
   const appCommandRef = useRef<(action: AppAction) => void>(() => {});
   // 編集画面のほかでも、どの画面でも効く操作のキーを受ける（編集画面は自前で受ける）。
@@ -169,7 +210,14 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     return backend.onCloseRequested(
       closeRequestHandler({
         commitDrafts: async () => (await commitDraftsRef.current?.()) ?? true,
-        blockers: () => closeBlockers(closeState.current.status, closeState.current.batch),
+        blockers: () => {
+          const r = reservationRef.current;
+          return closeBlockers(
+            closeState.current.status,
+            closeState.current.batch,
+            r && !r.started ? formatWhen(r.startAt, Date.now()) : null,
+          );
+        },
         close: () => void backend.confirmClose?.(),
         confirm: setCloseReasons,
         warn: (message) => notify(message, "warning"),
@@ -551,11 +599,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (!saved || saved.status !== "accepted") return;
       // 保存が済んだら、すぐに文字起こしを始める（保存中は始められない）。始められなければ、
       // 本文のカードに理由とボタンが残る。
-      let saving = false;
-      const done = await waitForStatus(({ save }) => {
-        if (save.state === "saving") saving = true;
-        return save.state === "saved" || save.state === "failed" || (saving && save.state === "dirty");
-      });
+      const done = await waitForStatus(saveSettled());
       if (done.save.state !== "failed") await session.run({ type: "StartRecognition" });
     } finally {
       setImporting(false);
@@ -587,6 +631,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     onBack: editingFile ? () => setScreen("editor") : undefined,
     editingName: session.project?.name ?? "無題",
     fileProgress: session.fileProgress,
+    reservation: reservationChip,
   };
 
   const newProject = () => {
@@ -612,6 +657,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         return afterDrafts(newProject);
       case "newRecording":
         if (!recordingActive(recordingState)) afterDrafts(startRecording);
+        return;
+      case "reserveRecording":
+        if (canReserve) setReserveOpen(true);
         return;
       case "importAudio":
         return afterDrafts(() => importMedia("audio"));
@@ -754,6 +802,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
           onStartRecording={() => afterDrafts(startRecording)}
+          onReserve={canReserve ? () => setReserveOpen(true) : undefined}
+          reservationChip={reservationChip}
           onImportMedia={() => afterDrafts(() => chooseMedia("media"))}
           onAppCommand={runAppCommand}
           settleTrim={settleTrim}
@@ -818,6 +868,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       />
       {screen !== "editor" && (
         <NoticeBadge notices={session.notices} standalone {...noticeHandlers} />
+      )}
+
+      {reserveOpen && (
+        <ReservationDialog
+          reservation={reservation?.started ? null : reservation}
+          inputDevices={session.inputDevices}
+          backend={backend}
+          onCommand={runReported}
+          onReserve={reserve}
+          onClose={() => setReserveOpen(false)}
+        />
       )}
 
       {overwritePath && (

@@ -1,6 +1,7 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
 mod about;
+mod alarm;
 mod applog;
 mod export_file;
 mod hung_page;
@@ -984,7 +985,9 @@ pub fn run() {
             window_ui::confirm_close,
             hung_page::close_request_received,
             hung_page::page_alive,
-            launch_files::take_launch_files
+            launch_files::take_launch_files,
+            alarm::set_alarm,
+            alarm::documents_dir
         ])
         .on_window_event(window_ui::on_window_event)
         .build(tauri::generate_context!())

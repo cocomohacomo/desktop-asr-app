@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_Threading"] }
 
 # FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / power.rs / sys.rs / voiceprint.rs に閉じ込める）。
 # それ以外はワークスペースの規則と同じ。

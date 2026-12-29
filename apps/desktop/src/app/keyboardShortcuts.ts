@@ -88,6 +88,7 @@ export type ShortcutAction =
   | "unassignSpeaker"
   | `assignSpeaker${SpeakerDigit}`
   | "newRecording"
+  | "reserveRecording"
   | "toggleRecording"
   | "pauseRecording"
   | "openMiniWindow"
@@ -119,6 +120,7 @@ export type AppAction =
   | "openProject"
   | "newProject"
   | "newRecording"
+  | "reserveRecording"
   | "importAudio"
   | "importVideo"
   | "importBatch"
@@ -454,6 +456,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "cancelTrim", label: "音声の切り取りをやめる", category: "再生・認識", defaults: [] },
   { action: "cancelReRecognition", label: "再認識を取り消す", category: "再生・認識", defaults: [] },
   { action: "newRecording", label: "新しい文書で録音を始める", category: "再生・認識", defaults: [], when: "app" },
+  { action: "reserveRecording", label: "録音を予約する", category: "再生・認識", defaults: [], when: "app" },
   { action: "toggleRecording", label: "録音を始める / 止める", category: "再生・認識", defaults: [] },
   { action: "pauseRecording", label: "録音を一時停止 / 再開", category: "再生・認識", defaults: [] },
   { action: "openMiniWindow", label: "録音のミニウィンドウを開く", category: "再生・認識", defaults: [] },

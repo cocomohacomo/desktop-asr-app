@@ -15,7 +15,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-use crate::{applog, hung_page};
+use crate::{alarm, applog, hung_page};
 
 /// 主のウィンドウ。
 pub const MAIN: &str = "main";
@@ -136,6 +136,7 @@ pub fn manage(app: &impl Manager<Wry>, webview_data: Option<PathBuf>) {
     app.manage(RecorderWindow::default());
     app.manage(MainTitle::default());
     app.manage(MainMaximized::default());
+    app.manage(alarm::Alarm::default());
 }
 
 /// 録音のミニウィンドウの状態。

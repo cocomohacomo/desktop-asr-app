@@ -54,6 +54,7 @@ export const MENU_COMMANDS: readonly CommandText<MenuCommandId>[] = [
   { id: "openProject", text: "開く", tip: "保存した文書（.vdoc）を開きます。" },
   { id: "newProject", text: "新しい文書", tip: "空の文書を作ります。" },
   { id: "newRecording", text: "新しい録音", tip: "新しい文書に録りながら、話した内容を文字にします。" },
+  { id: "reserveRecording", text: "録音の予約", tip: "決めた時刻に、自動で録音と文字起こしを始めます。" },
   { id: "importAudio", text: "音声から作成", tip: "音声ファイルを選んで、新しい文書を作ります。" },
   { id: "importVideo", text: "動画から作成", tip: "動画ファイルを選んで、新しい文書を作ります。" },
   { id: "openMiniWindow", text: "ミニ画面", tip: "ほかのアプリの手前に、録音時間と文字を見せる小さな窓を出します。録音中は自動で出ます。" },

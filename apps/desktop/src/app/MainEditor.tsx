@@ -108,6 +108,10 @@ export interface MainEditorProps {
   asrSettingsRequest?: number;
   /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
   onStartRecording?: () => void;
+  /** 録音を予約する（使えないときは渡さない）。 */
+  onReserve?: () => void;
+  /** 予約している録音の表示。 */
+  reservationChip?: ReactNode;
   /** 動画・音声ファイルを選び、新しい文書を作る確認へ進む。 */
   onImportMedia: () => void;
   /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
@@ -155,6 +159,8 @@ export function MainEditor({
   asrSettingsRequest = 0,
   onStartRecording,
   onImportMedia,
+  onReserve,
+  reservationChip = null,
   commitDraftsRef,
   noticeBadge,
   onAppCommand,
@@ -974,6 +980,8 @@ export function MainEditor({
         return { disabled: locked || !hasContent };
       case "newRecording":
         return { disabled: recording || asrRunning || saving };
+      case "reserveRecording":
+        return { disabled: !onReserve };
       case "openMiniWindow":
         return { disabled: !backend.openRecorderWindow };
       case "toggleSpeakerNames":
@@ -1051,6 +1059,8 @@ export function MainEditor({
           readOnly={readOnly}
           commands={menuCommands}
           activity={
+            <>
+            {reservationChip}
             <ActivityControls
               store={stream}
               sampleRate={session.document?.audio?.sampleRate ?? 16_000}
@@ -1061,8 +1071,9 @@ export function MainEditor({
               run={runAfterDrafts}
               onAction={runShortcut}
             />
+            </>
           }
-          activityKey={`${recordingState}:${session.status?.asr.jobId ? session.status.asr.state : ""}:${panel.open}`}
+          activityKey={`${recordingState}:${session.status?.asr.jobId ? session.status.asr.state : ""}:${reservationChip !== null}`}
           onCustomize={customizeMenus}
         />
         {session.project?.readOnly && (
@@ -1193,6 +1204,7 @@ export function MainEditor({
                     recognitionDisabledReason={recognitionDisabledReason}
                     source={SOURCE_TEXT[activeSource(session.inputDevices).kind]}
                     onRecord={startRecording}
+                    onReserve={onReserve}
                     onImport={onImportMedia}
                     onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
                   />

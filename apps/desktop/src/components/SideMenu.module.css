@@ -12,14 +12,14 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: 4px;
-  width: calc(64px + var(--icon-grow) / 2);
+  width: calc(66px + var(--icon-grow) / 2);
   padding: 8px 2px;
   overflow: hidden auto;
   border-left: 1px solid var(--border-subtle);
   scrollbar-width: none;
 }
 
-.rail button {
+.rail[data-command-labels] button[aria-label] {
   flex: none;
   width: 100%;
   height: auto;

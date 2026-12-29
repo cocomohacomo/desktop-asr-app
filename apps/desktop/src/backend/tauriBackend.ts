@@ -98,6 +98,22 @@ export function createTauriBackend(): Backend {
     setTaskbarStatus: (status: TaskbarStatus) =>
       invoke("set_taskbar_status", { status }),
     notify: (title: string, body: string) => invoke("notify", { title, body }),
+    setAlarm: (at) => invoke("set_alarm", { at }),
+    onAlarm(handler: () => void): Unsubscribe {
+      let active = true;
+      let unlisten: (() => void) | undefined;
+      void listen("app-alarm", () => {
+        if (active) handler();
+      }).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    documentsDir: () => invoke<string>("documents_dir"),
     onCloseRequested(handler: () => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;

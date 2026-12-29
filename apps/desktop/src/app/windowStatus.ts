@@ -203,8 +203,13 @@ export function batchFinishMessage(finish: BatchFinish): {
 export function closeBlockers(
   status: StatusView | null,
   batch: BatchView | null,
+  /** 予約している録音の時刻（「13:00」）。 */
+  reserved: string | null = null,
 ): string[] {
   const reasons: string[] = [];
+  if (reserved) {
+    reasons.push(`${reserved} に録音を予約しています。アプリを閉じている間は始まりません。`);
+  }
   if (status && recordingActive(status.recording.state)) {
     reasons.push("録音中です。終了すると録音を止めます。");
   }

@@ -31,6 +31,8 @@ export interface WorkspaceNavHandlers {
   editingName?: string;
   /** 開く・保存の進み具合（長くかかるときだけ上の帯に出す）。 */
   fileProgress?: FileProgress | null;
+  /** 予約している録音の表示。 */
+  reservation?: ReactNode;
 }
 
 function NavItem({
@@ -95,6 +97,7 @@ export function WorkspaceShell({
             <FileProgressLabel progress={progress} />
           </>
         )}
+        {nav.reservation && <span className={styles.reservation}>{nav.reservation}</span>}
         <WindowControls />
       </header>
       <div className={styles.body}>
