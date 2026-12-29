@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { loadPref, savePref } from "./localPref.ts";
+import { parseSidebarChoices, type SidebarChoices } from "./sidebarCommands.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
@@ -44,6 +45,13 @@ export interface SubtitlePrefs {
   maxSeconds: number;
 }
 
+export interface SidebarPrefs {
+  /** 名前つきで広げているか（畳むとアイコンだけの細い帯になる）。 */
+  open: boolean;
+  /** 出す・隠すを既定から変えたコマンド。 */
+  commands: SidebarChoices;
+}
+
 export interface UiPrefs {
   themeMode: ThemeMode;
   lightTheme: LightThemeId;
@@ -57,6 +65,8 @@ export interface UiPrefs {
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
+  /** 編集画面の左のサイドバー。 */
+  sidebar: SidebarPrefs;
   /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
   focusMode: boolean;
 }
@@ -72,6 +82,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
+  sidebar: { open: true, commands: {} },
   focusMode: false,
 };
 
@@ -135,6 +146,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
   const c = (v.copy ?? {}) as Record<string, unknown>;
   const a = (v.assist ?? {}) as Record<string, unknown>;
   const s = (v.subtitle ?? {}) as Record<string, unknown>;
+  const b = (v.sidebar ?? {}) as Record<string, unknown>;
   const fonts = FONTS.map((f) => f.id);
   return {
     themeMode: oneOf(v.themeMode, ["system", "light", "dark"], d.themeMode),
@@ -162,6 +174,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
+    sidebar: { open: bool(b.open, d.sidebar.open), commands: parseSidebarChoices(b.commands) },
     focusMode: bool(v.focusMode, d.focusMode),
   };
 }
@@ -182,6 +195,7 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
       copy: { ...current.copy, ...patch.copy },
       assist: { ...current.assist, ...patch.assist },
       subtitle: { ...current.subtitle, ...patch.subtitle },
+      sidebar: { ...current.sidebar, ...patch.sidebar },
     }),
   );
   current = next;

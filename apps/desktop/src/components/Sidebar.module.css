@@ -1,0 +1,109 @@
+/* 編集画面の左のサイドバー（APP-01 v4.0）。 */
+.sidebar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 208px;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.sidebar[data-sidebar="closed"] {
+  width: calc(44px + var(--icon-grow));
+}
+
+/* 狭い窓で広げたときは、本文を押しのけずに重ねる。 */
+.overlay {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 30;
+  box-shadow: 8px 0 28px rgb(0 0 0 / 16%);
+}
+
+.scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 8px 8px;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  /* 入りきらないときだけ、続きのある側の端に影を出す。 */
+  background:
+    linear-gradient(var(--bg-surface) 40%, transparent) top / 100% 24px local no-repeat,
+    linear-gradient(transparent, var(--bg-surface) 60%) bottom / 100% 24px local no-repeat,
+    linear-gradient(rgb(0 0 0 / 18%), transparent) top / 100% 8px scroll no-repeat,
+    linear-gradient(transparent, rgb(0 0 0 / 18%)) bottom / 100% 8px scroll no-repeat;
+}
+
+[data-sidebar="closed"] .scroll {
+  padding-inline: 0;
+  scrollbar-width: none;
+}
+
+.group,
+.stack,
+.foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.heading {
+  padding: 10px 8px 2px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+}
+
+.foot {
+  flex-direction: row;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pair {
+  display: flex;
+  gap: 2px;
+}
+
+.pair > *,
+.foot > button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sidebar button {
+  border-radius: 8px;
+}
+
+.sidebar [data-command-labels="row"] button {
+  justify-content: flex-start;
+}
+
+/* 畳んだとき: アイコンを縦 1 列に並べ、分類は線で区切る。 */
+[data-sidebar="closed"] .group,
+[data-sidebar="closed"] .foot {
+  align-items: center;
+  padding: 6px 0;
+}
+
+[data-sidebar="closed"] .foot,
+[data-sidebar="closed"] .pair {
+  flex-direction: column;
+}
+
+[data-sidebar="closed"] :is(.pair, .foot) > button {
+  flex: 0 0 auto;
+}
+
+[data-sidebar="closed"] .group + .group {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chooser {
+  width: 276px;
+  padding: 4px 6px;
+}

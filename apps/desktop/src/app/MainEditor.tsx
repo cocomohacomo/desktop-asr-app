@@ -8,7 +8,7 @@ import type {
 } from "@desktop-asr/contract";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
-import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
+import { AppHeader, toggleThemeMode, type HeaderSaveState, type ShareTarget } from "../components/AppHeader.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
 import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
 import { BODY_SIZE_MAX, BODY_SIZE_MIN, getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
@@ -33,7 +33,8 @@ import { FindBar } from "../components/FindBar.tsx";
 import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
 import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
-import { EditorHeaderControls } from "../components/EditorHeaderControls.tsx";
+import { Sidebar } from "../components/Sidebar.tsx";
+import { useSidebar } from "./useSidebar.ts";
 import { SpeakerManager } from "../components/SpeakerManager.tsx";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
 import { buildParagraphs } from "./paragraphs.ts";
@@ -124,7 +125,7 @@ const TRIM_KEPT: CommandResult = {
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * APP-01〜07 Main Editor（v3.0: ヘッダー・縦タイムライン・引出線・段落の本文・ステータスバー）。
+ * APP-01〜07 Main Editor（v4.0: ヘッダー・左のサイドバー・縦タイムライン・引出線・段落の本文・ステータスバー）。
  */
 export function MainEditor({
   backend,
@@ -148,7 +149,7 @@ export function MainEditor({
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
   const caretTime = useCaretTime(backend, session.document);
-  // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
+  // 認識設定と情報は設定のパネルにまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
   useEffect(() => {
@@ -203,6 +204,8 @@ export function MainEditor({
     void session.run({ type: "GetChangeHistory", segmentId });
   };
   const uiPrefs = useUiPrefs();
+  const sidebar = useSidebar();
+  const [shareTarget, setShareTarget] = useState<ShareTarget>({ caret: false, ranged: false });
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
   useEffect(() => {
@@ -481,7 +484,16 @@ export function MainEditor({
     resumeText();
   };
 
-  /** コマンドメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
+  /** 共有のメニューを開く前に、本文の選択を覚える（コピー・貼り付けの対象）。 */
+  const rememberShareTarget = () => {
+    savedRange.current = textApi.current?.selection() ?? null;
+    setShareTarget({
+      caret: savedRange.current !== null,
+      ranged: savedRange.current !== null && window.getSelection()?.isCollapsed === false,
+    });
+  };
+
+  /** コマンドメニュー・共有のメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
   const editFromMenu = (action: BodyEditAction) => {
     // 読むのは押した直後（利用者の操作の中）でないと断られる。
     const text = action === "paste" ? navigator.clipboard?.readText() : undefined;
@@ -778,6 +790,9 @@ export function MainEditor({
       case "toggleTheme":
         toggleThemeMode();
         return;
+      case "toggleSidebar":
+        sidebar.toggle();
+        return;
       case "focusMode":
         updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
         return;
@@ -912,9 +927,6 @@ export function MainEditor({
     runShortcut(decision.action);
   };
 
-  const openMiniWindow =
-    backend.openRecorderWindow && (() => void backend.openRecorderWindow?.());
-
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
       <div className={styles.shell}>
@@ -930,53 +942,21 @@ export function MainEditor({
           renameRequest={renameRequest}
           onRenameDone={() => activeSegmentId && returnToText(activeSegmentId)}
           projectTitle={session.project?.metadata?.title ?? null}
-          onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
           fileProgress={session.fileProgress}
-          canUndo={session.canUndo || editingDraft}
-          canRedo={session.canRedo}
-          undoLabel={session.undoLabel}
-          redoLabel={session.redoLabel}
           saving={saving}
           readOnly={readOnly}
           searchOpen={find.open}
-          onOpenMiniWindow={openMiniWindow}
-          controls={
-            <EditorHeaderControls
-              recording={recording}
-              paused={paused}
-              waitingDevice={waitingDevice}
-              hasContent={hasContent}
-              hasAudio={hasAudio}
-              readOnly={readOnly}
-              saving={saving}
-              asrRunning={asrRunning}
-              recognitionDisabledReason={recognitionDisabledReason}
-              inputDevices={session.inputDevices}
-              asr={session.status?.asr}
-              playback={session.playback}
-              sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-              bindings={bindings}
-              run={runAfterDrafts}
-              onStartRecording={startRecording}
-              onStopRecording={() => setConfirmStop(true)}
-              onOpenMiniWindow={openMiniWindow}
-              onTogglePlay={() => playback.togglePlay()}
-              onSeekBy={playback.seekBy}
-              onSetPoint={(point) => void playback.setLoopPoint(point)}
-            />
-          }
-          onSave={onSave}
-          onSaveAs={onSaveAs}
-          onExport={session.document ? openExport : undefined}
-          onUndo={() => runHistory("undo")}
-          onRedo={() => runHistory("redo")}
-          onGoHome={onGoHome}
+          sidebarOpen={sidebar.open}
+          onToggleSidebar={sidebar.toggle}
+          recording={recording ? { paused, waitingDevice } : null}
+          hasDocument={session.document !== null}
+          shareTarget={shareTarget}
+          onShareOpen={rememberShareTarget}
+          onCopySelection={() => editFromMenu("copy")}
+          onPaste={() => editFromMenu("paste")}
           onToggleSearch={() => (find.open ? find.closeFind(false) : find.openFind())}
-          onCopyAll={session.document ? () => void exporting.copyAll() : undefined}
-          settingsOpen={settingsOpen}
-          onOpenSettings={() => setSettingsOpen((v) => !v)}
-          onToggleShortcuts={() => setShowShortcuts((v) => !v)}
+          onAction={runShortcut}
         />
         {session.project?.readOnly && (
           <ReadOnlyBanner
@@ -996,127 +976,158 @@ export function MainEditor({
           readOnly={readOnly}
           onCommand={runAfterDrafts}
         />
-        <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
-          {find.open && <FindBar {...find.barProps} />}
-          <PlayingHighlight store={stream} segments={segments} active={playing} />
-          <Timeline
-            document={session.document}
-            store={stream}
-            caretTime={caretTime}
-            zoom={timelineZoom}
-            onZoomChange={setTimelineZoom}
-            activeSegmentId={activeSegmentId}
-            selectedSegments={selectedSegments}
-            onSeek={(position) =>
-              void session.run({ type: "Seek", position: Math.round(position) })
-            }
-            onJumpToSegment={jumpToSegment}
-            scrollRef={timelineScrollRef}
-            apiRef={timelineApi}
-            readOnly={saving || readOnly}
-            recognitionLocks={session.recognitionLocks}
-            onMoveBoundary={async (chunkId, edge, to) => {
-              let caret: { forget: () => void } | undefined;
-              const result = await runOnText(
-                {
-                  type: "MoveChunkBoundary",
-                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
-                  chunkId,
-                  edge,
-                  to: Math.round(to),
-                },
-                () => {
-                  caret = textApi.current?.rememberForUndo();
-                },
-              );
-              if (result.status === "rejected") caret?.forget();
-              return result.status === "rejected"
-                ? result.message || "境界を動かせません"
-                : null;
-            }}
-            onMoveSegmentBoundary={async (segmentId, to) => {
-              const doc = latestDocument.current ?? session.document;
-              if (!doc) return "文書がありません";
-              const result = await runOnText({
-                type: "MoveSegmentBoundary",
-                baseDocRevision: doc.docRevision,
-                segmentId,
-                to: Math.round(to),
-              });
-              return result.status === "rejected"
-                ? result.message || "境界を動かせません"
-                : null;
-            }}
-            trimBlocked={trimBlocked}
-            onTrim={(keep) => void trimTo(keep)}
-            onEnterBoundary={leaveText}
-            onExitBoundary={() => {
-              returnToText(activeSegmentId);
-            }}
-          />
-          <LeaderLines
-            document={session.document}
-            zoom={timelineZoom}
-            timelineRef={timelineScrollRef}
-            activeSegmentId={activeSegmentId}
-            selectedSegments={selectedSegments}
-          />
-          <Transcript
-            document={session.document}
-            partial={session.partial}
-            partialRate={partialRate}
-            recognizing={asrRunning || recording}
-            listening={
-              recordingState === "recording" &&
-              asrRunning &&
-              !engineUnavailable &&
-              session.asrSettings?.livePartials === false
-                ? session.status?.engines.live === "ready" ? "ready" : "preparing"
-                : null
-            }
-            lineHeight={lineHeight}
-            onCommand={session.run}
-            readOnly={saving || readOnly}
-            focusSegmentId={focusSegmentId}
-            followSegmentId={asrRunning || recording ? session.followSegmentId : null}
-            onUserScrollTranscript={session.clearFollowSegment}
-            onEditingChange={setEditingDraft}
-            commitDraftsRef={commitDraftsRef}
-            apiRef={textApi}
-            selectedSegments={selectedSegments}
-            onSelectedSegmentsChange={setSelectedSegments}
-            onRenameParagraph={renameParagraph}
-            nameEditRequest={nameEditRequest}
+        <div className={styles.workspace}>
+          <Sidebar
+            open={sidebar.open}
+            overlay={sidebar.overlay}
+            onDismiss={sidebar.dismiss}
+            recording={recording}
+            paused={paused}
+            waitingDevice={waitingDevice}
+            hasContent={hasContent}
+            hasAudio={hasAudio}
+            hasProject={session.project !== null}
+            readOnly={readOnly}
+            saving={saving}
+            asrRunning={asrRunning}
+            recognitionDisabledReason={recognitionDisabledReason}
+            inputDevices={session.inputDevices}
+            asr={session.status?.asr}
+            playback={session.playback}
+            sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+            canUndo={session.canUndo || editingDraft}
+            canRedo={session.canRedo}
+            undoLabel={session.undoLabel}
+            redoLabel={session.redoLabel}
             showSpeakers={showSpeakers}
-            onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
-            empty={
-              !recording && (
-                <EmptyTranscript
-                  hasAudio={hasAudio}
-                  recordDisabled={readOnly || asrRunning || saving}
-                  recognitionDisabledReason={recognitionDisabledReason}
-                  onRecord={startRecording}
-                  onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
-                />
-              )
-            }
-            onBodyMenu={openCaretMenu}
-            banner={
-              saveBanner.banner && (
-                <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
-              )
-            }
-            onActiveSegment={(segmentId) => {
-              setActiveSegmentId(segmentId);
-              // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
-              if (segmentId && session.playback?.segmentId !== segmentId) {
-                void session.run({
-                  type: "SetLoopSegment",
-                  segmentId,
-                });
-              }
-            }}
+            miniWindow={Boolean(backend.openRecorderWindow)}
+            settingsOpen={settingsOpen}
+            run={runAfterDrafts}
+            onAction={runShortcut}
+            onSetPoint={(point) => void playback.setLoopPoint(point)}
           />
+          <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
+            {find.open && <FindBar {...find.barProps} />}
+            <PlayingHighlight store={stream} segments={segments} active={playing} />
+            <Timeline
+              document={session.document}
+              store={stream}
+              caretTime={caretTime}
+              zoom={timelineZoom}
+              onZoomChange={setTimelineZoom}
+              activeSegmentId={activeSegmentId}
+              selectedSegments={selectedSegments}
+              onSeek={(position) =>
+                void session.run({ type: "Seek", position: Math.round(position) })
+              }
+              onJumpToSegment={jumpToSegment}
+              scrollRef={timelineScrollRef}
+              apiRef={timelineApi}
+              readOnly={saving || readOnly}
+              recognitionLocks={session.recognitionLocks}
+              onMoveBoundary={async (chunkId, edge, to) => {
+                let caret: { forget: () => void } | undefined;
+                const result = await runOnText(
+                  {
+                    type: "MoveChunkBoundary",
+                    baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                    chunkId,
+                    edge,
+                    to: Math.round(to),
+                  },
+                  () => {
+                    caret = textApi.current?.rememberForUndo();
+                  },
+                );
+                if (result.status === "rejected") caret?.forget();
+                return result.status === "rejected"
+                  ? result.message || "境界を動かせません"
+                  : null;
+              }}
+              onMoveSegmentBoundary={async (segmentId, to) => {
+                const doc = latestDocument.current ?? session.document;
+                if (!doc) return "文書がありません";
+                const result = await runOnText({
+                  type: "MoveSegmentBoundary",
+                  baseDocRevision: doc.docRevision,
+                  segmentId,
+                  to: Math.round(to),
+                });
+                return result.status === "rejected"
+                  ? result.message || "境界を動かせません"
+                  : null;
+              }}
+              trimBlocked={trimBlocked}
+              onTrim={(keep) => void trimTo(keep)}
+              onEnterBoundary={leaveText}
+              onExitBoundary={() => {
+                returnToText(activeSegmentId);
+              }}
+            />
+            <LeaderLines
+              document={session.document}
+              zoom={timelineZoom}
+              timelineRef={timelineScrollRef}
+              activeSegmentId={activeSegmentId}
+              selectedSegments={selectedSegments}
+            />
+            <Transcript
+              document={session.document}
+              partial={session.partial}
+              partialRate={partialRate}
+              recognizing={asrRunning || recording}
+              listening={
+                recordingState === "recording" &&
+                asrRunning &&
+                !engineUnavailable &&
+                session.asrSettings?.livePartials === false
+                  ? session.status?.engines.live === "ready" ? "ready" : "preparing"
+                  : null
+              }
+              lineHeight={lineHeight}
+              onCommand={session.run}
+              readOnly={saving || readOnly}
+              focusSegmentId={focusSegmentId}
+              followSegmentId={asrRunning || recording ? session.followSegmentId : null}
+              onUserScrollTranscript={session.clearFollowSegment}
+              onEditingChange={setEditingDraft}
+              commitDraftsRef={commitDraftsRef}
+              apiRef={textApi}
+              selectedSegments={selectedSegments}
+              onSelectedSegmentsChange={setSelectedSegments}
+              onRenameParagraph={renameParagraph}
+              nameEditRequest={nameEditRequest}
+              showSpeakers={showSpeakers}
+              onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
+              empty={
+                !recording && (
+                  <EmptyTranscript
+                    hasAudio={hasAudio}
+                    recordDisabled={readOnly || asrRunning || saving}
+                    recognitionDisabledReason={recognitionDisabledReason}
+                    onRecord={startRecording}
+                    onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
+                  />
+                )
+              }
+              onBodyMenu={openCaretMenu}
+              banner={
+                saveBanner.banner && (
+                  <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
+                )
+              }
+              onActiveSegment={(segmentId) => {
+                setActiveSegmentId(segmentId);
+                // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
+                if (segmentId && session.playback?.segmentId !== segmentId) {
+                  void session.run({
+                    type: "SetLoopSegment",
+                    segmentId,
+                  });
+                }
+              }}
+            />
+          </div>
         </div>
         {infoOpen && session.project && (
           <ProjectInfoDialog

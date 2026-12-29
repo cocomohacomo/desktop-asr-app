@@ -1,22 +1,33 @@
-/* ヘッダーの再生操作。くり返し・速度・音量は、押すと下に選択を開く。 */
-.bar {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+/* サイドバーの再生操作。くり返し・速度・音量は、押すと横に選択を開く。 */
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-:global([data-title="compact"]) .bar {
-  gap: 0;
+.row {
+  display: flex;
+  gap: 2px;
+}
+
+/* 畳んだサイドバーでは、縦に 1 つずつ並べる。 */
+[data-sidebar="closed"] .row {
+  flex-direction: column;
+}
+
+.row:empty {
+  display: none;
 }
 
 /* 名前や値が変わっても、隣のボタンを動かさない。 */
-:global([data-command-labels="all"]) .bar button.play,
-:global([data-command-labels="all"]) .bar button.loop {
-  min-width: calc(49px + var(--icon-grow) / 2);
+[data-sidebar="open"] .row > * {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
-:global([data-command-labels="all"]) .bar button.value {
-  min-width: calc(44px + var(--icon-grow) / 2);
+[data-sidebar="open"] .row > span > button {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .volume {

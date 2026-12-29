@@ -1,68 +1,82 @@
-/* 編集画面のヘッダー（APP-01 v3.0）: 1 行に必要な操作だけを並べる。 */
+/* 編集画面のヘッダー（APP-01 v4.0）: 1 行に、保存・検索・共有とファイル名だけを並べる。 */
 .header {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
-  height: var(--layout-header-height);
-  padding: 0 var(--space-3);
+  height: var(--layout-editor-header-height);
+  padding: 0 8px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   white-space: nowrap;
+}
+
+.header button {
+  border-radius: 8px;
 }
 
 .divider {
   flex: 0 0 auto;
   width: 1px;
   height: 20px;
-  margin: 0 var(--space-1);
   background: var(--border-subtle);
 }
 
-/* 案件名から再生までの欄。狭いときは横にスクロールする（文字は省略せずに出す）。 */
-.scroller {
+.actions,
+.split {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  height: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
-  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
 }
 
-.scroller::-webkit-scrollbar {
-  height: 4px;
+.actions {
+  gap: 4px;
 }
 
-.scroller::-webkit-scrollbar-thumb {
-  border-radius: 2px;
-  background: var(--border-strong);
+/* 保存と、保存のしかたの ▾ を 1 つのボタンに見せる。 */
+.split {
+  border-radius: 8px;
+}
+
+.split:hover {
+  background: var(--bg-hover);
+}
+
+.split button:hover:not(:disabled) {
+  background: var(--bg-pressed);
+}
+
+.split button.more {
+  width: calc(18px + var(--icon-grow) / 2);
 }
 
 .title {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 0;
   align-items: center;
   gap: var(--space-2);
-  margin-right: auto;
+  min-width: 0;
 }
 
 .project {
-  flex: none;
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: var(--type-ui-size);
   font-weight: 600;
   color: var(--text-primary);
 }
 
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .projectButton {
   max-width: 100%;
   overflow: hidden;
-  margin: 0 -4px;
+  margin: 0;
   padding: 2px 4px;
   border: 0;
   border-radius: 4px;
@@ -79,8 +93,8 @@
 }
 
 .rename {
-  position: relative;
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 2px;
 }
@@ -126,40 +140,13 @@
 }
 
 .projectTitle {
+  flex: 0 1 auto;
   max-width: 240px;
+  min-width: 0;
   overflow: hidden;
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 幅が足りなければ、題名より操作を優先する（題名はファイル名のヒントにも出る）。 */
-.header:not([data-title="on"]) .projectTitle {
-  display: none;
-}
-
-/* さらに足りなければ、あまり使わない操作を「その他」へ移す（useHeaderLabels）。 */
-.header:is([data-more-level="1"], [data-more-level="2"], [data-more-level="3"]) [data-more="1"],
-.header:is([data-more-level="2"], [data-more-level="3"]) [data-more="2"],
-.header[data-more-level="3"] [data-more="3"] {
-  display: none;
-}
-
-.header[data-title="compact"] .project:not(:has(input)) {
-  max-width: 130px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.header[data-title="compact"] .controls {
-  padding-right: 4px;
-}
-
-.header[data-title="compact"],
-.header[data-title="compact"] .title,
-.header[data-title="compact"] .scroller {
-  gap: 4px;
 }
 
 .save {
@@ -167,13 +154,12 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  /* 「保存済み」と「未保存」が入れ替わっても、隣の操作を動かさない。 */
-  min-width: 5em;
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
 }
 
 .dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -193,59 +179,50 @@
   background: var(--state-error);
 }
 
-.controls,
-.actions {
+/* 録音中だけ右端に出す。 */
+.recording {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-2);
+  padding: 0 4px 0 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--state-recording) 12%, transparent);
+  color: var(--state-recording);
 }
 
-.controls {
-  gap: var(--space-1);
-  padding-right: 16px;
+.recordingState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
 }
 
-.actions {
-  gap: 2px;
+.recordingState .dot {
+  background: var(--state-recording);
 }
 
-/* スマホの幅: 2 段にする（上: ワークスペース・元に戻す・保存など、下: 案件名と録音・再生の操作）。 */
-@media (max-width: 600px) {
-  .header {
-    flex-wrap: wrap;
-    align-content: center;
-    height: var(--layout-editor-header-height);
-    padding: 4px var(--space-2);
-    row-gap: 2px;
-  }
+.recordingState[data-paused] .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--state-recording);
+}
 
-  .header > .divider {
+/* 狭い窓: 操作はアイコンだけ、題名は隠し、名前と録音の停止を残す。 */
+@media (max-width: 760px) {
+  .header .actions [data-command-text],
+  .projectTitle,
+  .recordingText {
     display: none;
   }
+}
 
-  .actions {
-    /* 幅が足りないときは折り返さず横にスクロールする（基準幅 0 で同じ段に収める）。 */
-    flex: 1 1 0;
-    justify-content: flex-start;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
+@media (max-width: 480px) {
+  .header {
+    gap: 4px;
   }
 
-  .scroller {
-    order: 3;
-    flex: 1 0 100%;
-    height: calc(36px + var(--icon-grow));
-  }
-
-  .title {
-    margin-right: var(--space-2);
-  }
-
-  .project:not(:has(input)) {
-    max-width: 40vw;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .divider {
+    display: none;
   }
 }

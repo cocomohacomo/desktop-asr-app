@@ -65,6 +65,7 @@ import { Button } from "./Button.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { SidebarCommandList } from "./SidebarCommandList.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
 import { formatDateTime } from "../app/format.ts";
@@ -354,7 +355,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label="明るさ"
           htmlFor="theme-mode"
-          desc="編集画面の右上の月・太陽のボタンでも切り替えられます。"
+          desc="編集画面の左のサイドバーの「ライト」「ダーク」でも切り替えられます。"
           control={
             <select
               id="theme-mode"
@@ -424,7 +425,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label="ボタンの大きさ"
           htmlFor="button-size"
-          desc="「中」と「大」では、編集画面の上部のボタンに名前も出ます。録音のミニウィンドウは変わりません。"
+          desc="「中」と「大」では、編集画面の上部と再生のボタンに名前も出ます。録音のミニウィンドウは変わりません。"
           control={
             <select
               id="button-size"
@@ -446,6 +447,24 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           desc="ボタン・メニュー・設定の文字。"
           control={<FontSelect id="ui-font" value={prefs.uiFont} onChange={(uiFont) => updateUiPrefs({ uiFont })} />}
         />
+        </Group>
+        <Group title="左のサイドバー">
+          <Row
+            label="サイドバーを広げて、名前も出す"
+            desc="オフにすると、アイコンだけの細い帯になります。"
+            control={
+              <Toggle
+                label="サイドバーを広げて、名前も出す"
+                checked={prefs.sidebar.open}
+                onChange={(open) => updateUiPrefs({ sidebar: { open } })}
+              />
+            }
+          />
+          <Row
+            label="サイドバーに出すコマンド"
+            desc="隠したコマンドも、キーで使えます。キーは「キーボードショートカット」で決められます。"
+            below={<SidebarCommandList />}
+          />
         </Group>
         <Group title="本文とタイムライン">{displayRows}</Group>
       </Section>

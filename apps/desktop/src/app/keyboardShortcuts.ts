@@ -59,6 +59,7 @@ export type ShortcutAction =
   | "volumeDown"
   | "toggleTheme"
   | "focusMode"
+  | "toggleSidebar"
   | "backToEditor"
   | "saveAs"
   | "openProject"
@@ -534,6 +535,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "集中モード（本文だけにする）",
     category: "表示",
     defaults: ["Ctrl+Shift+M"],
+  },
+  {
+    action: "toggleSidebar",
+    label: "左のサイドバーを広げる / 畳む",
+    category: "表示",
+    defaults: ["Ctrl+B"],
   },
   {
     action: "zoomIn",

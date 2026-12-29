@@ -39,7 +39,7 @@
   background: color-mix(in srgb, var(--state-recording) 14%, transparent);
 }
 
-/* 名前つき: アイコンと名前を 1 つの正方形に近い面で囲む。アイコンが「中」以上のヘッダーで出す。 */
+/* 名前つき。`all` はアイコンの下、`row` はアイコンの横に出す。 */
 .text {
   display: none;
   font-size: calc(10px + var(--icon-grow) / 8);
@@ -58,4 +58,17 @@
 
 :global([data-command-labels="all"]) .text {
   display: block;
+}
+
+:global([data-command-labels="row"]) .button:has(.text) {
+  gap: 8px;
+  width: auto;
+  padding: 0 8px;
+}
+
+:global([data-command-labels="row"]) .text {
+  display: block;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  text-overflow: ellipsis;
 }

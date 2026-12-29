@@ -57,7 +57,7 @@
   --icon-scale: 1;
   --icon-grow: calc(16px * (var(--icon-scale) - 1));
   --layout-header-height: calc(44px + var(--icon-grow));
-  /* 編集画面のヘッダー（スマホの幅では 2 段）。設定のパネルはこの下に重ねる。 */
+  /* 編集画面のヘッダー。設定のパネルはこの下に重ねる。 */
   --layout-editor-header-height: var(--layout-header-height);
   --layout-status-height: 32px;
   --layout-left-width: 259px;
@@ -265,10 +265,4 @@ textarea:focus:not(:focus-visible),
 select:focus:not(:focus-visible),
 [tabindex]:focus:not(:focus-visible) {
   outline: none;
-}
-
-@media (max-width: 600px) {
-  :root {
-    --layout-editor-header-height: calc(82px + 2 * var(--icon-grow));
-  }
 }

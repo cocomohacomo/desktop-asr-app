@@ -9,10 +9,8 @@ export interface IconButtonProps
   label: string;
   /** ツールチップの 2 行目。初めての人に、押すと何が起きるかを伝える。 */
   tip?: string;
-  /** アイコンの下に出す短い名前（編集画面のヘッダーだけ。アイコンの大きさに応じて `useHeaderLabels` が出し分ける）。 */
+  /** アイコンに添える短い名前。外側の `data-command-labels` が、下（all）・横（row）に出すかを決める。 */
   text?: string;
-  /** ヘッダーの幅が足りないとき「その他」へ移す順（1 が最初）。 */
-  "data-more"?: number;
   /** 押した状態（切り替え）。 */
   pressed?: boolean;
   /** 枠つき（録音などの主な操作）。 */

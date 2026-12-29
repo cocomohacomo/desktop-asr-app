@@ -23,13 +23,17 @@ export interface MenuItem {
 export interface PopoverButtonProps extends Omit<IconButtonProps, "onClick" | "children"> {
   /** 開いたときの中身。`close` で閉じ、ボタンへフォーカスを戻す。 */
   children: (close: () => void) => ReactNode;
+  /** 面を出す側。サイドバーでは右に出す。 */
+  side?: "below" | "right";
+  /** 開く直前に呼ぶ。 */
+  onOpen?: () => void;
 }
 
 /**
- * 押すと下に小さな面を開くボタン。ヘッダーの欄は横にスクロールするので、面は画面に固定して出す。
+ * 押すと下か右に小さな面を開くボタン。サイドバーは縦にスクロールするので、面は画面に固定して出す。
  * 外を押す・Esc・幅が変わると閉じる。
  */
-export function PopoverButton({ children, ...button }: PopoverButtonProps) {
+export function PopoverButton({ children, side = "below", onOpen, ...button }: PopoverButtonProps) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -44,16 +48,24 @@ export function PopoverButton({ children, ...button }: PopoverButtonProps) {
     const anchor = anchorRef.current;
     if (!open || !panel || !anchor) return;
     const at = anchor.getBoundingClientRect();
-    const left = Math.min(at.left, window.innerWidth - panel.offsetWidth - 8);
+    const left = Math.min(
+      side === "right" ? at.right + 8 : at.left,
+      window.innerWidth - panel.offsetWidth - 8,
+    );
     panel.style.left = `${Math.max(8, left)}px`;
-    panel.style.top = `${at.bottom + 4}px`;
-    panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
+    if (side === "right") {
+      panel.style.maxHeight = `${window.innerHeight - 16}px`;
+      panel.style.top = `${Math.max(8, Math.min(at.top, window.innerHeight - panel.offsetHeight - 8))}px`;
+    } else {
+      panel.style.top = `${at.bottom + 4}px`;
+      panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
+    }
     const first =
       panel.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ??
       panel.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)");
     first?.focus({ preventScroll: true });
     first?.scrollIntoView({ block: "center" });
-  }, [open]);
+  }, [open, side]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +89,10 @@ export function PopoverButton({ children, ...button }: PopoverButtonProps) {
         {...button}
         aria-haspopup="true"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen(!open);
+        }}
       />
       {open &&
         createPortal(
