@@ -1,5 +1,5 @@
 import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
 import { keptSpan, movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
 import styles from "./TimelineTrim.module.css";
@@ -44,6 +44,19 @@ export function TimelineTrim({
   useEffect(() => {
     if (blocked) show(null);
   }, [blocked]);
+
+  // 時刻は、動かしているつまみの右（タイムラインの外）に出す。
+  const timeRef = useRef<HTMLSpanElement>(null);
+  const handles = useRef<Partial<Record<TrimEdge, HTMLDivElement | null>>>({});
+  useLayoutEffect(() => {
+    const handle = draft && handles.current[draft.edge];
+    const time = timeRef.current;
+    if (!handle || !time) return;
+    const box = handle.getBoundingClientRect();
+    const line = draft.edge === "start" ? box.bottom : box.top;
+    time.style.left = `${box.right + 6}px`;
+    time.style.top = `${line - time.offsetHeight / 2}px`;
+  });
 
   const kept = keptSpan(document);
   const { audio } = document;
@@ -104,6 +117,9 @@ export function TimelineTrim({
         return (
           <div
             key={edge}
+            ref={(el) => {
+              handles.current[edge] = el;
+            }}
             role="slider"
             tabIndex={blocked ? -1 : 0}
             data-trim-edge={edge}
@@ -137,7 +153,7 @@ export function TimelineTrim({
         );
       })}
       {draft && (
-        <span className={styles.time} style={{ top: toY(draft.span[draft.edge]) }} role="status">
+        <span ref={timeRef} className={styles.time} role="status">
           {formatPrecise(draft.span[draft.edge], rate)}
         </span>
       )}

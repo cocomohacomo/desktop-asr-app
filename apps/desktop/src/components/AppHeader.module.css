@@ -78,6 +78,53 @@
   background: var(--bg-hover);
 }
 
+.rename {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.renameInput {
+  box-sizing: content-box;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--focus-ring);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.renameInput:focus {
+  outline: none;
+}
+
+.renameInput[aria-invalid="true"] {
+  border-color: var(--state-error);
+}
+
+.extension {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.renameProblem {
+  position: fixed;
+  top: calc(var(--layout-editor-header-height) + 4px);
+  z-index: 60;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 6px 10px;
+  border: 1px solid var(--state-error);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 14%);
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  white-space: normal;
+}
+
 .projectTitle {
   max-width: 240px;
   overflow: hidden;
@@ -99,7 +146,7 @@
   display: none;
 }
 
-.header[data-title="compact"] .project {
+.header[data-title="compact"] .project:not(:has(input)) {
   max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -196,7 +243,7 @@
     margin-right: var(--space-2);
   }
 
-  .project {
+  .project:not(:has(input)) {
     max-width: 40vw;
     overflow: hidden;
     text-overflow: ellipsis;

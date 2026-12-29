@@ -319,6 +319,29 @@ export function handleProjectCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "RenameProject") {
+    const stem = command.name.trim().replace(/\.vdoc$/i, "").trim();
+    if (stem === "" || /[\\/:*?"<>|]/.test(stem)) {
+      return { status: "rejected", code: "InvalidSetting", message: "ファイル名に使えない文字があります。" };
+    }
+    const from = bundle.project.path;
+    const to = from?.replace(/[^\\/]+$/, `${stem}.vdoc`) ?? null;
+    if (to && to !== from && bundle.recent.some((p) => p.path === to)) {
+      return {
+        status: "rejected",
+        code: "FileAccess",
+        message: `同じ場所に「${stem}.vdoc」が既にあります。別の名前にしてください。`,
+      };
+    }
+    bundle.project = { ...bundle.project, path: to, name: `${stem}.vdoc` };
+    if (from) bundle.recent = bundle.recent.filter((p) => p.path !== from);
+    mutators.emitAll([
+      { type: "ProjectChanged", project: structuredClone(bundle.project) },
+      ...(to ? [rememberRecent(bundle, to)] : []),
+    ]);
+    return { status: "accepted" };
+  }
+
   if (command.type === "SaveAs") {
     const createdAt = new Date().toISOString();
     const next = revision(

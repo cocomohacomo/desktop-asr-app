@@ -5,7 +5,7 @@
   flex: 0 0 auto;
   flex-direction: column;
   /* 幅と数字の欄は Timeline.tsx が目盛りの文字数から決める（--tl-w・--tl-label）。帯は右端から 7px（引出線の水平部分と同じ）。 */
-  width: var(--tl-w, 88px);
+  width: var(--tl-w, 63px);
   min-height: 0;
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -16,7 +16,7 @@
 
 .head {
   flex: 0 0 auto;
-  padding: 6px 4px;
+  padding: 6px 2px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -24,11 +24,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .zoomButton {
-  width: calc(26px + var(--icon-grow) / 2);
+  flex: 0 1 calc(26px + var(--icon-grow) / 2);
+  min-width: 0;
+  padding: 0;
   height: calc(24px + var(--icon-grow) / 2);
   border-color: var(--border-subtle);
   background: var(--bg-panel);
@@ -60,13 +62,22 @@
   cursor: pointer;
 }
 
+/* 時刻の数字と、帯へ向けた短い印。 */
 .tick {
   position: absolute;
-  right: 0;
   left: 0;
+  width: calc(var(--tl-label, 38px) + 3px);
   height: 0;
-  border-top: 1px solid var(--border-subtle);
   pointer-events: none;
+}
+
+.tick::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  border-top: 1px solid var(--border-strong);
+  content: "";
 }
 
 .tickLabel {
@@ -84,7 +95,7 @@
 /* セグメントの帯（話者の色）。 */
 .band {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 19px);
+  left: calc(var(--tl-w, 63px) - 19px);
   width: 12px;
   padding: 0;
   border: none;
@@ -99,7 +110,7 @@
 }
 
 .active {
-  left: calc(var(--tl-w, 88px) - 22px);
+  left: calc(var(--tl-w, 63px) - 22px);
   width: 18px;
   opacity: 1;
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);
@@ -121,7 +132,7 @@
 .playhead {
   position: absolute;
   right: 0;
-  left: var(--tl-label, 40px);
+  left: var(--tl-label, 38px);
   height: 0;
   border-top: 2px solid var(--state-playing);
   pointer-events: none;
@@ -131,7 +142,7 @@
 .caretLine {
   position: absolute;
   right: 0;
-  left: var(--tl-label, 40px);
+  left: var(--tl-label, 38px);
   height: 0;
   border-top: 1px solid var(--accent);
   pointer-events: none;
@@ -161,8 +172,8 @@
 /* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
 .boundary {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 31px);
-  width: 29px;
+  left: calc(var(--tl-w, 63px) - 25px);
+  width: 23px;
   height: 9px;
   margin-top: -5px;
   padding: 0;
@@ -214,7 +225,7 @@
 
 /* 発話境界（W1-3）: 帯の幅だけの点線。チャンク境界より控えめにする。 */
 .segmentBoundary {
-  left: calc(var(--tl-w, 88px) - 23px);
+  left: calc(var(--tl-w, 63px) - 23px);
   width: 20px;
 }
 
@@ -238,16 +249,6 @@
   color: var(--text-primary);
   pointer-events: none;
   z-index: 3;
-}
-
-/* 細かい目盛り（数字なし）。拡大すると細かくなる。帯の左に短く引く。 */
-.minorTick {
-  position: absolute;
-  left: calc(var(--tl-w, 88px) - 35px);
-  width: 12px;
-  height: 0;
-  border-top: 1px solid var(--border-subtle);
-  pointer-events: none;
 }
 
 /* コンパクト表示（狭いウィンドウ）: 帯の幅だけにして、セグメントと話者の色だけを出す。 */

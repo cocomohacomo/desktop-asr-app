@@ -45,7 +45,6 @@ import {
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
-  minorTickStepSeconds,
   formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD as PAD,
@@ -63,8 +62,8 @@ import { MenuItems } from "./PopoverButton.tsx";
 import { TimelineTrim } from "./TimelineTrim.tsx";
 import styles from "./Timeline.module.css";
 
-/** タイムラインの最小の幅（px）。拡大・縮小のボタンが並ぶ幅。 */
-const TIMELINE_MIN_WIDTH = 88;
+/** 時刻の数字の右の幅（px）: 目盛りの印 6 + 帯 12 + 右の余白 7。 */
+const BAND_AREA = 25;
 
 export interface TimelineProps {
   document: DocumentView | null;
@@ -547,21 +546,18 @@ export function Timeline({
   const fromSample = Math.max(0, ((view.top - overscan - PAD) / pps) * rate);
   const toSample = ((view.top + view.height + overscan - PAD) / pps) * rate;
   const [first, last] = visibleRange(segments, fromSample, toSample);
-  // 目盛り: 数字つきの主目盛りと、拡大に応じて細かくなる目盛り（整数の刻みで数えて誤差をためない）。
+  // 目盛りは数字と短い印だけ（整数の刻みで数えて誤差をためない）。
   const step = tickStepSeconds(pps);
-  const minor = minorTickStepSeconds(pps);
-  const fine = minor ?? step;
-  const ticks: { t: number; major: boolean }[] = [];
+  const ticks: number[] = [];
   const endSec = Math.min(toSample, totalSamples) / rate;
-  const perMajor = Math.round(step / fine);
-  for (let i = Math.max(0, Math.floor(fromSample / rate / fine)); i * fine <= endSec; i += 1) {
-    ticks.push({ t: i * fine, major: i % perMajor === 0 });
+  for (let i = Math.max(0, Math.floor(fromSample / rate / step)); i * step <= endSec; i += 1) {
+    ticks.push(i * step);
   }
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
   const compact = narrow && focused === null && draft === null && edgeDraft === null;
-  // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は右に寄せ、数字と帯のあいだを詰める。
+  // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は数字のすぐ右に置く。
   const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
-  const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 31);
+  const width = labelWidth + BAND_AREA;
   const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
 
   return (
@@ -627,14 +623,14 @@ export function Timeline({
           }}
         >
           {!compact &&
-            ticks.map(({ t, major }) => (
+            ticks.map((t) => (
               <div
                 key={t}
-                className={major ? styles.tick : styles.minorTick}
+                className={styles.tick}
                 style={{ top: toY(t * rate) }}
                 aria-hidden="true"
               >
-                {major && <span className={styles.tickLabel}>{formatTick(t, step)}</span>}
+                <span className={styles.tickLabel}>{formatTick(t, step)}</span>
               </div>
             ))}
           <Bands

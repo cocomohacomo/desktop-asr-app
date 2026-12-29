@@ -52,7 +52,7 @@ export function TrimBar({
   const summary = trimSummary(document);
   if (!summary) return null;
   return (
-    <section className={`${styles.bar} ${styles.warn}`} aria-label="音声の前後の切り取り">
+    <section className={`${styles.bar} ${styles.warn} ${styles.bottom}`} aria-label="音声の前後の切り取り">
       <p className={styles.text}>
         {summary}を切り取ります。保存すると、その音声と薄く表示した本文を廃棄します。保存するまでは元に戻せます。
       </p>

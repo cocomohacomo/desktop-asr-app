@@ -27,6 +27,7 @@ import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
+import { StopRecordingDialog } from "../components/StopRecordingDialog.tsx";
 import { TrimBar } from "../components/TrimBar.tsx";
 import { FindBar } from "../components/FindBar.tsx";
 import type { BodyEditAction } from "../components/CommandMenu.tsx";
@@ -181,6 +182,8 @@ export function MainEditor({
   const savedRange = useRef<BodySelection | null>(null);
   const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
   /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
+  const [renameRequest, setRenameRequest] = useState(0);
+  const [confirmStop, setConfirmStop] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
   const [pendingVoiceprint, setPendingVoiceprint] = useState<{
     segmentId: string;
@@ -281,6 +284,10 @@ export function MainEditor({
   const waitingDevice =
     session.status?.recording.autoResume === "waitingForDevice";
   const recording = recordingState === "recording" || paused;
+  // 確認している間に録音が終わったら閉じる（次の録音で出したままにしない）。
+  useEffect(() => {
+    if (!recording) setConfirmStop(false);
+  }, [recording]);
   const hasContent = (session.document?.segments.length ?? 0) > 0;
   const saving = session.status?.save.state === "saving";
   // 停止・取り消しの途中も、終わるまでは次の認識・録音を始められない。
@@ -292,7 +299,7 @@ export function MainEditor({
     session.status?.issues.find((i) => i.code === "asrUnavailable")?.message ??
     "認識エンジンが使えません";
   const readOnly = Boolean(session.project?.readOnly);
-  const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
+  const projectName = session.project?.name ?? "無題";
   const hasAudio = Boolean(session.document?.audio);
 
   // ウィンドウのショートカット（v3.0 §5）。処理は描画ごとに最新へ差し替える（commandsRef）。
@@ -600,6 +607,9 @@ export function MainEditor({
       case "cancelTrim":
         void runTrim(action);
         return;
+      case "renameProject":
+        if (session.project && !readOnly) setRenameRequest((n) => n + 1);
+        return;
       case "projectInfo":
         if (session.project) setInfoOpen(true);
         return;
@@ -647,7 +657,7 @@ export function MainEditor({
         toggleSpeakerNames();
         return;
       case "toggleRecording":
-        if (recording) void session.run({ type: "StopRecording" });
+        if (recording) setConfirmStop(true);
         else if (!readOnly && !asrRunning && !saving) startRecording();
         return;
       case "pauseRecording":
@@ -910,6 +920,15 @@ export function MainEditor({
       <div className={styles.shell}>
         <AppHeader
           projectName={projectName}
+          versionNote={versionNote}
+          unsaved={!session.project?.path}
+          onRename={
+            session.project && !readOnly
+              ? (name) => session.run({ type: "RenameProject", name })
+              : undefined
+          }
+          renameRequest={renameRequest}
+          onRenameDone={() => activeSegmentId && returnToText(activeSegmentId)}
           projectTitle={session.project?.metadata?.title ?? null}
           onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
@@ -940,6 +959,7 @@ export function MainEditor({
               bindings={bindings}
               run={runAfterDrafts}
               onStartRecording={startRecording}
+              onStopRecording={() => setConfirmStop(true)}
               onOpenMiniWindow={openMiniWindow}
               onTogglePlay={() => playback.togglePlay()}
               onSeekBy={playback.seekBy}
@@ -976,13 +996,6 @@ export function MainEditor({
           readOnly={readOnly}
           onCommand={runAfterDrafts}
         />
-        {session.document?.trim && (
-          <TrimBar
-            document={session.document}
-            disabled={trimBlocked !== null}
-            onCancel={() => void trimTo(null)}
-          />
-        )}
         <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
           {find.open && <FindBar {...find.barProps} />}
           <PlayingHighlight store={stream} segments={segments} active={playing} />
@@ -1139,6 +1152,14 @@ export function MainEditor({
             onClose={() => setShowShortcuts(false)}
           />
         )}
+        {/* 本文の下に置く（上に出すと、本文が動き、上部のメニューの説明や一覧と重なる）。 */}
+        {session.document?.trim && (
+          <TrimBar
+            document={session.document}
+            disabled={trimBlocked !== null}
+            onCancel={() => void trimTo(null)}
+          />
+        )}
         <StreamStatusBar
           store={stream}
           status={session.status}
@@ -1240,6 +1261,20 @@ export function MainEditor({
             />
           );
         })()}
+        {confirmStop && recording && (
+          <StopRecordingDialog
+            paused={paused}
+            onStop={() => {
+              setConfirmStop(false);
+              void session.run({ type: "StopRecording" });
+            }}
+            onPause={() => {
+              setConfirmStop(false);
+              void session.run({ type: "PauseRecording" });
+            }}
+            onCancel={() => setConfirmStop(false)}
+          />
+        )}
         {confirmMerge && (
           <ConfirmDialog
             title="選択した発話を結合します"

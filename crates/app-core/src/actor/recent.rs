@@ -166,6 +166,16 @@ impl Actor {
         events
     }
 
+    /// 名前を変えた .vdoc を、一覧でも新しい場所にする。
+    pub(super) fn replace_recent(&mut self, from: &Path, to: &Path) -> Vec<CoreEvent> {
+        let from = std::path::absolute(from).unwrap_or_else(|_| from.to_path_buf());
+        let mut entries = self.recent_entries();
+        entries.retain(|e| Path::new(&e.path) != from);
+        let mut events = self.core.settings.persist(KEY, &entries);
+        events.extend(self.remember_recent(to));
+        events
+    }
+
     /// 一覧から外す（ファイルは変えない）。無いパスでも受ける。
     pub(super) fn forget_recent(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
         let mut entries = self.recent_entries();

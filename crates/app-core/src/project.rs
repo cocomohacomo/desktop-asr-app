@@ -154,6 +154,8 @@ pub struct ProjectState {
     stamp: Option<vdoc::FileStamp>,
     /// 取り込んだ音声のファイル名（表示名・`originalName`）。
     original_name: Option<String>,
+    /// 保存する前に付けた名前（保存すると、ファイルの名前になる）。
+    unsaved_name: Option<String>,
     /// 内容の変更回数。保存した時点の値と違えば未保存。
     pub(crate) edits: u64,
     saved_edits: u64,
@@ -199,6 +201,7 @@ impl ProjectState {
             preserved: vdoc::Preserved::default(),
             stamp: None,
             original_name: None,
+            unsaved_name: None,
             edits: 0,
             saved_edits: 0,
             saved_position: None,
@@ -1123,6 +1126,20 @@ impl Core {
         result
     }
 
+    /// まだ保存していない文書に名前を付ける（保存するときの名前の初めの値になる）。
+    pub(crate) fn name_unsaved(&mut self, file_name: String) -> Vec<CoreEvent> {
+        self.project.unsaved_name = Some(file_name);
+        vec![self.project_event()]
+    }
+
+    /// ファイルの名前が変わった（中身と更新日時はそのまま）。次の保存で写す保存履歴なども新しい場所から読む。
+    pub(crate) fn set_project_path(&mut self, path: PathBuf) {
+        if let Some(source) = &mut self.project.preserved.source {
+            source.clone_from(&path);
+        }
+        self.project.path = Some(path);
+    }
+
     pub(crate) fn project_event(&self) -> CoreEvent {
         let project = &self.project;
         let name = project
@@ -1131,6 +1148,7 @@ impl Core {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(str::to_owned)
+            .or_else(|| project.unsaved_name.clone())
             .or_else(|| project.original_name.clone())
             .unwrap_or_else(|| "無題".into());
         CoreEvent::ProjectChanged {
@@ -1189,6 +1207,7 @@ impl Core {
             | Command::Undo
             | Command::Redo
             | Command::Save
+            | Command::RenameProject { .. }
             | Command::RecoverAsrJournal { .. }
             | Command::RestoreRevision { .. }
             | Command::StartRecognition
@@ -1322,6 +1341,7 @@ impl Core {
         let next_save_id = self.project.next_save_id;
         self.project = ProjectState {
             path: Some(opened.path),
+            unsaved_name: None,
             original_name: opened.audio.and_then(|a| a.meta.original_name),
             meta: opened.meta,
             preserved: opened.preserved,

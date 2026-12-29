@@ -130,6 +130,46 @@
   background: var(--bg-hover);
 }
 
+/* 録音を終える前の確認（文の欄の代わりに出す。窓の大きさは変えない）。 */
+.confirm {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.confirm p {
+  margin: 0;
+}
+
+.confirm div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.confirm button {
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.confirm .finish {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.lines[hidden] {
+  display: none;
+}
+
 /* 確定した文を 3 行ぶんの高さで見せ、はみ出した分はスクロールする。 */
 .lines {
   flex: 1 1 auto;

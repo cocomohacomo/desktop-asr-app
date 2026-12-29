@@ -32,6 +32,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const stream = useStreamStore(backend);
   const capturedUntil = useStreamValue(stream, (v) => v.capturedUntil);
   const [error, setError] = useState<string | null>(null);
+  /** 録音を終えてよいかを聞いている（その間も録音は続く）。 */
+  const [confirming, setConfirming] = useState(false);
   const linesRef = useRef<HTMLDivElement>(null);
   // 末尾を見ている間だけ、新しい文へ送る（前の文を読み返しているときは動かさない）。
   const atEnd = useRef(true);
@@ -93,13 +95,22 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
     return true;
   };
 
+  useEffect(() => {
+    if (!recording) setConfirming(false);
+  }, [recording]);
+
+  const stop = () => {
+    setConfirming(false);
+    void session.run({ type: "StopRecording" }).then(report);
+  };
+
   const toggle = () => {
     setError(null);
+    if (recording) {
+      setConfirming((v) => !v);
+      return;
+    }
     void (async () => {
-      if (recording) {
-        report(await session.run({ type: "StopRecording" }));
-        return;
-      }
       // 内容のある文書なら新しい文書にしてから録音する（未保存なら本体で確認する）。
       if ((session.document?.segments.length ?? 0) > 0) {
         if (report(await session.run({ type: "NewProject" }))) return;
@@ -110,6 +121,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
 
   const togglePause = () => {
     setError(null);
+    setConfirming(false);
     void session
       .run({ type: paused ? "ResumeRecording" : "PauseRecording" })
       .then(report);
@@ -187,8 +199,34 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
           </button>
         )}
       </div>
+      {confirming && (
+        <div
+          className={styles.confirm}
+          role="alertdialog"
+          aria-label="録音を終了しますか？"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setConfirming(false);
+          }}
+        >
+          <p>録音を終了しますか？ 終了すると続きは録れません。</p>
+          <div>
+            <button type="button" onClick={() => setConfirming(false)}>
+              戻る
+            </button>
+            {!paused && (
+              <button type="button" onClick={togglePause}>
+                休止する
+              </button>
+            )}
+            <button type="button" className={styles.finish} autoFocus onClick={stop}>
+              終了する
+            </button>
+          </div>
+        </div>
+      )}
       <div
         ref={linesRef}
+        hidden={confirming}
         className={styles.lines}
         role="log"
         aria-label="確定した文字"

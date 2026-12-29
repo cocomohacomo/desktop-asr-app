@@ -238,6 +238,13 @@ pub enum Command {
     SaveAs {
         path: String,
     },
+    /// 開いている .vdoc のファイル名を変える（同じ場所のまま。中身と未保存の変更は変わらない）。
+    /// `name` は拡張子なしでよい。まだ保存していなければ、表示と保存するときの名前だけが変わる。
+    /// 同じ名前のファイルがあれば `FileAccess`、使えない名前は `InvalidSetting`、
+    /// 録音中・認識中は `Locked`、保存中は `Saving`。
+    RenameProject {
+        name: String,
+    },
     /// 閉じて空のプロジェクトにする。
     #[serde(rename_all = "camelCase")]
     CloseProject {

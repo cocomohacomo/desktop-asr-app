@@ -35,6 +35,23 @@ describe("MockBackend APP-06/08/17", () => {
     ).resolves.toEqual({ status: "accepted" });
   });
 
+  it("RenameProject は未保存の変更を残して名前だけを変え、使えない名前を断る", async () => {
+    const backend = createMockBackend("editing");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    await expect(backend.invoke({ type: "RenameProject", name: "a/b" })).resolves.toMatchObject({
+      status: "rejected",
+      code: "InvalidSetting",
+    });
+    await backend.invoke({ type: "RenameProject", name: "定例会議.vdoc" });
+    await nextTick();
+    const last = events.filter((e) => e.type === "ProjectChanged").at(-1);
+    expect(last).toMatchObject({
+      project: { path: "C:/Users/mock/Documents/定例会議.vdoc", name: "定例会議.vdoc", dirty: true },
+    });
+  });
+
   it("saveFailed シナリオは Notice saveFailed を出す", async () => {
     const backend = createMockBackend("saveFailed");
     const events: CoreEvent[] = [];

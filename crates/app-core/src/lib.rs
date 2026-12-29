@@ -42,6 +42,7 @@ mod projector;
 mod recognition;
 mod recording;
 mod recovery;
+mod rename;
 mod replacing;
 mod rerecognition;
 pub mod resources;

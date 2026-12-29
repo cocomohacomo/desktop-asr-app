@@ -68,6 +68,7 @@ export type ShortcutAction =
   | "importBatch"
   | "exportText"
   | "projectInfo"
+  | "renameProject"
   | "openBatch"
   | "openVoiceprints"
   | "openDictionaries"
@@ -198,6 +199,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "importVideo", label: "動画ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
   { action: "importBatch", label: "複数のファイルを一括で文字起こし", category: "ファイル", defaults: [], when: "app" },
   { action: "exportText", label: "書き出し（テキスト・字幕・Word・CSV）", category: "ファイル", defaults: [] },
+  { action: "renameProject", label: "ファイル名を変える", category: "ファイル", defaults: [] },
   { action: "projectInfo", label: "プロジェクト情報（題名・作成者・タグなど）", category: "ファイル", defaults: [] },
   {
     action: "breakParagraph",

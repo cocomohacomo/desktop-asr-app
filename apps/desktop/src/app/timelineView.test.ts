@@ -8,7 +8,6 @@ import {
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
-  minorTickStepSeconds,
   formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD,
@@ -110,9 +109,9 @@ describe("タイムラインと本文の対応", () => {
     expect(samplesAtY(0, 16_000, 4)).toBe(0);
   });
   it("本文の基準の時刻がタイムラインの同じ高さに来る", () => {
-    // 1 秒目（16000）が上端から 100px に来る: y=12+4=16 → scrollTop 0 に丸める
+    // 1 秒目（16000）が上端から 100px に来る: y=18+4=22 → scrollTop 0 に丸める
     expect(timelineScrollFor({ start: 0, end: 32_000 }, 0.5, 100, 16_000, 4)).toBe(0);
-    expect(timelineScrollFor({ start: 160_000, end: 160_000 }, 0, 10, 16_000, 4)).toBe(42);
+    expect(timelineScrollFor({ start: 160_000, end: 160_000 }, 0, 10, 16_000, 4)).toBe(48);
   });
   it("引出線は両端で水平", () => {
     expect(leaderPath(10, 30, 32)).toBe("M0 10.0L32 30.0");
@@ -276,12 +275,10 @@ describe("境界のキー操作の割り当て", () => {
   });
 });
 
-describe("目盛りの細分化", () => {
-  it("拡大するほど数字と細かい目盛りが細かくなる", () => {
+describe("目盛り", () => {
+  it("拡大するほど数字が細かくなる", () => {
     expect(tickStepSeconds(128)).toBe(0.5);
-    expect(minorTickStepSeconds(128)).toBe(0.1);
-    expect(minorTickStepSeconds(4)).toBe(5);
-    expect(minorTickStepSeconds(1)).toBe(10);
+    expect(tickStepSeconds(4)).toBe(15);
   });
   it("1 秒より細かい間隔は小数で出す", () => {
     expect(formatTick(12.5, 0.5)).toBe("00:12.5");

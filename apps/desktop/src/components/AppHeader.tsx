@@ -1,3 +1,4 @@
+import type { CommandResult } from "@desktop-asr/contract";
 import type { ReactNode, WheelEvent } from "react";
 import {
   ClipboardCopy,
@@ -24,6 +25,7 @@ import { useHeaderLabels } from "../app/useHeaderLabels.ts";
 import { FileProgressLabel } from "./FileProgressLabel.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MenuItems, PopoverButton, type MenuItem } from "./PopoverButton.tsx";
+import { ProjectName } from "./ProjectName.tsx";
 import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
 
@@ -45,6 +47,16 @@ const SAVE_LABEL: Record<HeaderSaveState, string> = {
 
 export interface AppHeaderProps {
   projectName: string;
+  /** 試験・開発のときに名前の後ろへ付ける印。 */
+  versionNote?: string;
+  /** まだ保存していない（ファイルが無い）。 */
+  unsaved?: boolean;
+  /** ファイル名を変える（読み取り専用なら渡さない）。 */
+  onRename?: (name: string) => Promise<CommandResult>;
+  /** 増えるたびに名前の欄を開く（ショートカット）。 */
+  renameRequest?: number;
+  /** 名前の欄を閉じて本文へ戻る。 */
+  onRenameDone?: () => void;
   /** メタ情報の題名（ファイル名と違うときに名前の横へ小さく出す）。 */
   projectTitle?: string | null;
   /** プロジェクト情報（メタ情報）を開く。 */
@@ -91,6 +103,11 @@ export function toggleThemeMode() {
  */
 export function AppHeader({
   projectName,
+  versionNote = "",
+  unsaved = false,
+  onRename,
+  renameRequest = 0,
+  onRenameDone,
   projectTitle = null,
   onShowInfo,
   saveState,
@@ -117,6 +134,7 @@ export function AppHeader({
   onCopyAll,
 }: AppHeaderProps) {
   const { ref: headerRef, more } = useHeaderLabels();
+  const renameKeys = useShortcutKeys("renameProject");
   const progress = useShownProgress(fileProgress);
   const prefs = useUiPrefs();
   const dark = resolvedScheme(prefs) === "dark";
@@ -234,18 +252,21 @@ export function AppHeader({
       <div className={styles.scroller} data-header-scroller="" onWheel={scrollSideways}>
       <div className={styles.title}>
         <h1 className={styles.project}>
-          {onShowInfo ? (
-            <button
-              type="button"
-              className={styles.projectButton}
-              title={`${fullName}\n押すと、この文書の情報（題名・日時・場所・参加者など）を開きます。`}
-              onClick={onShowInfo}
-            >
-              {projectName}
-            </button>
+          {onRename ? (
+            <ProjectName
+              name={projectName}
+              unsaved={unsaved}
+              hint={`${fullName}\n${
+                unsaved ? "押すと、保存するときの名前を付けられます。" : "押すと、ファイル名を変えられます。"
+              }${renameKeys}`}
+              request={renameRequest}
+              onRename={onRename}
+              onDone={() => onRenameDone?.()}
+            />
           ) : (
             <span title={fullName}>{projectName}</span>
           )}
+          {versionNote}
         </h1>
         {projectTitle && (
           <span className={styles.projectTitle} title={projectTitle}>

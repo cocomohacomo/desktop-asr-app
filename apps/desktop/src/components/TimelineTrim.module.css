@@ -2,7 +2,8 @@
 .cut {
   position: absolute;
   right: 0;
-  left: 0;
+  /* 時刻の数字は隠さない。 */
+  left: var(--tl-label);
   background: repeating-linear-gradient(
     -45deg,
     color-mix(in srgb, var(--state-error) 22%, transparent) 0 2px,
@@ -12,11 +13,12 @@
   z-index: 1;
 }
 
-/* 残す範囲の先頭・末尾のつまみ。残す側に重ならないよう、外側に置く。 */
+/* 残す範囲の先頭・末尾のつまみ。残す側に重ならないよう外側に、時刻の数字に
+   重ならないよう帯の列だけに置く。 */
 .handle {
   position: absolute;
   right: 0;
-  left: 0;
+  left: var(--tl-label);
   height: 11px;
   cursor: ns-resize;
   touch-action: none;
@@ -32,13 +34,12 @@
   border-top: 2px solid var(--text-muted);
 }
 
-/* 中央の持ち手。 */
+/* 帯の上の持ち手。 */
 .handle::after {
   position: absolute;
-  left: 50%;
-  width: 22px;
+  right: 5px;
+  width: 16px;
   height: 5px;
-  margin-left: -11px;
   background: var(--text-muted);
   content: "";
 }
@@ -75,18 +76,17 @@
   cursor: not-allowed;
 }
 
+/* 動かしている間の時刻。タイムラインの幅には収まらないので、右（本文との間）に重ねる。 */
 .time {
-  position: absolute;
-  left: 2px;
-  margin-top: 14px;
-  padding: 1px 3px;
+  position: fixed;
+  padding: 2px 5px;
   border-radius: 3px;
   background: var(--bg-surface);
   box-shadow: 0 0 0 1px var(--accent);
   font-family: var(--type-mono);
-  font-size: 10px;
-  line-height: 13px;
+  font-size: 11px;
+  line-height: 14px;
   color: var(--text-primary);
   pointer-events: none;
-  z-index: 5;
+  z-index: 6;
 }

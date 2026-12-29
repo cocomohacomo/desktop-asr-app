@@ -56,19 +56,6 @@ export function tickStepSeconds(pps: number, minGap = 48): number {
   return TICK_STEPS_SEC.find((step) => step * pps >= minGap) ?? 3600;
 }
 
-/**
- * 細かい目盛り（数字なし）の間隔（秒）。主目盛りを割り切れて、minGap px 以上あくもののうち最小。
- * 拡大するほど細かくなる（例: 128px/秒なら 0.5 秒ごとの数字に 0.1 秒の目盛り）。無ければ null。
- */
-export function minorTickStepSeconds(pps: number, minGap = 8): number | null {
-  const major = tickStepSeconds(pps);
-  const divides = (step: number) => {
-    const n = major / step;
-    return Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) > 1;
-  };
-  return TICK_STEPS_SEC.find((step) => step < major && step * pps >= minGap && divides(step)) ?? null;
-}
-
 /** 目盛りの数字。1 秒より細かい間隔では小数 1 桁まで出す（`00:12.5`）。 */
 export function formatTick(seconds: number, step: number): string {
   const whole = Math.floor(seconds + 1e-6);
@@ -135,8 +122,8 @@ export function anchoredScroll(
   return Math.max(0, seconds * toPps - anchorY);
 }
 
-/** タイムラインの上下の余白（px）。先頭・末尾の帯が端に貼りつかないように。 */
-export const TIMELINE_PAD = 12;
+/** タイムラインの上下の余白（px）。先頭・末尾の帯と、その外側の切り取りのつまみが端に貼りつかないように。 */
+export const TIMELINE_PAD = 18;
 
 /** その時刻（サンプル）のタイムライン上の y（px、トラックの上端から）。 */
 export function timelineY(samples: number, rate: number, pps: number): number {

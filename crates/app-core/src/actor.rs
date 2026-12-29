@@ -44,6 +44,7 @@ mod project_io;
 mod recent;
 mod recognition;
 mod recording;
+mod rename;
 #[cfg(test)]
 mod restart_recovery_tests;
 #[cfg(test)]
@@ -922,6 +923,7 @@ impl Actor {
             Command::RecoverAsrJournal { journal_id } => self.recover_asr_journal(journal_id),
             Command::Save => self.save(None),
             Command::SaveAs { path } => self.save(Some(path)),
+            Command::RenameProject { name } => self.rename_project(name),
             Command::RestoreRevision { .. }
             | Command::BackupProject
             | Command::RestoreBackup { .. }

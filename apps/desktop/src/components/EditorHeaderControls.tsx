@@ -30,6 +30,7 @@ export function EditorHeaderControls({
   bindings,
   run,
   onStartRecording,
+  onStopRecording,
   onOpenMiniWindow,
   onTogglePlay,
   onSeekBy,
@@ -53,6 +54,8 @@ export function EditorHeaderControls({
   bindings: Bindings;
   run: (command: Command) => Promise<CommandResult>;
   onStartRecording: () => void;
+  /** 録音を終えるかを確かめる。 */
+  onStopRecording: () => void;
   /** 録音のミニウィンドウを開く（使えなければ出さない）。 */
   onOpenMiniWindow: (() => void) | undefined;
   onTogglePlay: () => void;
@@ -82,7 +85,7 @@ export function EditorHeaderControls({
         pressed={recording}
         disabled={readOnly || (!recording && (asrRunning || saving))}
         onClick={() => {
-          if (recording) void run({ type: "StopRecording" });
+          if (recording) onStopRecording();
           else onStartRecording();
         }}
       />

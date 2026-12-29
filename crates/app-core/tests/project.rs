@@ -1895,3 +1895,89 @@ fn 位置の指定が極端でも異常終了しない() {
     assert!(accepted > 20 && refused > 50, "{accepted}・{refused}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `RenameProject`: 開いたままファイル名を変え、未保存の変更・編集ロック・音声・最近の一覧がついてくる。
+#[test]
+fn 開いている文書のファイル名を変えて続けて保存できる() {
+    let dir = dir("rename");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE);
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    // 手元の写しは作らない（音声を .vdoc の中から直接読む）。
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let rename = |name: &str| handle.execute(Command::RenameProject { name: name.into() });
+    let named = |name: &str| {
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::ProjectChanged { project } if project.name == name),
+        )
+    };
+    let save = |command: Command| {
+        assert_eq!(handle.execute(command), CommandResult::Accepted);
+        let event = wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code.starts_with("save")),
+        );
+        assert!(
+            matches!(&event, CoreEvent::Notice { code, .. } if code == "saved"),
+            "{event:?}"
+        );
+    };
+    handle.execute(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    // 保存の前は、名前だけが変わる。
+    assert_eq!(rename("下書き"), CommandResult::Accepted);
+    named("下書き.vdoc");
+    assert!(!dir.join("下書き.vdoc").exists());
+
+    let old = dir.join("会議.vdoc");
+    save(Command::SaveAs {
+        path: old.to_str().unwrap().into(),
+    });
+    let lock = |path: &Path| path.with_extension("vdoc.lock").exists();
+    assert!(lock(&old));
+    // 未保存の変更があるまま変える。
+    handle.execute(Command::CreateSpeaker {
+        name: "佐藤".into(),
+    });
+    let taken = dir.join("既にある.vdoc");
+    std::fs::write(&taken, b"other").unwrap();
+    assert_eq!(
+        reject_code(&rename("既にある")),
+        Some(RejectCode::FileAccess)
+    );
+    assert_eq!(
+        reject_code(&rename("a/b")),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(std::fs::read(&taken).unwrap(), b"other");
+    assert!(old.exists() && lock(&old) && !lock(&taken));
+
+    assert_eq!(rename("定例会議"), CommandResult::Accepted);
+    let new = dir.join("定例会議.vdoc");
+    let CoreEvent::ProjectChanged { project } = named("定例会議.vdoc") else {
+        unreachable!()
+    };
+    assert!(project.dirty, "未保存の変更はそのまま");
+    assert!(new.exists() && lock(&new));
+    assert!(!old.exists() && !lock(&old));
+
+    // 上書き保存は新しい名前へ。外部での更新とは見なさない。
+    save(Command::Save);
+    let saved = vdoc::open(&new).unwrap();
+    assert_eq!(saved.speakers.len(), 1);
+    assert_eq!(saved.audio.unwrap().meta.frames, u64::from(RATE));
+    assert!(!old.exists());
+    drop(handle);
+    assert!(!lock(&new), "終わったらロックを手放す");
+    let _ = std::fs::remove_dir_all(&dir);
+}
