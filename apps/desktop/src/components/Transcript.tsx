@@ -54,6 +54,7 @@ import { useCaretKeeper } from "../app/useCaretKeeper.ts";
 import { useInputGuard } from "../app/useInputGuard.ts";
 import { useNameEditing } from "../app/useNameEditing.ts";
 import { useFollowTail } from "../app/useFollowTail.ts";
+import { useRowHeights } from "../app/useRowHeights.ts";
 import { useTextReveal, type ShownPartials } from "../app/useTextReveal.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
 import type { CaretGoal } from "../app/verticalCaret.ts";
@@ -249,6 +250,7 @@ export function Transcript({
     target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
   useFollowTail(bodyRef, tailRef, Boolean(partial ?? listening));
+  useRowHeights(bodyRef);
 
   const { textHost, restorePoints, lastCaret } = useBodySelection({
     bodyRef,

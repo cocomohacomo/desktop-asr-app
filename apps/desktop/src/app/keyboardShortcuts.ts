@@ -106,6 +106,7 @@ export type ShortcutAction =
   | "zoomIn"
   | "zoomOut"
   | "zoomReset"
+  | "toggleTimelineClock"
   | "bodyLarger"
   | "bodySmaller"
   | BoundaryAction;
@@ -553,6 +554,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   { action: "zoomOut", label: "タイムラインを縮小", category: "表示", defaults: ["Ctrl+-"] },
   { action: "zoomReset", label: "タイムラインの拡大率を元に戻す", category: "表示", defaults: ["Ctrl+0"] },
+  { action: "toggleTimelineClock", label: "タイムラインを録音時間 / 録音時刻で切り替え", category: "表示", defaults: [] },
   { action: "bodyLarger", label: "本文の文字を大きくする", category: "表示", defaults: [] },
   { action: "bodySmaller", label: "本文の文字を小さくする", category: "表示", defaults: [] },
   { action: "openDictionaries", label: "辞書のライブラリ", category: "表示", defaults: [], when: "app" },

@@ -101,6 +101,7 @@ export function PopoverButton({ children, side = "below", onOpen, ...button }: P
             role="group"
             aria-label={button.label}
             data-nontext=""
+            data-popover=""
             onKeyDown={(event) => {
               if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                 event.preventDefault();

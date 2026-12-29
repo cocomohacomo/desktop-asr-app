@@ -93,7 +93,7 @@ pub fn check_title(title: Option<&str>) -> Result<(), String> {
 pub fn check_metadata(metadata: &ProjectMetadata) -> Result<(), String> {
     for (label, value) in [
         ("作成者", &metadata.author),
-        ("収録日時", &metadata.recorded_at),
+        ("録音開始時刻", &metadata.recorded_at),
         ("場所", &metadata.location),
     ] {
         if let Some(v) = value

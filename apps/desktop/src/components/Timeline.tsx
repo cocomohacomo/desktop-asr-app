@@ -45,6 +45,8 @@ import {
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
+  bandLanes,
+  formatClockTick,
   formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD as PAD,
@@ -68,6 +70,13 @@ const BAND_AREA = 25;
 export interface TimelineProps {
   document: DocumentView | null;
   store: StreamStore;
+  /** 目盛りを録音時刻（実際の時刻）で出す。 */
+  clock?: boolean;
+  /** 録音を始めた時刻（その日の 0 時からの秒）。分からなければ null。 */
+  startClock?: number | null;
+  onToggleClock?: () => void;
+  /** 録音開始時刻を入れる所を開く（変えられないときは渡さない）。 */
+  onSetStart?: () => void;
   /** カーソル直後の文字が鳴り始める位置。 */
   caretTime: CaretTimeStore;
   zoom: number;
@@ -135,6 +144,10 @@ export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
 export function Timeline({
   document,
   store,
+  clock = false,
+  startClock = null,
+  onToggleClock,
+  onSetStart,
   caretTime,
   zoom,
   onZoomChange,
@@ -173,6 +186,7 @@ export function Timeline({
     document?.audio?.totalSamples ?? 0,
     segments.at(-1)?.end ?? 0,
   );
+  const lanes = useMemo(() => bandLanes(segments, rate), [segments, rate]);
   const toY = (samples: number) => timelineY(samples, rate, pps);
   const height = toY(totalSamples) + PAD;
 
@@ -550,13 +564,20 @@ export function Timeline({
   const step = tickStepSeconds(pps);
   const ticks: number[] = [];
   const endSec = Math.min(toSample, totalSamples) / rate;
-  for (let i = Math.max(0, Math.floor(fromSample / rate / step)); i * step <= endSec; i += 1) {
-    ticks.push(i * step);
-  }
+  // 録音時刻では、切りのよい時刻に目盛りが来るように、始まりの分だけずらす。
+  const origin = clock ? startClock : null;
+  const shift = origin ?? 0;
+  const firstTick = Math.max(Math.ceil(shift / step), Math.floor((fromSample / rate + shift) / step));
+  for (let i = firstTick; i * step - shift <= endSec; i += 1) ticks.push(i * step);
+  const tickText = (at: number) => (origin === null ? formatTick(at, step) : formatClockTick(at, step));
+  /** 帯・右クリックに出す時刻（表示に合わせる）。 */
+  const timeText = (samples: number) =>
+    origin === null ? formatShort(samples, rate) : formatClockTick(origin + samples / rate, 1);
+  const needsStart = clock && origin === null && Boolean(document?.audio);
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
   const compact = narrow && focused === null && draft === null && edgeDraft === null;
   // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は数字のすぐ右に置く。
-  const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
+  const labelWidth = tickText(totalSamples / rate).length * 6 + 8;
   const width = labelWidth + BAND_AREA;
   const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
 
@@ -586,6 +607,17 @@ export function Timeline({
             onClick={() => zoomTo(zoom + 1)}
           />
         </div>
+        {needsStart && !compact && (
+          <button
+            type="button"
+            className={styles.needsStart}
+            disabled={!onSetStart}
+            title="録音開始時刻が分からないため、録音時間で表示しています。押すと、文書情報で録音開始時刻を設定できます。"
+            onClick={onSetStart}
+          >
+            開始時刻を設定
+          </button>
+        )}
       </div>
       <div
         ref={scrollRef}
@@ -627,10 +659,10 @@ export function Timeline({
               <div
                 key={t}
                 className={styles.tick}
-                style={{ top: toY(t * rate) }}
+                style={{ top: toY((t - shift) * rate) }}
                 aria-hidden="true"
               >
-                <span className={styles.tickLabel}>{formatTick(t, step)}</span>
+                <span className={styles.tickLabel}>{tickText(t)}</span>
               </div>
             ))}
           <Bands
@@ -643,6 +675,8 @@ export function Timeline({
             names={names}
             activeSegmentId={activeSegmentId}
             selectedSegments={selectedSegments}
+            lanes={lanes}
+            origin={origin}
             onJump={onJump}
           />
           {boundaries.map((boundary) => {
@@ -730,7 +764,7 @@ export function Timeline({
         <CaretMenu
           x={menu.x}
           y={menu.y}
-          label={trimBlocked ?? `${formatShort(menu.at, rate)} の位置`}
+          label={trimBlocked ?? `${timeText(menu.at)} の位置`}
           onClose={() => setMenu(null)}
         >
           <MenuItems
@@ -756,6 +790,17 @@ export function Timeline({
                 disabled: trimBlocked !== null || !document?.trim,
                 onSelect: () => onTrim(null),
               },
+              ...(onToggleClock
+                ? [
+                    {
+                      key: "clock",
+                      label: clock ? "録音時間で表示（始めからの時間）" : "録音時刻で表示（実際の時刻）",
+                      note: startClock === null ? "録音開始時刻を文書情報に入れると使えます" : undefined,
+                      divided: true,
+                      onSelect: onToggleClock,
+                    },
+                  ]
+                : []),
             ]}
           />
         </CaretMenu>
@@ -802,6 +847,8 @@ const Bands = memo(function Bands({
   names,
   activeSegmentId,
   selectedSegments,
+  lanes,
+  origin,
   onJump,
 }: {
   segments: DocumentView["segments"];
@@ -813,8 +860,13 @@ const Bands = memo(function Bands({
   names: ReadonlyMap<string, string>;
   activeSegmentId: string | null;
   selectedSegments: ReadonlySet<string>;
+  lanes: ReadonlyMap<string, 0 | 1>;
+  /** 録音時刻で出すときの、録音を始めた時刻（秒）。 */
+  origin: number | null;
   onJump: (segmentId: string, start: number) => void;
 }) {
+  const timeText = (samples: number) =>
+    origin === null ? formatShort(samples, rate) : formatClockTick(origin + samples / rate, 1);
   return (
     <>
       {segments.slice(first, last).map((segment) => {
@@ -825,6 +877,8 @@ const Bands = memo(function Bands({
           segment.id === activeSegmentId ? styles.active : "",
           selectedSegments.has(segment.id) ? styles.selected : "",
           segment.locked ? styles.locked : "",
+          lanes.has(segment.id) ? styles.half : "",
+          lanes.get(segment.id) === 1 ? styles.second : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -842,9 +896,9 @@ const Bands = memo(function Bands({
                 "--band-color": bandColor(segment, colors),
               } as CSSProperties
             }
-            aria-label={`${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`}
+            aria-label={`${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`}
             title={[
-              `${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`,
+              `${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`,
               segment.heading ? `■ ${segment.heading}` : "",
               segment.note ? `※ ${segment.note}` : "",
             ]

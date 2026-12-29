@@ -8,7 +8,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   META_LINE_MAX,
   META_TEXT_MAX,
+  localTimestamp,
   metadataProblem,
+  recordedClock,
   rememberMetadataKeys,
   saveMetadataKeys,
   savedMetadataKeys,
@@ -180,28 +182,33 @@ export function ProjectInfoPanel({
             onChange={(v) => set("author", v)}
           />
           <label className={styles.field}>
-            <span className={styles.label}>収録日時</span>
+            <span className={styles.label}>録音開始時刻</span>
             <span className={styles.inline}>
               <input
                 className={styles.input}
-                value={draft.recordedAt ?? ""}
-                placeholder="例: 2026-12-01T10:00"
+                data-recorded-at=""
+                value={draft.recordedAt?.replace("T", " ") ?? ""}
+                placeholder="例: 2026-12-01 10:00"
+                aria-describedby="recorded-at-hint"
                 disabled={readOnly}
                 maxLength={META_LINE_MAX + 20}
                 onChange={(e) => set("recordedAt", e.target.value)}
               />
               {!readOnly && (
                 <Button
-                  onClick={() => {
-                    const now = new Date();
-                    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-                    set("recordedAt", local.toISOString().slice(0, 16));
-                  }}
+                  onClick={() => set("recordedAt", localTimestamp(new Date()))}
                 >
                   今
                 </Button>
               )}
             </span>
+            {recordedClock(draft.recordedAt) === null && (
+              <span id="recorded-at-hint" className={styles.hint}>
+                {draft.recordedAt?.trim()
+                  ? "時刻として読めません。「2026-12-01 10:00」のように、日付と時刻を入れてください。"
+                  : "入れると、タイムラインを実際の時刻（録音時刻）で表示できます。"}
+              </span>
+            )}
           </label>
           <LineField
             label="場所"

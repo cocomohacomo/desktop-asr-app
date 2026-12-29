@@ -27,6 +27,21 @@
   gap: 2px;
 }
 
+.needsStart {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 3px 2px;
+  border: 1px solid var(--state-warning);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--state-warning);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
 .zoomButton {
   flex: 0 1 calc(26px + var(--icon-grow) / 2);
   min-width: 0;
@@ -109,11 +124,28 @@
   opacity: 1;
 }
 
+/* 同じ時間に重なる発話は、帯の幅を左右に分ける。 */
+.half {
+  width: 5.5px;
+}
+
+.half.second {
+  margin-left: 6.5px;
+}
+
 .active {
   left: calc(var(--tl-w, 63px) - 22px);
   width: 18px;
   opacity: 1;
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);
+}
+
+.active.half {
+  width: 8px;
+}
+
+.active.half.second {
+  margin-left: 10px;
 }
 
 .selected {

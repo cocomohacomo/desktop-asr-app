@@ -16,15 +16,15 @@ describe("狭い窓のクイックメニュー", () => {
   };
   it("文書名と保存の状態は最後まで残し、中央・右・左の順に移す", () => {
     expect(order).toEqual([
-      "projectInfo", "exportText", "findInText", "copyAll", "redo", "undo", "openSettings", "save", "home",
+      "exportText", "findInText", "copyAll", "redo", "undo", "openSettings", "save", "home",
       "saveState", "documentName",
     ]);
   });
   it("名前を消し、足りなければ必要な数だけ移す", () => {
     expect(fit(2000)).toEqual({ moved: [], text: "all" });
-    expect(fit(900)).toEqual({ moved: [], text: "most" });
+    expect(fit(850)).toEqual({ moved: [], text: "most" });
     expect(fit(450)).toEqual({ moved: [], text: "none" });
-    expect(fit(360)).toEqual({ moved: ["projectInfo", "exportText"], text: "none" });
+    expect(fit(360)).toEqual({ moved: ["exportText"], text: "none" });
     expect(fit(0).moved).toEqual(order);
   });
 });

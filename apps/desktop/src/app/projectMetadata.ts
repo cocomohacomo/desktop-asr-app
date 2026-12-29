@@ -49,7 +49,7 @@ export function metadataProblem(m: ProjectMetadataView): string | null {
   const lines: [string, string | null][] = [
     ["題名", m.title],
     ["作成者", m.author],
-    ["収録日時", m.recordedAt],
+    ["録音開始時刻", m.recordedAt],
     ["場所", m.location],
   ];
   for (const [label, value] of lines) {
@@ -94,7 +94,7 @@ export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
     title: one(m.title),
     description: m.description?.trim() ? m.description.replace(/\s+$/, "") : null,
     author: one(m.author),
-    recordedAt: one(m.recordedAt),
+    recordedAt: normalRecordedAt(one(m.recordedAt)),
     location: one(m.location),
     participants: m.participants.map((p) => p.trim()).filter(Boolean),
     tags: m.tags.map((t) => t.trim()).filter(Boolean),
@@ -104,9 +104,46 @@ export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
   };
 }
 
-/** 収録日時の表示（`YYYY-MM-DDTHH:MM` なら日本の書き方に、それ以外はそのまま）。 */
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** 日時として読める書き方（全角・`/`・「年月日」・1 桁の月日も）を分ける。時刻が無ければ null。 */
+function recordedParts(value: string) {
+  const m =
+    /^\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[T\s]+(\d{1,2})(?:[:時](\d{1,2}))(?:[:分](\d{1,2}))?[分秒]?\s*$/.exec(
+      value.normalize("NFKC"),
+    );
+  if (!m) return null;
+  const [year, month, day, hour, minute, second] = m.slice(1).map((n) => Number(n ?? 0)) as [
+    number, number, number, number, number, number,
+  ];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  if (!real || hour > 23 || minute > 59 || second > 59) return null;
+  return { date: `${year}-${two(month)}-${two(day)}`, hour, minute, second };
+}
+
+/** 日時として読めたら `YYYY-MM-DDTHH:MM:SS` にそろえる。読めなければ、そのまま。 */
+function normalRecordedAt(value: string | null): string | null {
+  const parts = value ? recordedParts(value) : null;
+  if (!parts) return value;
+  return `${parts.date}T${two(parts.hour)}:${two(parts.minute)}:${two(parts.second)}`;
+}
+
+/** 録音を始めた時刻（その日の 0 時からの秒）。日時として読めなければ null。 */
+export function recordedClock(value: string | null | undefined): number | null {
+  const parts = value ? recordedParts(value) : null;
+  return parts && parts.hour * 3600 + parts.minute * 60 + parts.second;
+}
+
+/** この PC の時刻を `YYYY-MM-DDTHH:MM:SS` で書く。 */
+export function localTimestamp(at: Date): string {
+  const date = [at.getFullYear(), two(at.getMonth() + 1), two(at.getDate())].join("-");
+  return `${date}T${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
+}
+
+/** 録音開始時刻の表示（日時なら日本の書き方に、それ以外はそのまま）。 */
 export function formatRecordedAt(value: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(value);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?/.exec(value);
   if (!m) return value;
   const date = `${m[1]}/${m[2]}/${m[3]}`;
   return m[4] ? `${date} ${m[4]}:${m[5]}` : date;

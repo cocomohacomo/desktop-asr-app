@@ -4,6 +4,8 @@ import {
   FilePen,
   History,
   NotebookPen,
+  Pin,
+  PinOff,
   RefreshCw,
   Save,
   UserRoundPen,
@@ -11,7 +13,15 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import {
   SIDE_ITEMS,
   SIDE_PANELS,
@@ -26,7 +36,8 @@ import { useShortcutHint } from "../app/shortcutHints.tsx";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import { formatTalkTime, speakerTalkTime, speakerUsage } from "../app/speakerUsage.ts";
 import { bandColor, speakerColorIndex } from "../app/timelineView.ts";
-import { useUiPrefs } from "../app/uiPrefs.ts";
+import { DEFAULT_UI_PREFS, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, useUiPrefs } from "../app/uiPrefs.ts";
+import { useAutoHide, type SidePanel } from "../app/useSidePanel.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import { ChangeHistoryList } from "./ChangeHistoryDialog.tsx";
 import { CommandCard, CommandCards } from "./CommandCard.tsx";
@@ -40,12 +51,7 @@ import styles from "./SideMenu.module.css";
 const isPanel = (id: SideItemId): id is SidePanelTab => SIDE_PANELS.some((p) => p.id === id);
 
 export interface SideMenuProps {
-  open: boolean;
-  /** 狭い窓で、本文に重ねて出す。 */
-  overlay: boolean;
-  tab: SidePanelTab;
-  onShow: (tab: SidePanelTab) => void;
-  onClose: () => void;
+  panel: SidePanel;
   session: Pick<DocumentSession, "document" | "project" | "changeHistory" | "dictionaries" | "dictionaryTerms">;
   commands: MenuCommands;
   /** クイックメニューに文書名を出していないとき、ここに出す名前の欄。 */
@@ -66,28 +72,74 @@ export interface SideMenuProps {
   onCustomize: () => void;
 }
 
+/** パネルの左の端。ドラッグか ←→ で幅を変え、ダブルクリックで元の幅に戻す。 */
+function WidthHandle({ width, onDrag, onDone }: {
+  width: number;
+  /** 動かしている途中の幅（null で終わり）。 */
+  onDrag: (width: number | null) => void;
+  onDone: (width: number) => void;
+}) {
+  const drag = useRef<{ x: number; from: number; to: number } | null>(null);
+  const clamp = (value: number) => Math.min(SIDE_WIDTH_MAX, Math.max(SIDE_WIDTH_MIN, Math.round(value)));
+  const end = (event: PointerEvent<HTMLDivElement>) => {
+    const moved = drag.current;
+    if (!moved) return;
+    drag.current = null;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    if (moved.to !== moved.from) onDone(moved.to);
+    onDrag(null);
+  };
+  return (
+    <div
+      className={styles.handle}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="サイドメニューの幅"
+      aria-valuemin={SIDE_WIDTH_MIN}
+      aria-valuemax={SIDE_WIDTH_MAX}
+      aria-valuenow={width}
+      title="ドラッグで幅を変えます。ダブルクリックで元の幅に戻ります。"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        // 窓が狭くて縮んでいるときは、見えている幅から始める。
+        const shown = event.currentTarget.parentElement?.clientWidth ?? width;
+        drag.current = { x: event.clientX, from: shown, to: shown };
+      }}
+      onPointerMove={(event) => {
+        const moved = drag.current;
+        if (!moved) return;
+        moved.to = clamp(moved.from + moved.x - event.clientX);
+        onDrag(moved.to);
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => onDone(DEFAULT_UI_PREFS.sideMenu.width)}
+      onKeyDown={(event: KeyboardEvent) => {
+        const step = event.key === "ArrowLeft" ? 16 : event.key === "ArrowRight" ? -16 : 0;
+        if (step === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onDone(clamp(width + step));
+      }}
+    />
+  );
+}
+
 /**
  * サイドメニュー（APP-01 v5.1）。設定で選んだ見出しとコマンドを右の端に並べ、見出しを押すとパネルを開く
- * （もう一度押すと閉じる）。パネルの中は、すぐ行うコマンドをカードに、値を変える項目を一覧にする。
+ * （もう一度押すと閉じる）。ピン留めしていなければ、マウスを載せている間だけ本文に重ねて出す。パネルの中は、すぐ行うコマンドをカードに、値を変える項目を一覧にする。
  */
 export function SideMenu(props: SideMenuProps) {
-  const { open, overlay, tab, onShow, onClose, session, commands } = props;
-  const { side } = useUiPrefs();
+  const { panel, session, commands } = props;
+  const { open, overlay, tab, show: onShow, close: onClose } = panel;
+  const { side, buttonSize } = useUiPrefs();
   const toggleHint = useShortcutHint("パネルを閉じる", "togglePanel");
   const ref = useRef<HTMLElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    if (!open || !overlay) return undefined;
-    // 重ねて出しているときは、ほかを押したら閉じる。
-    const outside = (event: PointerEvent) => {
-      const target = event.target as Element;
-      if (ref.current?.contains(target) || target.closest("[data-nontext], [aria-modal]")) return;
-      close.current();
-    };
-    window.addEventListener("pointerdown", outside, true);
-    return () => window.removeEventListener("pointerdown", outside, true);
-  }, [open, overlay]);
+  const [dragged, setDragged] = useState<number | null>(null);
+  useAutoHide(ref, panel, open || side.length > 0);
   const current = SIDE_PANELS.find((t) => t.id === tab) ?? SIDE_PANELS[0]!;
   const doc = session.document;
   if (!open && side.length === 0) return null;
@@ -98,10 +150,28 @@ export function SideMenu(props: SideMenuProps) {
           className={`${styles.panel} ${overlay ? styles.overlay : ""}`}
           aria-label={current.text}
           id="side-panel"
+          style={{ width: dragged ?? panel.width }}
         >
+          <WidthHandle width={panel.width} onDrag={setDragged} onDone={panel.setWidth} />
           <div className={styles.head}>
             <h2 className={styles.title}>{current.text}</h2>
-            <IconButton icon={X} className={styles.close} label={toggleHint} onClick={onClose} />
+            <span className={styles.headButtons}>
+              {!panel.narrow && (
+                <IconButton
+                  icon={panel.pinned ? PinOff : Pin}
+                  className={styles.close}
+                  label={panel.pinned ? "ピン留めを外す" : "ピン留めする"}
+                  tip={
+                    panel.pinned
+                      ? "マウスやフォーカスが外れると隠れ、右端にマウスを載せると出るようにします。"
+                      : "開いたままにします。本文は、パネルの分だけ狭くなります。"
+                  }
+                  pressed={panel.pinned}
+                  onClick={() => panel.setPinned(!panel.pinned)}
+                />
+              )}
+              <IconButton icon={X} className={styles.close} label={toggleHint} onClick={onClose} />
+            </span>
           </div>
           <div className={styles.body}>
             {!doc ? (
@@ -145,7 +215,7 @@ export function SideMenu(props: SideMenuProps) {
           className={styles.rail}
           role="group"
           aria-label="サイドメニューの項目"
-          data-command-labels="all"
+          data-command-labels={buttonSize === "small" ? "none" : "all"}
           onContextMenu={(event) => {
             event.preventDefault();
             props.onCustomize();

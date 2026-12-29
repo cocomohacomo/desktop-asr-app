@@ -47,17 +47,15 @@ export interface QuickMenuProps {
   saving?: boolean;
   readOnly?: boolean;
   commands: MenuCommands;
-  /** 録音・文字起こしの状態と停止（割り付けによらず、右の端に出す）。 */
-  activity?: ReactNode;
-  /** 名前や幅の変わる表示が替わったことを示す値（収まりを測り直す）。 */
-  activityKey?: string;
+  /** 予約している録音（割り付けによらず、右の端に出す）。 */
+  reservation?: ReactNode;
   /** 右クリックで、割り付けを変える所を開く。 */
   onCustomize: () => void;
 }
 
 /**
  * クイックメニュー（APP-01 v5.1, 1 行）。ウィンドウのタイトルバーを兼ねる。左・中央・右に、設定で選んだ
- * コマンドを並べる。録音・文字起こしの停止と、最小化・最大化・閉じるは、選び方によらず右の端に出す。
+ * コマンドを並べる。予約している録音と、最小化・最大化・閉じるは、選び方によらず右の端に出す。
  */
 export function QuickMenu(props: QuickMenuProps) {
   const { projectName, saveState, commands } = props;
@@ -107,7 +105,7 @@ export function QuickMenu(props: QuickMenuProps) {
     observer.observe(header);
     void window.document.fonts?.ready.then(fit);
     return () => observer.disconnect();
-  }, [quick, buttonSize, uiFont, projectName, saveState, progressing, props.activityKey]);
+  }, [quick, buttonSize, uiFont, projectName, saveState, progressing, Boolean(props.reservation)]);
 
   const item = (id: MenuCommandId): ReactNode => {
     switch (id) {
@@ -168,7 +166,7 @@ export function QuickMenu(props: QuickMenuProps) {
                     {(close) => <MenuItems close={close} items={menuItems(moved, commands)} />}
                   </PopoverButton>
                 </span>
-                {props.activity}
+                {props.reservation}
                 <WindowControls />
               </>
             )}

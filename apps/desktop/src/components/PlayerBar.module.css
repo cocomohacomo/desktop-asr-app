@@ -1,29 +1,41 @@
-/* 再生ツールバー（APP-01 v5.1）。再生は、右のボタンが変わっても列の真ん中から動かさない。 */
+/* 再生バー（APP-01 v5.2）。本文の下の真ん中に浮かせる。本文は、この高さの分だけ下に余白を取る（MainEditor）。 */
 .bar {
-  display: grid;
-  flex: 0 0 auto;
-  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
+  position: absolute;
+  right: 0;
+  bottom: 14px;
+  left: 0;
+  z-index: 10;
+  display: flex;
   align-items: center;
-  gap: 4px 12px;
+  gap: 10px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
   min-height: var(--layout-player-height);
-  padding: 4px 12px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
+  margin-inline: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-elevated, var(--bg-surface));
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
 }
 
 .bar button {
-  border-radius: 8px;
+  border-radius: 999px;
 }
 
 .center,
-.right {
+.right,
+.activity {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
 }
 
-.right {
-  justify-content: flex-end;
+.center + .right:not(:empty),
+.bar > * + .activity {
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
 }
 
 .center button.play {
@@ -42,13 +54,10 @@
 }
 
 .time {
+  margin: 0 4px 0 8px;
   font-family: var(--type-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.time {
-  margin-left: 8px;
   font-size: var(--type-ui-size);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -69,21 +78,45 @@
   text-align: right;
 }
 
-/* 列が狭いとき: 値の要らない名前と、再生の時刻を隠す。 */
-@container editor-column (max-width: 720px) {
+/* 本文の列が狭いとき: 値の要らない名前と、再生の時刻を隠す。 */
+@container editor-text (max-width: 760px) {
   .right [data-command-text] {
     display: none;
   }
 }
 
-@container editor-column (max-width: 480px) {
+@container editor-text (max-width: 560px) {
   .bar {
-    grid-template-columns: 0 auto 1fr;
-    gap: 0;
-    padding-inline: 6px;
+    gap: 4px;
   }
 
-  .time {
+  .bar [data-command-text],
+  .total {
     display: none;
+  }
+
+  .center + .right:not(:empty),
+  .bar > * + .activity {
+    padding-left: 4px;
+  }
+}
+
+/* 録音・文字起こしの操作を出している間は、聞き方の設定より優先する。 */
+@container editor-text (max-width: 560px) {
+  .bar:has(.activity) .right {
+    display: none;
+  }
+}
+
+@container editor-text (max-width: 420px) {
+  .time,
+  .right,
+  .bar:has(.activity) .center {
+    display: none;
+  }
+
+  .bar > * + .activity {
+    padding-left: 0;
+    border-left: 0;
   }
 }

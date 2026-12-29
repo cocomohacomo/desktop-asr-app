@@ -68,6 +68,7 @@ export const MENU_COMMANDS: readonly CommandText<MenuCommandId>[] = [
   { id: "toggleTheme", text: "明るさ", tip: "画面の明るさを切り替えます。色合いは設定の「表示」で選べます。" },
   { id: "zoomIn", text: "タイムラインを拡大", tip: "タイムラインの縦の幅を広げます。" },
   { id: "zoomOut", text: "タイムラインを縮小", tip: "タイムラインの縦の幅を縮めます。" },
+  { id: "toggleTimelineClock", text: "録音時刻で表示", tip: "タイムラインの目盛りを、録音の始めからの時間と、実際の時刻とで切り替えます。" },
   { id: "shortcutList", text: "キーの一覧", tip: "使えるキーボードのショートカットを一覧で見ます。" },
 ];
 
@@ -104,9 +105,12 @@ export type QuickLayout = Record<QuickPlace, readonly MenuCommandId[]>;
 
 export const DEFAULT_QUICK: QuickLayout = {
   left: ["home", "save", "undo", "redo", "copyAll"],
-  center: ["documentName", "projectInfo", "saveState"],
+  center: ["documentName", "saveState"],
   right: ["findInText", "exportText", "openSettings"],
 };
+/** 既定を変えた回数。前の既定のまま使っていた人だけを、新しい既定へ移すのに使う。 */
+export const QUICK_REV = 2;
+const FIRST_QUICK_CENTER = "documentName,projectInfo,saveState";
 export const DEFAULT_SIDE: readonly SideItemId[] = SIDE_PANELS.map((p) => p.id);
 
 const MENU_IDS: ReadonlySet<unknown> = new Set(MENU_COMMANDS.map((c) => c.id));
@@ -118,11 +122,17 @@ function knownOnce<T>(value: unknown, known: ReadonlySet<unknown>, seen: Set<unk
   return value.filter((id) => known.has(id) && !seen.has(id) && seen.add(id)) as T[];
 }
 
-/** 保存した割り付け。壊れていれば既定、知らない名前と 2 度目は捨てる。 */
-export function parseQuickLayout(value: unknown): QuickLayout {
+/** 保存した割り付け。壊れていれば既定、知らない名前と 2 度目は捨てる。`rev` は保存したときの既定の版。 */
+export function parseQuickLayout(value: unknown, rev: unknown = QUICK_REV): QuickLayout {
   if (!value || typeof value !== "object") return DEFAULT_QUICK;
   const saved = value as Record<string, unknown>;
   if (!QUICK_PLACES.every((p) => Array.isArray(saved[p.id]))) return DEFAULT_QUICK;
+  const untouched =
+    rev !== QUICK_REV &&
+    String(saved.center) === FIRST_QUICK_CENTER &&
+    String(saved.left) === String(DEFAULT_QUICK.left) &&
+    String(saved.right) === String(DEFAULT_QUICK.right);
+  if (untouched) return DEFAULT_QUICK;
   const seen = new Set<unknown>();
   return {
     left: knownOnce(saved.left, MENU_IDS, seen),
