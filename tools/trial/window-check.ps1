@@ -12,6 +12,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -95,10 +96,23 @@ try {
   [W]::ShowWindow($h, 9) | Out-Null; Start-Sleep 2; $g = Rect
   Check '戻したときの題と位置' ((Title) -eq 'VDoc Studio' -and $g.L -eq $f.L) (Title)
 
-  Click ($g.Right - 23) ($g.T + 24); Start-Sleep 6; $p.Refresh()
-  Check 'ボタンで終了' $p.HasExited ''
+  # 窓が消えるまでと、録音や認識の片付けを済ませて終わるまでを分けて測る。
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $gone = $null
+  Click ($g.Right - 23) ($g.T + 24)
+  while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt 40) {
+    if ($null -eq $gone -and -not [W]::IsWindowVisible($h)) { $gone = $clock.Elapsed.TotalSeconds }
+    Start-Sleep -Milliseconds 200; $p.Refresh()
+  }
+  $ended = $clock.Elapsed.TotalSeconds
+  if ($null -eq $gone -and $p.HasExited) { $gone = $ended }
+  Check 'ボタンで窓が閉じる' ($null -ne $gone -and $gone -lt 5) ('{0:n1} 秒' -f $gone)
+  Check '終了する' $p.HasExited ('{0:n1} 秒' -f $ended)
 } finally {
   Shot '9-end'
   if (-not $p.HasExited) { $p.Kill() }
+  if ($failed) {
+    Get-ChildItem $data -Recurse -Filter desktop-asr.log -ErrorAction SilentlyContinue |
+      ForEach-Object { Get-Content $_.FullName -Tail 40 -Encoding utf8 }
+  }
 }
 if ($failed) { throw "$failed 件が合いません" }
