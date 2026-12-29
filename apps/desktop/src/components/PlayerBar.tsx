@@ -1,7 +1,6 @@
-import type { Command, CommandResult, InputDevicesView, PlaybackView, StatusView } from "@desktop-asr/contract";
+import type { Command, CommandResult, PlaybackView } from "@desktop-asr/contract";
 import {
   Gauge,
-  Mic,
   Pause,
   Play,
   Repeat,
@@ -15,15 +14,13 @@ import {
 import { useContext } from "react";
 import { commandShown, type EditorCommandId } from "../app/editorCommands.ts";
 import { formatClock, formatShort } from "../app/format.ts";
-import { keysLabel, type ShortcutAction } from "../app/keyboardShortcuts.ts";
+import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
 import { hasLoopPoints, LOOP_LABEL } from "../app/playbackMode.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { useUiPrefs } from "../app/uiPrefs.ts";
 import { useStreamValue, type StreamStore } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import { MenuItems, PopoverButton, type MenuItem } from "./PopoverButton.tsx";
-import { RecognitionButton } from "./RecognitionButton.tsx";
-import { activeSource } from "./RecordingSourcePicker.tsx";
 import styles from "./PlayerBar.module.css";
 
 const RATES = Array.from({ length: 46 }, (_, index) => Number((0.5 + index * 0.1).toFixed(1)));
@@ -43,24 +40,10 @@ function PlaybackTime({ store, total, rate }: { store: StreamStore; total: numbe
   );
 }
 
-function RecordedTime({ store, rate }: { store: StreamStore; rate: number }) {
-  return <>{useStreamValue(store, (v) => formatShort(v.capturedUntil, rate))}</>;
-}
-
 export interface PlayerBarProps {
   store: StreamStore;
   /** 録音中（一時停止中も含む）。 */
   recording: boolean;
-  paused: boolean;
-  /** マイクを開き直していて、まだ再開できない。 */
-  waitingDevice: boolean;
-  hasContent: boolean;
-  readOnly: boolean;
-  saving: boolean;
-  asrRunning: boolean;
-  recognitionDisabledReason: string | undefined;
-  inputDevices: InputDevicesView | null;
-  asr: StatusView["asr"] | undefined;
   playback: PlaybackView | null;
   /** 音声の長さと標本化周波数。音声が無ければ null。 */
   audio: { totalSamples: number; sampleRate: number } | null;
@@ -71,11 +54,11 @@ export interface PlayerBarProps {
 }
 
 /**
- * 編集画面の下のバー（APP-01 v5.0）: 録音・文字起こし │ 戻る・再生・進む・時刻 │ くり返し・速度・音量。
- * 録音中は、出すボタンの選択や窓の幅によらず、録音時間・休止・停止をいつも出す。
+ * 再生ツールバー（APP-01 v5.1）。文字起こしの列の下に置き、再生だけを受け持つ:
+ * 戻る・再生・進む・時刻 │ くり返し・速度・音量。
  */
 export function PlayerBar(props: PlayerBarProps) {
-  const { recording, paused, playback, audio, run, onAction, onSetPoint } = props;
+  const { recording, playback, audio, run, onAction, onSetPoint } = props;
   const bindings = useContext(ShortcutBindingsContext);
   const { buttonSize, commands } = useUiPrefs();
   const shows = (id: EditorCommandId) => commandShown(commands, id);
@@ -119,77 +102,11 @@ export function PlayerBar(props: PlayerBarProps) {
     <div
       className={styles.bar}
       role="toolbar"
-      aria-label="録音と再生"
+      aria-label="再生ツールバー"
       data-command-labels={buttonSize === "small" ? "none" : "row"}
       data-player=""
     >
-      <div className={styles.left}>
-        {recording ? (
-          <div className={styles.recording} role="group" aria-label="録音">
-            <span className={styles.recordingState} data-paused={paused || undefined}>
-              <span className={styles.dot} aria-hidden="true" />
-              <span>{paused ? "休止中" : "録音中"}</span>
-              <span className={styles.recorded}>
-                <RecordedTime store={props.store} rate={rateHz} />
-              </span>
-            </span>
-            <IconButton
-              icon={paused ? Play : Pause}
-              text={paused ? "再開" : "休止"}
-              label={withKey(paused ? "録音を再開する" : "録音を一時停止する", key("pauseRecording"))}
-              tip={
-                paused
-                  ? "同じ文書に、続きから録音します。"
-                  : "録音を休みます。再開すると、同じ文書に続けて録れます。"
-              }
-              tone="recording"
-              disabled={paused && props.waitingDevice}
-              onClick={() => onAction("pauseRecording")}
-            />
-            <IconButton
-              icon={Square}
-              text="停止"
-              className={styles.stop}
-              label={withKey("録音を止める", key("toggleRecording"))}
-              tip="録音を終えるかを確かめます。次の録音は新しい文書になるので、続けて録るときは「休止」を使います。"
-              tone="recording"
-              onClick={() => onAction("toggleRecording")}
-            />
-          </div>
-        ) : (
-          shows("toggleRecording") && (
-            <IconButton
-              icon={Mic}
-              text="録音"
-              className={styles.record}
-              label={withKey("録音を始める", key("toggleRecording"))}
-              tip={`${
-                {
-                  meeting: "マイクと PC の音（Web会議の相手の声）の両方",
-                  mic: "マイクの音",
-                  loopback: "PC で鳴っている音",
-                }[activeSource(props.inputDevices).kind]
-              }を録りながら、話した内容を文字にします。${
-                props.hasContent ? "今の文書とは別の、新しい文書に録ります。" : ""
-              }`}
-              tone="recording"
-              disabled={props.readOnly || props.asrRunning || props.saving}
-              onClick={() => onAction("toggleRecording")}
-            />
-          )
-        )}
-        {/* 動いている間は、隠していても止められるように出す。 */}
-        {((shows("startRecognition") && !recording) || props.asr?.jobId) && (
-          <RecognitionButton
-            asr={props.asr}
-            disabledReason={props.recognitionDisabledReason}
-            startKeys={keysLabel(bindings, "startRecognition")}
-            stopKey={key("stopRecognition")}
-            onCommand={run}
-          />
-        )}
-      </div>
-
+      <span aria-hidden="true" />
       <div className={styles.center} role="group" aria-label="再生" data-command-labels="none">
         {shows("seekBack") && (
           <IconButton

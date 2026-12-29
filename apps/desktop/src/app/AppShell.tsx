@@ -6,7 +6,7 @@ import {
   shortcutActionFromEvent,
   type AppAction,
 } from "./keyboardShortcuts.ts";
-import { toggleThemeMode } from "../components/AppHeader.tsx";
+import { toggleThemeMode } from "./appearance.ts";
 import {
   CONTRACT_VERSION,
   type Command,
@@ -66,6 +66,7 @@ const PATH_KINDS = {
   open: "openProject",
   import: "importAudio",
   importVideo: "importVideo",
+  importMedia: "importMedia",
   saveAs: "saveProject",
   exportSettings: "exportSettings",
   importSettings: "importSettings",
@@ -414,6 +415,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const acceptMedia = async (paths: string[], batch = false) => {
     const first = paths[0];
     if (!first) return;
+    // 題名と保存先の確認はホームに出す（編集画面のカード・落としたファイルから来ることもある）。
+    setScreen("home");
     const place = await placeFor(first);
     setImportSaveFallback(place.fallback);
     setImportPaths(paths);
@@ -434,7 +437,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   const chooseMedia = (kind: MediaKind) => {
     const prompt =
-      kind === "audio" ? "import" : kind === "video" ? "importVideo" : "batchPaths";
+      kind === "audio" ? "import" : kind === "video" ? "importVideo" : kind === "media" ? "importMedia" : "batchPaths";
     void (async () => {
       const picked = await backend.choosePaths?.(PATH_KINDS[prompt]);
       const raw =
@@ -460,15 +463,23 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     });
   };
 
-  // ホームにファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
+  // ホームか空の文書にファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
+  const emptyDocument =
+    session.document !== null &&
+    !session.document.audio &&
+    session.document.segments.length === 0 &&
+    !session.project?.readOnly;
   const acceptMediaRef = useRef(acceptMedia);
   acceptMediaRef.current = acceptMedia;
   useEffect(() => {
-    if (screen !== "home" || !backend.onFileDrop) return undefined;
+    const accepts =
+      screen === "home" ||
+      (screen === "editor" && emptyDocument && !recordingActive(recordingState));
+    if (!accepts || !backend.onFileDrop) return undefined;
     return backend.onFileDrop((paths) => {
       if (paths.length > 0) void acceptMediaRef.current(paths);
     });
-  }, [backend, screen]);
+  }, [backend, screen, emptyDocument, recordingState]);
 
   /** 同名のファイルがあるときの上書き確認（OS のダイアログは自分で確かめる）。 */
   const [overwritePath, setOverwritePath] = useState<string | null>(null);
@@ -533,11 +544,19 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           metadata: { ...emptyMetadata(), title },
         });
       }
-      if (importSavePath) {
-        await session.run({ type: "SaveAs", path: importSavePath });
-      }
+      const saved =
+        importSavePath && (await session.run({ type: "SaveAs", path: importSavePath }));
       clearImport();
       setScreen("editor");
+      if (!saved || saved.status !== "accepted") return;
+      // 保存が済んだら、すぐに文字起こしを始める（保存中は始められない）。始められなければ、
+      // 本文のカードに理由とボタンが残る。
+      let saving = false;
+      const done = await waitForStatus(({ save }) => {
+        if (save.state === "saving") saving = true;
+        return save.state === "saved" || save.state === "failed" || (saving && save.state === "dirty");
+      });
+      if (done.save.state !== "failed") await session.run({ type: "StartRecognition" });
     } finally {
       setImporting(false);
     }
@@ -735,6 +754,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
           onStartRecording={() => afterDrafts(startRecording)}
+          onImportMedia={() => afterDrafts(() => chooseMedia("media"))}
           onAppCommand={runAppCommand}
           settleTrim={settleTrim}
         />

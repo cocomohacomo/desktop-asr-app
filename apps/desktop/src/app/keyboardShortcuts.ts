@@ -199,9 +199,9 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "importAudio", label: "音声ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
   { action: "importVideo", label: "動画ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
   { action: "importBatch", label: "複数のファイルを一括で文字起こし", category: "ファイル", defaults: [], when: "app" },
-  { action: "exportText", label: "書き出し（テキスト・字幕・Word・CSV）", category: "ファイル", defaults: [] },
+  { action: "exportText", label: "エクスポート（テキスト・字幕・Word・CSV・音声）", category: "ファイル", defaults: [] },
   { action: "renameProject", label: "ファイル名を変える", category: "ファイル", defaults: [] },
-  { action: "projectInfo", label: "プロジェクト情報（題名・作成者・タグなど）", category: "ファイル", defaults: [] },
+  { action: "projectInfo", label: "文書情報（題名・作成者・タグなど）", category: "ファイル", defaults: [] },
   {
     action: "breakParagraph",
     label: "改段落（話者はそのまま。入力は自動で確定）",
@@ -538,7 +538,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "togglePanel",
-    label: "右のパネルを開く / 閉じる",
+    label: "サイドメニューのパネルを開く / 閉じる",
     category: "表示",
     defaults: ["Ctrl+B"],
   },

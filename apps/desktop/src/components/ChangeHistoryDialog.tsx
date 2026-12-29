@@ -1,8 +1,10 @@
 import type { ChangeRecordView } from "@desktop-asr/contract";
+import { Download } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChangeHistoryState } from "../app/useDocumentSession.ts";
 import { diffMiddle, formatChangeTime } from "../app/changeHistory.ts";
 import { Button } from "./Button.tsx";
+import { CommandCard, CommandCards } from "./CommandCard.tsx";
 import styles from "./ChangeHistoryDialog.module.css";
 
 export interface ChangeHistoryDialogProps {
@@ -61,7 +63,7 @@ export function ChangeHistoryDialog({
   );
 }
 
-/** 変更の一覧（ダイアログと、右のパネルで使う）。 */
+/** 変更の一覧（ダイアログと、サイドメニューで使う）。 */
 export function ChangeHistoryList({
   segmentId,
   history,
@@ -81,8 +83,21 @@ export function ChangeHistoryList({
     [loaded],
   );
   const records = (loaded?.records ?? []).filter((r) => !author || r.author === author);
+  const empty = !loaded || records.length === 0;
   return (
     <>
+      {segmentId === null && (
+        <CommandCards>
+          <CommandCard
+            icon={Download}
+            text="CSV 出力"
+            label="CSV に書き出す"
+            tip="一覧に出している記録を、表計算ソフトで開けるファイルにします。"
+            disabled={empty}
+            onClick={() => onExportCsv(records)}
+          />
+        </CommandCards>
+      )}
       <div className={styles.toolbar}>
         <label className={styles.filter}>
           <span>編集者</span>
@@ -142,12 +157,14 @@ export function ChangeHistoryList({
       <p className={styles.hint}>
         編集者名は名乗りで、本人確認ではありません。認識し直しによる変更は記録しません。記録は新しい 5000 件まで残します。
       </p>
-      <div className={styles.actions}>
-        <Button disabled={!loaded || records.length === 0} onClick={() => onExportCsv(records)}>
-          CSV に書き出す
-        </Button>
-        {actions}
-      </div>
+      {segmentId !== null && (
+        <div className={styles.actions}>
+          <Button disabled={empty} onClick={() => onExportCsv(records)}>
+            CSV に書き出す
+          </Button>
+          {actions}
+        </div>
+      )}
     </>
   );
 }

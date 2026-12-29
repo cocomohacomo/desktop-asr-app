@@ -5,6 +5,7 @@ export type PickerKind =
   | "open"
   | "import"
   | "importVideo"
+  | "importMedia"
   | "saveAs"
   | "exportSettings"
   | "importSettings"
@@ -45,6 +46,7 @@ export const PICKER_META: Record<PickerKind, PickerMeta> = {
   open: { title: "プロジェクトを開く", confirmLabel: "開く", mode: "open", filter: VDOC, initialPath: `${HOME}/Documents/サンプル会議.vdoc` },
   import: { title: "音声ファイルを取り込む", confirmLabel: "取り込む", mode: "openMany", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
   importVideo: { title: "動画ファイルを取り込む", confirmLabel: "取り込む", mode: "openMany", filter: VIDEO, initialPath: `${HOME}/Videos/a.mp4, ${HOME}/Videos/b.mp4` },
+  importMedia: { title: "動画・音声ファイルを読み込む", confirmLabel: "読み込む", mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/meeting.wav` },
   saveAs: { title: "名前を付けて保存", confirmLabel: "保存", mode: "save", filter: VDOC, initialPath: `${HOME}/Documents/無題.vdoc` },
   exportSettings: { title: "設定の書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
   importSettings: { title: "設定ファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },

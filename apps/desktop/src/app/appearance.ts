@@ -1,5 +1,5 @@
 /** テーマ・フォントを画面に当てる（`<html>` の属性と CSS 変数）。 */
-import { FONTS, ICON_SIZES, getUiPrefs, subscribeUiPrefs, type UiPrefs } from "./uiPrefs.ts";
+import { FONTS, ICON_SIZES, getUiPrefs, subscribeUiPrefs, updateUiPrefs, type UiPrefs } from "./uiPrefs.ts";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -13,6 +13,11 @@ function systemDark(): boolean {
 export function resolvedScheme(prefs: UiPrefs, dark = systemDark()): "light" | "dark" {
   if (prefs.themeMode === "system") return dark ? "dark" : "light";
   return prefs.themeMode;
+}
+
+/** ライト・ダークを切り替える（OS に合わせていたら、今の逆に固定する）。 */
+export function toggleThemeMode() {
+  updateUiPrefs({ themeMode: resolvedScheme(getUiPrefs()) === "dark" ? "light" : "dark" });
 }
 
 /** `<html>` に付ける属性と変数。 */

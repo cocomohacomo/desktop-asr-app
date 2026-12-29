@@ -34,7 +34,7 @@ export function useFindReplace({
   const [find, setFind] = useState<{ open: boolean; query: string; index: number }>(
     { open: false, query: "", index: -1 },
   );
-  /** 検索の一致の一覧を開いているか（ヘッダーの検索ボタン・Ctrl+Shift+F で開く）。 */
+  /** 検索の一致の一覧を開いているか（クイックメニューの検索ボタン・Ctrl+Shift+F で開く）。 */
   const [findList, setFindList] = useState(false);
   const findInputRef = useRef<HTMLInputElement>(null);
   /** 置換（Ctrl+H）。 */

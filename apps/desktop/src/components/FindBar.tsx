@@ -82,7 +82,7 @@ export function highlightRegistry(): { highlights: HighlightRegistry; Highlight:
 const MAX_HIGHLIGHTS = 2000;
 
 /**
- * 本文内の検索（v3.0 §5.6）。Ctrl+F とヘッダーの検索ボタンの両方から開く。
+ * 本文内の検索（v3.0 §5.6）。Ctrl+F とクイックメニューの検索ボタンの両方から開く。
  * Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じて一致を選ぶ。一覧ボタンで一致を時刻つきで並べる。
  * 一致は CSS Custom Highlight で塗る（本文の DOM は変えない）。
  */

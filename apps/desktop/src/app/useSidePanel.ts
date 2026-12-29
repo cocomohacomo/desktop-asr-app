@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { getUiPrefs, updateUiPrefs, useUiPrefs, type SidePanelTab } from "./uiPrefs.ts";
+import type { SidePanelTab } from "./editorCommands.ts";
+import { getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
 
 /** これより狭い窓では、はじめは閉じ、開いたら本文に重ねる。 */
 const NARROW = "(max-width: 900px)";
 
-/** 右のパネルの開閉と、どれを見せるか。広い窓での開閉は覚え、狭い窓での一時の開閉は覚えない。 */
+/** サイドメニューのパネルの開閉と、どれを見せるか。広い窓での開閉は覚え、狭い窓での一時の開閉は覚えない。 */
 export function useSidePanel() {
-  const { open, tab } = useUiPrefs().panel;
+  const { open, tab } = useUiPrefs().sideMenu;
   const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
   const [peek, setPeek] = useState(false);
   useEffect(() => {
@@ -22,14 +23,14 @@ export function useSidePanel() {
   const shown = narrow ? peek : open;
   const setOpen = (value: boolean) => {
     if (narrow) setPeek(value);
-    else updateUiPrefs({ panel: { open: value } });
+    else updateUiPrefs({ sideMenu: { open: value } });
   };
   return {
     open: shown,
     overlay: narrow,
     tab,
     show: (next: SidePanelTab) => {
-      if (getUiPrefs().panel.tab !== next) updateUiPrefs({ panel: { tab: next } });
+      if (getUiPrefs().sideMenu.tab !== next) updateUiPrefs({ sideMenu: { tab: next } });
       setOpen(true);
     },
     close: () => setOpen(false),

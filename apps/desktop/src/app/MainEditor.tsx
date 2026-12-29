@@ -6,13 +6,19 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
+import { Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
-import { AppHeader, toggleThemeMode, type HeaderSaveState, type ShareTarget } from "../components/AppHeader.tsx";
+import { ActivityControls } from "../components/ActivityControls.tsx";
+import { commandIcon } from "../components/menuCommandIcons.ts";
+import type { MenuCommands } from "../components/menuCommands.ts";
+import { ProjectName } from "../components/ProjectName.tsx";
+import { QuickMenu, keyOf, type HeaderSaveState } from "../components/QuickMenu.tsx";
+import { activeSource } from "../components/RecordingSourcePicker.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
 import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
 import { BODY_SIZE_MAX, BODY_SIZE_MIN, getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
-import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
+import { AsrSettingsPane, openDisplaySection } from "../components/AsrSettingsPane.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
 import type { SettingsPathKind } from "./pathKinds.ts";
 import { nextRecordingNote } from "./recordingStatus.ts";
@@ -34,13 +40,12 @@ import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
 import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
 import { PlayerBar } from "../components/PlayerBar.tsx";
-import { SidePanel } from "../components/SidePanel.tsx";
+import { SideMenu } from "../components/SideMenu.tsx";
 import { useSidePanel } from "./useSidePanel.ts";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
 import { buildParagraphs } from "./paragraphs.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
-import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
-import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
+import { resolvedScheme, toggleThemeMode } from "./appearance.ts";
 import { Transcript, type TranscriptApi } from "../components/Transcript.tsx";
 import type { HistoryDirection, SelectionRecognition } from "./bodyEditing.ts";
 import { loadTimelineZoom } from "./timelineView.ts";
@@ -103,6 +108,8 @@ export interface MainEditorProps {
   asrSettingsRequest?: number;
   /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
   onStartRecording?: () => void;
+  /** 動画・音声ファイルを選び、新しい文書を作る確認へ進む。 */
+  onImportMedia: () => void;
   /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
   /** どの画面でも効く操作（開く・新規作成・ほかの画面への移動など）。 */
@@ -122,10 +129,16 @@ const TRIM_KEPT: CommandResult = {
   code: "UnsavedChanges",
   message: "切り取った音声を保存していません",
 };
+/** 録音するもの（カードの説明）。 */
+const SOURCE_TEXT = {
+  meeting: "マイクと PC の音（Web会議の相手の声）の両方",
+  mic: "マイクの音",
+  loopback: "PC で鳴っている音",
+} as const;
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * APP-01〜07 Main Editor（v5.0: タイトルバーを兼ねるヘッダー・縦タイムライン・引出線・段落の本文・右のパネル・録音と再生のバー・ステータスバー）。
+ * APP-01〜07 Main Editor（v5.1: クイックメニュー（タイトルバーを兼ねる）・縦タイムライン・引出線・段落の本文・再生ツールバー・サイドメニュー・ステータスバー）。
  */
 export function MainEditor({
   backend,
@@ -141,6 +154,7 @@ export function MainEditor({
   recoveries,
   asrSettingsRequest = 0,
   onStartRecording,
+  onImportMedia,
   commitDraftsRef,
   noticeBadge,
   onAppCommand,
@@ -197,7 +211,7 @@ export function MainEditor({
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const panel = useSidePanel();
-  /** 発話の変更履歴のダイアログ（全体は右のパネル）。 */
+  /** 発話の変更履歴のダイアログ（全体はサイドメニュー）。 */
   const [historyFor, setHistoryFor] = useState<{ segmentId: string } | null>(null);
   const openHistory = (segmentId: string | null) => {
     if (segmentId === null) return panel.show("history");
@@ -205,7 +219,7 @@ export function MainEditor({
     void session.run({ type: "GetChangeHistory", segmentId });
   };
   const uiPrefs = useUiPrefs();
-  const [shareTarget, setShareTarget] = useState<ShareTarget>({ caret: false, ranged: false });
+  const nameInQuickMenu = Object.values(uiPrefs.quick).some((ids) => ids.includes("documentName"));
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
   useEffect(() => {
@@ -228,7 +242,6 @@ export function MainEditor({
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [infoOpen, setInfoOpen] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [lineHeight, setLineHeight] = useState(loadLineHeight);
   useDisplayImported(() => {
@@ -484,16 +497,7 @@ export function MainEditor({
     resumeText();
   };
 
-  /** 共有のメニューを開く前に、本文の選択を覚える（コピー・貼り付けの対象）。 */
-  const rememberShareTarget = () => {
-    savedRange.current = textApi.current?.selection() ?? null;
-    setShareTarget({
-      caret: savedRange.current !== null,
-      ranged: savedRange.current !== null && window.getSelection()?.isCollapsed === false,
-    });
-  };
-
-  /** コマンドメニュー・共有のメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
+  /** コマンドメニュー・クイックメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
   const editFromMenu = (action: BodyEditAction) => {
     // 読むのは押した直後（利用者の操作の中）でないと断られる。
     const text = action === "paste" ? navigator.clipboard?.readText() : undefined;
@@ -620,10 +624,18 @@ export function MainEditor({
         void runTrim(action);
         return;
       case "renameProject":
-        if (session.project && !readOnly) setRenameRequest((n) => n + 1);
+        if (!session.project || readOnly) return;
+        if (nameInQuickMenu) setRenameRequest((n) => n + 1);
+        else {
+          // 名前の欄はサイドメニューの文書情報にある。出てから開く。
+          panel.show("projectInfo");
+          window.setTimeout(() => setRenameRequest((n) => n + 1));
+        }
         return;
       case "projectInfo":
-        if (session.project) setInfoOpen(true);
+        if (!session.project) return;
+        if (panel.open && panel.tab === "projectInfo") panel.close();
+        else panel.show("projectInfo");
         return;
       case "mergeSegments":
         return onSegments((c) => c.mergeBlock ?? setConfirmMerge(c.targets.map((s) => s.id)));
@@ -927,42 +939,131 @@ export function MainEditor({
     runShortcut(decision.action);
   };
 
+  const dark = resolvedScheme(uiPrefs) === "dark";
+  const commandState = (id: Parameters<MenuCommands["state"]>[0]): Omit<ReturnType<MenuCommands["state"]>, "icon"> => {
+    switch (id) {
+      case "undo":
+        return {
+          disabled: !(session.canUndo || editingDraft) || locked,
+          ...(session.undoLabel ? { tip: `直前の操作（${session.undoLabel}）を取り消します。` } : {}),
+        };
+      case "redo":
+        return {
+          disabled: !session.canRedo || locked,
+          ...(session.redoLabel ? { tip: `取り消した操作（${session.redoLabel}）を、もう一度行います。` } : {}),
+        };
+      case "save":
+        return { disabled: locked };
+      case "saveAs":
+        return { disabled: saving };
+      case "copyAll":
+      case "copyWithSpeakers":
+      case "copySelection":
+        return { disabled: !hasContent };
+      case "exportText":
+        return { disabled: !session.document };
+      case "projectInfo":
+        return { disabled: !session.project, pressed: panel.open && panel.tab === "projectInfo" };
+      case "findInText":
+        return { pressed: find.open };
+      case "openSettings":
+        return { pressed: settingsOpen };
+      case "pasteText":
+      case "editNote":
+      case "toggleProofread":
+        return { disabled: locked || !hasContent };
+      case "newRecording":
+        return { disabled: recording || asrRunning || saving };
+      case "openMiniWindow":
+        return { disabled: !backend.openRecorderWindow };
+      case "toggleSpeakerNames":
+        return { pressed: showSpeakers };
+      case "focusMode":
+        return { pressed: uiPrefs.focusMode };
+      case "toggleTheme":
+        return { text: dark ? "ライトの画面にする" : "ダークの画面にする" };
+      default:
+        return {};
+    }
+  };
+  const menuCommands: MenuCommands = {
+    state: (id) => ({
+      icon: id === "toggleTheme" && dark ? Sun : commandIcon(id),
+      ...commandState(id),
+    }),
+    run: (id) => {
+      switch (id) {
+        case "findInText":
+          return find.open ? find.closeFind(false) : find.openFind();
+        case "copySelection":
+          return editFromMenu("copy");
+        case "pasteText":
+          return editFromMenu("paste");
+        case "segment":
+        case "speakers":
+        case "dictionary":
+        case "history":
+          return panel.show(id);
+        case "documentName":
+        case "saveState":
+          return;
+        default:
+          return runShortcut(id);
+      }
+    },
+    keyOf: keyOf(bindings),
+    remember: () => {
+      savedRange.current = textApi.current?.selection() ?? null;
+    },
+  };
+  /** 右クリックから、メニューの割り付けを変える所を開く。 */
+  const customizeMenus = () => {
+    openDisplaySection();
+    setSettingsOpen(true);
+    window.setTimeout(() =>
+      window.document.querySelector("[data-menu-editor]")?.scrollIntoView({ block: "center" }),
+    );
+  };
+  const renameProps = {
+    name: projectName,
+    unsaved: !session.project?.path,
+    request: renameRequest,
+    onRename: (name: string) => session.run({ type: "RenameProject", name }),
+    onDone: () => {
+      if (activeSegmentId) returnToText(activeSegmentId);
+    },
+  };
+
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
       <div className={styles.shell}>
-        <AppHeader
+        <QuickMenu
           projectName={projectName}
           versionNote={versionNote}
-          unsaved={!session.project?.path}
-          onRename={
-            session.project && !readOnly
-              ? (name) => session.run({ type: "RenameProject", name })
-              : undefined
-          }
+          unsaved={renameProps.unsaved}
+          onRename={session.project && !readOnly ? renameProps.onRename : undefined}
           renameRequest={renameRequest}
-          onRenameDone={() => activeSegmentId && returnToText(activeSegmentId)}
+          onRenameDone={renameProps.onDone}
           projectTitle={session.project?.metadata?.title ?? null}
           saveState={saveStateView}
           fileProgress={session.fileProgress}
           saving={saving}
           readOnly={readOnly}
-          searchOpen={find.open}
-          settingsOpen={settingsOpen}
-          miniWindow={Boolean(backend.openRecorderWindow)}
-          hasProject={session.project !== null}
-          hasContent={hasContent}
-          canUndo={session.canUndo || editingDraft}
-          canRedo={session.canRedo}
-          undoLabel={session.undoLabel}
-          redoLabel={session.redoLabel}
-          showSpeakers={showSpeakers}
-          hasDocument={session.document !== null}
-          shareTarget={shareTarget}
-          onShareOpen={rememberShareTarget}
-          onCopySelection={() => editFromMenu("copy")}
-          onPaste={() => editFromMenu("paste")}
-          onToggleSearch={() => (find.open ? find.closeFind(false) : find.openFind())}
-          onAction={runShortcut}
+          commands={menuCommands}
+          activity={
+            <ActivityControls
+              store={stream}
+              sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+              recording={recording}
+              paused={paused}
+              waitingDevice={waitingDevice}
+              asr={session.status?.asr}
+              run={runAfterDrafts}
+              onAction={runShortcut}
+            />
+          }
+          activityKey={`${recordingState}:${session.status?.asr.jobId ? session.status.asr.state : ""}:${panel.open}`}
+          onCustomize={customizeMenus}
         />
         {session.project?.readOnly && (
           <ReadOnlyBanner
@@ -981,8 +1082,14 @@ export function MainEditor({
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
           onCommand={runAfterDrafts}
+          resume={
+            session.status?.asr.resumable && !asrRunning && !recording
+              ? { blocked: recognitionDisabledReason }
+              : null
+          }
         />
         <div className={`${styles.workspace} ${uiPrefs.focusMode ? styles.focus : ""}`}>
+          <div className={styles.column}>
           <div className={styles.editor}>
             {find.open && <FindBar {...find.barProps} />}
             <PlayingHighlight store={stream} segments={segments} active={playing} />
@@ -1080,9 +1187,13 @@ export function MainEditor({
                 !recording && (
                   <EmptyTranscript
                     hasAudio={hasAudio}
-                    recordDisabled={readOnly || asrRunning || saving}
+                    startBlocked={
+                      saving ? "保存中です" : asrRunning ? "認識中です" : undefined
+                    }
                     recognitionDisabledReason={recognitionDisabledReason}
+                    source={SOURCE_TEXT[activeSource(session.inputDevices).kind]}
                     onRecord={startRecording}
+                    onImport={onImportMedia}
                     onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
                   />
                 )
@@ -1105,13 +1216,36 @@ export function MainEditor({
               }}
             />
           </div>
-          <SidePanel
+        {/* 本文の下に置く（上に出すと、本文が動き、クイックメニューの説明や一覧と重なる）。 */}
+        {session.document?.trim && (
+          <TrimBar
+            document={session.document}
+            disabled={trimBlocked !== null}
+            onCancel={() => void trimTo(null)}
+          />
+        )}
+        <PlayerBar
+          store={stream}
+          recording={recording}
+          playback={session.playback}
+          audio={session.document?.audio ?? null}
+          run={runAfterDrafts}
+          onAction={runShortcut}
+          onSetPoint={(point) => void playback.setLoopPoint(point)}
+        />
+          </div>
+          <SideMenu
             open={panel.open}
             overlay={panel.overlay}
             tab={panel.tab}
             onShow={panel.show}
             onClose={panel.close}
             session={session}
+            commands={menuCommands}
+            nameField={
+              !nameInQuickMenu &&
+              (readOnly ? projectName : <ProjectName hint={projectName} {...renameProps} />)
+            }
             activeSegmentId={activeSegmentId}
             selectedSegmentIds={[...selectedSegments]}
             locked={locked}
@@ -1121,22 +1255,9 @@ export function MainEditor({
             onPlay={(segmentId) => void playback.playFromSegment(segmentId)}
             onJump={jumpToSegment}
             onExportHistory={(records) => void exporting.exportHistoryCsv(records)}
-            onOpenDictionaries={() => onAppCommand?.("openDictionaries")}
+            onCustomize={customizeMenus}
           />
         </div>
-        {infoOpen && session.project && (
-          <ProjectInfoDialog
-            metadata={session.project.metadata ?? emptyMetadata()}
-            facts={projectFacts(
-              session.project,
-              session.document?.audio,
-              session.document?.segments.length ?? 0,
-            )}
-            readOnly={Boolean(session.project.readOnly)}
-            onSave={(metadata) => session.run({ type: "SetProjectMetadata", metadata })}
-            onClose={() => setInfoOpen(false)}
-          />
-        )}
         {exportOpen && (
           <ExportDialog
             segmentCount={session.document?.segments.length ?? 0}
@@ -1158,32 +1279,6 @@ export function MainEditor({
             onClose={() => setShowShortcuts(false)}
           />
         )}
-        {/* 本文の下に置く（上に出すと、本文が動き、上部のメニューの説明や一覧と重なる）。 */}
-        {session.document?.trim && (
-          <TrimBar
-            document={session.document}
-            disabled={trimBlocked !== null}
-            onCancel={() => void trimTo(null)}
-          />
-        )}
-        <PlayerBar
-          store={stream}
-          recording={recording}
-          paused={paused}
-          waitingDevice={waitingDevice}
-          hasContent={hasContent}
-          readOnly={readOnly}
-          saving={saving}
-          asrRunning={asrRunning}
-          recognitionDisabledReason={recognitionDisabledReason}
-          inputDevices={session.inputDevices}
-          asr={session.status?.asr}
-          playback={session.playback}
-          audio={session.document?.audio ?? null}
-          run={runAfterDrafts}
-          onAction={runShortcut}
-          onSetPoint={(point) => void playback.setLoopPoint(point)}
-        />
         <StreamStatusBar
           store={stream}
           status={session.status}

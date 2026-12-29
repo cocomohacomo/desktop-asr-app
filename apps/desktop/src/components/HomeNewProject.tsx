@@ -15,7 +15,8 @@ import styles from "./HomeScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 
 /** 新規プロジェクトの作り方（ホームの 4 つのカード）。 */
-export type MediaKind = "audio" | "video" | "batch";
+/** `media` は音声と動画のどちらも。 */
+export type MediaKind = "audio" | "video" | "media" | "batch";
 
 export interface NewProjectImport {
   paths: string[];
@@ -209,7 +210,7 @@ export function HomeNewProject({
           lead="空の .vdoc を作る。"
           notes={[
             "あとから録音・音声の取り込みができます",
-            "題名・作成者・タグなどは編集画面の ⓘ プロジェクト情報で",
+            "題名・作成者・タグなどは編集画面の「文書情報」で",
           ]}
         >
           <Button className={ws.cardAction} onClick={onNewProject}>

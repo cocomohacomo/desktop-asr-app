@@ -1,7 +1,7 @@
 import type { CommandResult } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import styles from "./AppHeader.module.css";
+import styles from "./QuickMenu.module.css";
 
 const EXTENSION = /\.vdoc$/i;
 
@@ -19,7 +19,7 @@ export interface ProjectNameProps {
   onDone: () => void;
 }
 
-/** ヘッダーの文書名。押すとその場で入力欄になり、Enter か外を押すとファイル名を変える。Esc でやめる。 */
+/** クイックメニューの文書名。押すとその場で入力欄になり、Enter か外を押すとファイル名を変える。Esc でやめる。 */
 export function ProjectName({ name, unsaved, hint, request, onRename, onDone }: ProjectNameProps) {
   const stem = unsaved ? name.replace(/\.[^.]+$/, "") : name.replace(EXTENSION, "");
   const [draft, setDraft] = useState<string | null>(null);

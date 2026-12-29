@@ -1,4 +1,10 @@
-/* プロジェクト情報（メタ情報）のウィンドウの中身。 */
+/* サイドメニューの文書情報（メタ情報）。 */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
 .section {
   display: flex;
   flex-direction: column;
@@ -20,18 +26,12 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .full {
   grid-column: 1 / -1;
-}
-
-@media (max-width: 640px) {
-  .grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .field {
@@ -99,32 +99,29 @@
   color: var(--text-primary);
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--type-ui-size);
+.customs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.table th {
-  padding: 4px 6px;
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-align: left;
+.custom {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.table td {
-  padding: 3px 6px;
-  vertical-align: middle;
+.customHead {
+  display: flex;
+  align-items: center;
 }
 
-.table td:first-child {
-  width: 34%;
-}
-
-.ops {
-  width: 1%;
-  white-space: nowrap;
+.customHead > .input {
+  flex: 1 1 auto;
+  width: 0;
 }
 
 .chips {
@@ -167,7 +164,7 @@
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px 16px;
   margin: 0;
 }
@@ -191,10 +188,7 @@
 }
 
 .problem {
+  margin: 0;
   font-size: var(--type-meta-size);
   color: var(--state-error);
-}
-
-.spacer {
-  flex: 1 1 auto;
 }

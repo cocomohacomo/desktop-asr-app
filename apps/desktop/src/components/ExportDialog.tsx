@@ -40,7 +40,7 @@ export function ExportDialog({
 
   return (
     <ConfirmDialog
-      title="書き出し"
+      title="エクスポート"
       body={
         audio ? "録音・取り込んだ音声を書き出します。" : `${segmentCount} 件の発話を書き出します。`
       }

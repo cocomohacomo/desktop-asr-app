@@ -7,18 +7,16 @@ import styles from "./DictionaryPanel.module.css";
 /** 一度に並べる語の数（多い辞書でも画面を重くしない。続きは絞り込みか辞書の画面で見る）。 */
 const SHOWN_TERMS = 200;
 
-/** 右のパネルの辞書: 語を足し、登録済みの語を確かめる。細かい編集は辞書の画面で行う。 */
+/** サイドメニューの辞書: 語を足し、登録済みの語を確かめる。細かい編集は辞書の画面で行う。 */
 export function DictionaryPanel({
   dictionaries,
   loaded,
   run,
-  onOpenLibrary,
 }: {
   dictionaries: readonly DictionaryView[];
   /** 最後に届いた、辞書の中の語。 */
   loaded: DocumentSession["dictionaryTerms"];
   run: (command: Command) => Promise<CommandResult>;
-  onOpenLibrary: () => void;
 }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [term, setTerm] = useState("");
@@ -121,7 +119,6 @@ export function DictionaryPanel({
           <li className={styles.note}>ほか {found.length - SHOWN_TERMS} 語。絞り込むと出ます。</li>
         )}
       </ul>
-      <Button onClick={onOpenLibrary}>辞書の画面を開く</Button>
     </>
   );
 }

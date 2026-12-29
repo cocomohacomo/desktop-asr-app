@@ -548,6 +548,11 @@ async fn choose_paths(
             .add_filter("動画", VIDEO_EXTENSIONS)
             .blocking_pick_files()
             .map(to_strings),
+        "importMedia" => dialog
+            .set_title("動画・音声ファイルを読み込む")
+            .add_filter("音声・動画", &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat())
+            .blocking_pick_files()
+            .map(to_strings),
         "batchAudio" => dialog
             .set_title("まとめて文字起こしする音声・動画")
             .add_filter("音声・動画", &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat())

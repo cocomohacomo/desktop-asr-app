@@ -14,6 +14,7 @@ export type PathKind =
   | "openProject"
   | "importAudio"
   | "importVideo"
+  | "importMedia"
   | "relocateAudio"
   | "batchAudio"
   | "batchOutput"

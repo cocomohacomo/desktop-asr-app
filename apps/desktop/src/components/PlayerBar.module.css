@@ -1,8 +1,8 @@
-/* 編集画面の下のバー（APP-01 v5.0）。再生は、左右のボタンが変わっても真ん中から動かさない。 */
+/* 再生ツールバー（APP-01 v5.1）。再生は、右のボタンが変わっても列の真ん中から動かさない。 */
 .bar {
   display: grid;
   flex: 0 0 auto;
-  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 4px 12px;
   min-height: var(--layout-player-height);
@@ -15,7 +15,6 @@
   border-radius: 8px;
 }
 
-.left,
 .center,
 .right {
   display: flex;
@@ -25,17 +24,6 @@
 
 .right {
   justify-content: flex-end;
-}
-
-.left button.record {
-  padding-inline: 14px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--state-recording) 12%, transparent);
-  font-weight: 600;
-}
-
-.left button.record:disabled {
-  background: var(--bg-hover);
 }
 
 .center button.play {
@@ -53,8 +41,7 @@
   color: var(--state-disabled);
 }
 
-.time,
-.recorded {
+.time {
   font-family: var(--type-mono);
   font-variant-numeric: tabular-nums;
 }
@@ -67,50 +54,6 @@
 
 .total {
   color: var(--text-secondary);
-}
-
-.recording {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0 4px 0 14px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--state-recording) 12%, transparent);
-  color: var(--state-recording);
-}
-
-.recordingState {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-right: 6px;
-  font-size: var(--type-ui-size);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--state-recording);
-}
-
-.recordingState[data-paused] .dot {
-  background: transparent;
-  box-shadow: inset 0 0 0 2px var(--state-recording);
-}
-
-.recording button.stop {
-  height: calc(24px + var(--icon-grow));
-  border-radius: 999px;
-  background: var(--state-recording);
-  color: var(--bg-panel);
-}
-
-.recording button.stop:hover {
-  background: color-mix(in srgb, var(--state-recording) 86%, #000);
 }
 
 .volume {
@@ -126,21 +69,21 @@
   text-align: right;
 }
 
-/* 狭い窓: 値の要らない名前と、再生の時刻を隠す。録音の表示と停止は残す。 */
-@media (max-width: 900px) {
-  .right [data-command-text],
-  .time {
+/* 列が狭いとき: 値の要らない名前と、再生の時刻を隠す。 */
+@container editor-column (max-width: 720px) {
+  .right [data-command-text] {
     display: none;
   }
 }
 
-@media (max-width: 640px) {
+@container editor-column (max-width: 480px) {
   .bar {
-    grid-template-columns: 1fr auto;
-    padding-inline: 8px;
+    grid-template-columns: 0 auto 1fr;
+    gap: 0;
+    padding-inline: 6px;
   }
 
-  .left {
-    grid-column: 1 / -1;
+  .time {
+    display: none;
   }
 }

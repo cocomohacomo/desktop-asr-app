@@ -4,7 +4,7 @@ import type {
   ProjectMetadataView,
 } from "@desktop-asr/contract";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   META_LINE_MAX,
   META_TEXT_MAX,
@@ -16,18 +16,18 @@ import {
 } from "../app/projectMetadata.ts";
 import { AliasInput } from "./AliasInput.tsx";
 import { Button } from "./Button.tsx";
-import { DialogWindow } from "./DialogWindow.tsx";
 import { IconButton } from "./IconButton.tsx";
-import styles from "./ProjectInfoDialog.module.css";
+import styles from "./ProjectInfoPanel.module.css";
 
-export interface ProjectInfoDialogProps {
+export interface ProjectInfoPanelProps {
   metadata: ProjectMetadataView;
   /** 変えられない情報（ファイル・作成日時・音声など）。 */
   facts: { label: string; value: string }[];
   readOnly?: boolean;
   onSave: (metadata: ProjectMetadataView) => Promise<CommandResult>;
-  onClose: () => void;
 }
+
+const serialized = (metadata: ProjectMetadataView) => JSON.stringify(tidyMetadata(metadata));
 
 /** 1 行の入力欄。 */
 function LineField({
@@ -35,14 +35,12 @@ function LineField({
   value,
   placeholder,
   disabled,
-  autoFocus,
   onChange,
 }: {
   label: string;
   value: string | null;
   placeholder?: string;
   disabled?: boolean;
-  autoFocus?: boolean;
   onChange: (value: string) => void;
 }) {
   return (
@@ -54,39 +52,83 @@ function LineField({
         placeholder={placeholder}
         disabled={disabled}
         maxLength={META_LINE_MAX + 20}
-        data-autofocus={autoFocus ? "" : undefined}
         onChange={(e) => onChange(e.target.value)}
       />
     </label>
   );
 }
 
+/** 打ち終わってから文書へ入れるまでの間（ms）。 */
+const COMMIT_DELAY = 800;
+
 /**
- * プロジェクト情報（.vdoc に保存するメタ情報）。基本メタ情報・ユーザー定義の項目を直し、
- * 変えられない情報を見せる。保存は `SetProjectMetadata`（プロジェクトの変更として未保存になる）。
+ * サイドメニューの文書情報（.vdoc に保存するメタ情報）。基本の情報・ユーザー定義の項目を直し、
+ * 変えられない情報を見せる。欄を離れるか、少し手を止めると文書に入り（`SetProjectMetadata`）、文書が未保存になる。
  */
-export function ProjectInfoDialog({
+export function ProjectInfoPanel({
   metadata,
   facts,
   readOnly = false,
   onSave,
-  onClose,
-}: ProjectInfoDialogProps) {
-  const [draft, setDraft] = useState<ProjectMetadataView>(() => structuredClone(metadata));
+}: ProjectInfoPanelProps) {
+  const [draft, setDraftState] = useState<ProjectMetadataView>(() => structuredClone(metadata));
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [keys, setKeys] = useState<string[]>(savedMetadataKeys);
+  /** 描画を待たずに読む、最新の入力。 */
+  const latest = useRef(draft);
+  /** 最後に文書へ送った（か文書から受け取った）値。 */
+  const sent = useRef(serialized(metadata));
+  /** 送って、まだ文書から戻ってきていない値。 */
+  const echoes = useRef<string[]>([]);
+  const timer = useRef<number | undefined>(undefined);
   const problem = metadataProblem(draft);
-  const changed = JSON.stringify(tidyMetadata(draft)) !== JSON.stringify(tidyMetadata(metadata));
+
+  const setDraft = (next: ProjectMetadataView) => {
+    latest.current = next;
+    setDraftState(next);
+  };
+  const commit = () => {
+    window.clearTimeout(timer.current);
+    const tidy = tidyMetadata(latest.current);
+    const value = serialized(tidy);
+    if (readOnly || value === sent.current || metadataProblem(latest.current)) return;
+    const before = sent.current;
+    sent.current = value;
+    echoes.current.push(value);
+    void onSave(tidy).then((result) => {
+      if (result.status !== "rejected") return setError(null);
+      echoes.current = echoes.current.filter((v) => v !== value);
+      // 断られたら、次に欄を離れたときにもう一度送る。
+      if (sent.current === value) sent.current = before;
+      setError(result.message);
+    });
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  // 打っている途中でパネルを閉じても失わない。
+  useEffect(() => () => commitRef.current(), []);
+  // ほかの文書を開いた・別の所で変わったときは、その値に合わせる。
+  const incoming = serialized(metadata);
+  useEffect(() => {
+    const echo = echoes.current.indexOf(incoming);
+    // 自分の送った値が戻っただけなら、続けて打っている分を消さない。
+    if (echo >= 0) echoes.current.splice(0, echo + 1);
+    if (echo >= 0 || incoming === sent.current) return;
+    window.clearTimeout(timer.current);
+    sent.current = incoming;
+    setDraft(JSON.parse(incoming) as ProjectMetadataView);
+  }, [incoming]);
 
   const set = <K extends keyof ProjectMetadataView>(key: K, value: ProjectMetadataView[K]) => {
     setError(null);
-    setDraft((d) => ({ ...d, [key]: value }));
+    setDraft({ ...latest.current, [key]: value });
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => commitRef.current(), COMMIT_DELAY);
   };
   const setField = (index: number, patch: Partial<MetadataFieldView>) =>
     set(
       "custom",
-      draft.custom.map((f, i) => (i === index ? { ...f, ...patch } : f)),
+      latest.current.custom.map((f, i) => (i === index ? { ...f, ...patch } : f)),
     );
   const moveField = (index: number, by: number) => {
     const next = [...draft.custom];
@@ -98,53 +140,26 @@ export function ProjectInfoDialog({
   // 登録した項目名のうち、まだ入れていないもの。
   const unused = keys.filter((k) => !draft.custom.some((f) => f.key.trim() === k));
 
-  const save = async () => {
-    if (problem || busy) return;
-    const tidy = tidyMetadata(draft);
-    setBusy(true);
-    try {
-      const result = await onSave(tidy);
-      if (result.status === "accepted") {
-        setKeys(rememberMetadataKeys(tidy.custom));
-        onClose();
-      } else {
-        setError(result.status === "rejected" ? result.message : "保存できませんでした。");
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <DialogWindow
-      title="プロジェクト情報"
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          {(error ?? problem) && (
-            <span className={styles.problem} role="alert">
-              {error ?? problem}
-            </span>
-          )}
-          <span className={styles.spacer} />
-          <Button onClick={onClose}>{readOnly ? "閉じる" : "キャンセル"}</Button>
-          {!readOnly && (
-            <Button
-              variant="primary"
-              disabled={!changed || Boolean(problem) || busy}
-              onClick={() => void save()}
-            >
-              適用
-            </Button>
-          )}
-        </>
-      }
+    <div
+      className={styles.panel}
+      onBlur={() => {
+        commit();
+        if (!metadataProblem(latest.current)) {
+          setKeys(rememberMetadataKeys(tidyMetadata(latest.current).custom));
+        }
+      }}
+      onKeyDown={(event) => {
+        // 保存・終了などのキーより先に、打った分を文書へ入れる。
+        if (event.ctrlKey || event.metaKey || event.altKey) commit();
+      }}
     >
-      <p className={styles.hint}>
-        .vdoc に保存する情報です。適用するとプロジェクトが未保存になり、次の保存でファイルに書き込みます。
-        {readOnly && " 読み取り専用のため変更できません。"}
-      </p>
+      {(error ?? problem) && (
+        <p className={styles.problem} role="alert">
+          {error ?? problem}
+        </p>
+      )}
+      {readOnly && <p className={styles.hint}>読み取り専用のため変更できません。</p>}
 
       <section className={styles.section} aria-label="基本情報">
         <h3 className={styles.heading}>基本情報</h3>
@@ -153,9 +168,8 @@ export function ProjectInfoDialog({
             <LineField
               label="題名"
               value={draft.title}
-              placeholder="例: 12 月定例会議（ファイル名とは別に付けられます）"
+              placeholder="例: 12 月定例会議"
               disabled={readOnly}
-              autoFocus
               onChange={(v) => set("title", v)}
             />
           </div>
@@ -216,7 +230,7 @@ export function ProjectInfoDialog({
               <AliasInput
                 value={draft.participants}
                 label="参加者"
-                placeholder="Enter で追加（話者の名前とは別に記録します）"
+                placeholder="Enter で追加"
                 onChange={(v) => set("participants", v)}
               />
             )}
@@ -242,38 +256,21 @@ export function ProjectInfoDialog({
           案件番号・部署・機密区分など、自由に項目を足せます。使った項目名は登録され、次のプロジェクトで候補に出ます。
         </p>
         {draft.custom.length > 0 && (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th scope="col">項目名</th>
-                <th scope="col">値</th>
-                {!readOnly && <th scope="col" className={styles.ops}>操作</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {draft.custom.map((field, index) => (
-                <tr key={index}>
-                  <td>
-                    <input
-                      className={styles.input}
-                      aria-label={`項目名 ${index + 1}`}
-                      value={field.key}
-                      list="metadata-keys"
-                      disabled={readOnly}
-                      onChange={(e) => setField(index, { key: e.target.value })}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      className={styles.input}
-                      aria-label={`値 ${index + 1}`}
-                      value={field.value}
-                      disabled={readOnly}
-                      onChange={(e) => setField(index, { value: e.target.value })}
-                    />
-                  </td>
+          <ul className={styles.customs}>
+            {draft.custom.map((field, index) => (
+              <li key={index} className={styles.custom}>
+                <span className={styles.customHead}>
+                  <input
+                    className={styles.input}
+                    aria-label={`項目名 ${index + 1}`}
+                    placeholder="項目名"
+                    value={field.key}
+                    list="metadata-keys"
+                    disabled={readOnly}
+                    onChange={(e) => setField(index, { key: e.target.value })}
+                  />
                   {!readOnly && (
-                    <td className={styles.ops}>
+                    <>
                       <IconButton
                         icon={ArrowUp}
                         label="上へ"
@@ -296,12 +293,20 @@ export function ProjectInfoDialog({
                           )
                         }
                       />
-                    </td>
+                    </>
                   )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                </span>
+                <input
+                  className={styles.input}
+                  aria-label={`値 ${index + 1}`}
+                  placeholder="値"
+                  value={field.value}
+                  disabled={readOnly}
+                  onChange={(e) => setField(index, { value: e.target.value })}
+                />
+              </li>
+            ))}
+          </ul>
         )}
         <datalist id="metadata-keys">
           {unused.map((k) => (
@@ -355,6 +360,6 @@ export function ProjectInfoDialog({
           </dl>
         </section>
       )}
-    </DialogWindow>
+    </div>
   );
 }

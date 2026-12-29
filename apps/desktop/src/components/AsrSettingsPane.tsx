@@ -65,7 +65,7 @@ import { Button } from "./Button.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
-import { CommandChooser } from "./CommandChooser.tsx";
+import { PlayerChooser, QuickMenuEditor, SideMenuEditor } from "./MenuEditors.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
 import { formatDateTime } from "../app/format.ts";
@@ -355,7 +355,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label="明るさ"
           htmlFor="theme-mode"
-          desc="編集画面の上部の「…」でも切り替えられます。"
+          desc="クイックメニューかサイドメニューに「明るさ」を足すと、編集画面でも切り替えられます。"
           control={
             <select
               id="theme-mode"
@@ -448,12 +448,18 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           control={<FontSelect id="ui-font" value={prefs.uiFont} onChange={(uiFont) => updateUiPrefs({ uiFont })} />}
         />
         </Group>
-        <Group title="編集画面のボタン">
+        <Group title="編集画面のメニュー">
           <Row
-            label="出すボタン"
-            desc="隠したものも、上部の「…」・本文の右クリック・キーで使えます。狭い窓では、上部の右のボタンは「…」にまとめます。"
-            below={<CommandChooser />}
+            label="クイックメニュー"
+            desc="上端のタイトルバーに並べるコマンド。外したものも、キーか本文の右クリックで使えます。"
+            below={<QuickMenuEditor />}
           />
+          <Row
+            label="サイドメニュー"
+            desc="右の端に並べるパネルとコマンド。"
+            below={<SideMenuEditor />}
+          />
+          <Row label="再生ツールバー" desc="文字起こしの下に出すボタン。" below={<PlayerChooser />} />
         </Group>
         <Group title="本文とタイムライン">{displayRows}</Group>
       </Section>
@@ -1025,6 +1031,11 @@ function CategoryNav({
  * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「〈プロジェクト名〉のみ」「全プロジェクト共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
+/** 編集画面で設定を開く前に、「表示」の節を開いておく。 */
+export function openDisplaySection() {
+  saveSectionOpen(CATEGORIES.find((c) => c.key === "display")!.title, true);
+}
+
 export function AsrSettingsPane({
   settings,
   features,

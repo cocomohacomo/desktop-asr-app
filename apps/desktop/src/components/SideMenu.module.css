@@ -1,4 +1,4 @@
-/* 編集画面の右の見出しとパネル（APP-01 v5.0）。 */
+/* サイドメニュー（APP-01 v5.1）。 */
 .side {
   position: relative;
   display: flex;
@@ -12,15 +12,27 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: 4px;
-  width: calc(44px + var(--icon-grow));
-  padding: 8px 4px;
+  width: calc(64px + var(--icon-grow) / 2);
+  padding: 8px 2px;
   overflow: hidden auto;
   border-left: 1px solid var(--border-subtle);
   scrollbar-width: none;
 }
 
 .rail button {
+  flex: none;
+  width: 100%;
+  height: auto;
+  min-height: calc(40px + var(--icon-grow));
+  padding: 4px 0;
   border-radius: 8px;
+}
+
+.rail button span {
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 /* パネルの中のボタンは文字が主なので、アイコンは小さいまま。 */
@@ -29,7 +41,7 @@
   --icon-grow: 0px;
   display: flex;
   flex-direction: column;
-  width: 288px;
+  width: 304px;
   min-height: 0;
   border-left: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -42,7 +54,7 @@
   right: 100%;
   bottom: 0;
   z-index: 20;
-  max-width: calc(100vw - 60px);
+  max-width: calc(100vw - 80px);
   box-shadow: -8px 0 28px rgb(0 0 0 / 16%);
 }
 
@@ -104,24 +116,12 @@
   white-space: nowrap;
 }
 
-.actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.actions button {
-  width: auto;
-  height: 34px;
-  padding: 0 6px;
-  border-color: var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-panel);
-}
-
-.actions button[aria-pressed="true"] {
-  border-color: transparent;
-  background: var(--bg-selected);
+.fileName {
+  margin: 0 0 10px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .note {

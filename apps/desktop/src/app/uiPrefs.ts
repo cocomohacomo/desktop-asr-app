@@ -5,7 +5,18 @@
  */
 import { useSyncExternalStore } from "react";
 import { loadPref, savePref } from "./localPref.ts";
-import { parseCommandChoices, type CommandChoices } from "./editorCommands.ts";
+import {
+  DEFAULT_QUICK,
+  DEFAULT_SIDE,
+  parseCommandChoices,
+  parseQuickLayout,
+  parseSideItems,
+  SIDE_PANELS,
+  type CommandChoices,
+  type QuickLayout,
+  type SideItemId,
+  type SidePanelTab,
+} from "./editorCommands.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
@@ -45,9 +56,8 @@ export interface SubtitlePrefs {
   maxSeconds: number;
 }
 
-export type SidePanelTab = "segment" | "speakers" | "dictionary" | "history";
-
-export interface SidePanelPrefs {
+export interface SideMenuPrefs {
+  /** パネルを開いているか（既定は折りたたみ）。 */
   open: boolean;
   /** 最後に見ていた見出し。 */
   tab: SidePanelTab;
@@ -66,9 +76,13 @@ export interface UiPrefs {
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
-  /** 編集画面の右のパネル。 */
-  panel: SidePanelPrefs;
-  /** 編集画面のボタンのうち、出す・隠すを既定から変えたもの。 */
+  /** クイックメニュー（タイトルバー）の割り付け。 */
+  quick: QuickLayout;
+  /** サイドメニューに並べるもの。 */
+  side: readonly SideItemId[];
+  /** サイドメニューのパネルの開閉。 */
+  sideMenu: SideMenuPrefs;
+  /** 再生ツールバーのボタンのうち、出す・隠すを既定から変えたもの。 */
   commands: CommandChoices;
   /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
   focusMode: boolean;
@@ -85,7 +99,9 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
-  panel: { open: true, tab: "segment" },
+  quick: DEFAULT_QUICK,
+  side: DEFAULT_SIDE,
+  sideMenu: { open: false, tab: "segment" },
   commands: {},
   focusMode: false,
 };
@@ -150,7 +166,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
   const c = (v.copy ?? {}) as Record<string, unknown>;
   const a = (v.assist ?? {}) as Record<string, unknown>;
   const s = (v.subtitle ?? {}) as Record<string, unknown>;
-  const p = (v.panel ?? {}) as Record<string, unknown>;
+  const p = (v.sideMenu ?? {}) as Record<string, unknown>;
   const fonts = FONTS.map((f) => f.id);
   return {
     themeMode: oneOf(v.themeMode, ["system", "light", "dark"], d.themeMode),
@@ -178,9 +194,12 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
-    panel: {
-      open: bool(p.open, d.panel.open),
-      tab: oneOf(p.tab, ["segment", "speakers", "dictionary", "history"], d.panel.tab),
+    quick: parseQuickLayout(v.quick),
+    side: parseSideItems(v.side),
+    // 以前の `panel`（既定が開いた状態）は引き継がない。
+    sideMenu: {
+      open: bool(p.open, d.sideMenu.open),
+      tab: oneOf(p.tab, SIDE_PANELS.map((t) => t.id), d.sideMenu.tab),
     },
     commands: parseCommandChoices(v.commands),
     focusMode: bool(v.focusMode, d.focusMode),
@@ -203,7 +222,7 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
       copy: { ...current.copy, ...patch.copy },
       assist: { ...current.assist, ...patch.assist },
       subtitle: { ...current.subtitle, ...patch.subtitle },
-      panel: { ...current.panel, ...patch.panel },
+      sideMenu: { ...current.sideMenu, ...patch.sideMenu },
     }),
   );
   current = next;
@@ -211,7 +230,9 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
   for (const listener of listeners) listener();
 }
 
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
+type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? Partial<T[K]> : T[K];
+};
 
 function subscribe(listener: () => void) {
   listeners.add(listener);

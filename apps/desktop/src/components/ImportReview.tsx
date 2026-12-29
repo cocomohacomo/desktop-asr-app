@@ -26,7 +26,7 @@ export interface ImportReviewProps {
   /** 元のフォルダに書けず、一時フォルダを使っている。 */
   saveFallback: boolean;
   busy: boolean;
-  /** 1 件のときに付ける題名（任意。プロジェクト情報に入る）。 */
+  /** 1 件のときに付ける題名（任意。文書情報に入る）。 */
   title: string;
   onTitleChange: (title: string) => void;
   onChooseSave: () => void;
@@ -130,7 +130,7 @@ export function ImportReview({
             </dl>
           )}
           <label className={styles.titleField}>
-            <span>題名（任意・プロジェクト情報に入ります）</span>
+            <span>題名（任意・文書情報に入ります）</span>
             <input
               value={title}
               placeholder={inspection ? suggestedProjectName(inspection.fileName).replace(/\.vdoc$/i, "") : ""}
@@ -171,7 +171,7 @@ export function ImportReview({
           disabled={(single && (!ready || titleTooLong)) || busy}
           onClick={onImport}
         >
-          {single ? "取り込んで編集を始める" : "バッチ処理に追加"}
+          {single ? "作成して文字起こしを始める" : "バッチ処理に追加"}
         </Button>
       </div>
       <p className={styles.note}>

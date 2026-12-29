@@ -1,11 +1,13 @@
-/* 編集画面のヘッダー（APP-01 v5.0）。ウィンドウのタイトルバーを兼ねる。 */
+/* クイックメニュー（APP-01 v5.1）。ウィンドウのタイトルバーを兼ねる。 */
 .header {
-  display: flex;
+  display: grid;
   flex: 0 0 auto;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
   align-items: center;
-  gap: 4px;
+  gap: 20px;
   height: var(--layout-editor-header-height);
   padding-left: 8px;
+  overflow: hidden;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   white-space: nowrap;
@@ -16,27 +18,42 @@
   border-radius: 8px;
 }
 
-.divider {
-  flex: 0 0 auto;
-  width: 1px;
-  height: 20px;
-  margin: 0 4px;
-  background: var(--border-subtle);
+/* 左・中央・右の置き場所。中央は、左右に余裕があれば窓の真ん中に来る。 */
+.place {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
 }
 
-.actions,
-.split {
+.right {
+  justify-content: flex-end;
+}
+
+.right > [role="group"][aria-label="ウィンドウ"] {
+  margin-left: 8px;
+}
+
+.item {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
 }
 
-.actions {
-  gap: 4px;
+.item[hidden] {
+  display: none;
+}
+
+.shrink {
+  flex: 0 1 auto;
+  min-width: 72px;
 }
 
 /* 保存と、保存のしかたの ▾ を 1 つのボタンに見せる。 */
 .split {
+  display: flex;
+  align-items: center;
   border-radius: 8px;
 }
 
@@ -50,14 +67,6 @@
 
 .split button.more {
   width: calc(18px + var(--icon-grow) / 2);
-}
-
-.title {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
 }
 
 .project {
@@ -141,19 +150,10 @@
   white-space: normal;
 }
 
-.projectTitle {
-  flex: 0 1 auto;
-  max-width: 240px;
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-  text-overflow: ellipsis;
-}
-
 .save {
   display: inline-flex;
   flex: 0 0 auto;
+  padding: 0 8px;
   align-items: center;
   gap: 4px;
   font-size: var(--type-meta-size);
@@ -181,37 +181,12 @@
   background: var(--state-error);
 }
 
-.pinned {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
+/* 少し狭い窓: 形で分かる 2 つの名前だけを省く。 */
+.header[data-known-icons] :is([data-quick="undo"], [data-quick="redo"]) [data-command-text] {
+  display: none;
 }
 
-/* 名前が長くても、つかんで動かせる余白を残す。 */
-.title {
-  padding-right: 40px;
-}
-
-/* 狭い窓: 操作はアイコンだけにし、選んだボタンは「…」にまとめる。 */
-@media (max-width: 760px) {
-  .header .actions [data-command-text],
-  .projectTitle,
-  .pinned {
-    display: none;
-  }
-}
-
-@media (max-width: 560px) {
-  .header {
-    gap: 0;
-  }
-
-  .divider,
-  .save {
-    display: none;
-  }
-
-  .title {
-    padding-right: 24px;
-  }
+/* 狭い窓: 保存の状態は印だけにする（失敗は文字も残す）。 */
+.header[data-tight] .save:not(.failed) .saveText {
+  display: none;
 }

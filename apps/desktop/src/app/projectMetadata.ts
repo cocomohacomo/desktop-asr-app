@@ -162,7 +162,7 @@ export function rememberMetadataKeys(fields: readonly MetadataFieldView[]): stri
   return added.length > 0 ? saveMetadataKeys([...saved, ...added]) : saved;
 }
 
-/** プロジェクト情報のダイアログに出す、変えられない情報。 */
+/** サイドメニューの文書情報に出す、変えられない情報。 */
 export function projectFacts(
   project: ProjectView | null,
   audio: AudioInfo | null | undefined,

@@ -1,47 +1,55 @@
-import type { ChangeRecordView, Command, CommandResult, DocumentView } from "@desktop-asr/contract";
+import type { ChangeRecordView, Command, CommandResult, DocumentView, ProjectView } from "@desktop-asr/contract";
 import {
-  BookA,
   BookOpenCheck,
+  FilePen,
   History,
   NotebookPen,
   RefreshCw,
-  TextSelect,
+  Save,
   UserRoundPen,
-  UsersRound,
   Volume2,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useContext, useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  SIDE_ITEMS,
+  SIDE_PANELS,
+  type MenuCommandId,
+  type SideItemId,
+  type SidePanelTab,
+} from "../app/editorCommands.ts";
 import { formatShort } from "../app/format.ts";
-import { ShortcutBindingsContext, useShortcutHint, withShortcut } from "../app/shortcutHints.tsx";
 import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
+import { emptyMetadata, projectFacts } from "../app/projectMetadata.ts";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import { formatTalkTime, speakerTalkTime, speakerUsage } from "../app/speakerUsage.ts";
 import { bandColor, speakerColorIndex } from "../app/timelineView.ts";
-import type { SidePanelTab } from "../app/uiPrefs.ts";
+import { useUiPrefs } from "../app/uiPrefs.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import { ChangeHistoryList } from "./ChangeHistoryDialog.tsx";
+import { CommandCard, CommandCards } from "./CommandCard.tsx";
 import { DictionaryPanel } from "./DictionaryPanel.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { commandLabel, type MenuCommands } from "./menuCommands.ts";
+import { ProjectInfoPanel } from "./ProjectInfoPanel.tsx";
 import { SpeakerManager } from "./SpeakerManager.tsx";
-import styles from "./SidePanel.module.css";
+import styles from "./SideMenu.module.css";
 
-const TABS: { id: SidePanelTab; text: string; title: string; icon: LucideIcon; tip: string }[] = [
-  { id: "segment", text: "発話", title: "この発話", icon: TextSelect, tip: "カーソルのある発話の話者・時刻・メモを見たり、直したりします。" },
-  { id: "speakers", text: "話者", title: "話者", icon: UsersRound, tip: "話者の名前を変えたり、まとめたり、消したりします。" },
-  { id: "dictionary", text: "辞書", title: "辞書", icon: BookA, tip: "固有名詞や専門用語を、本文を見ながら足します。" },
-  { id: "history", text: "履歴", title: "変更履歴", icon: History, tip: "これまでに直した所を一覧で見ます。" },
-];
+const isPanel = (id: SideItemId): id is SidePanelTab => SIDE_PANELS.some((p) => p.id === id);
 
-export interface SidePanelProps {
+export interface SideMenuProps {
   open: boolean;
   /** 狭い窓で、本文に重ねて出す。 */
   overlay: boolean;
   tab: SidePanelTab;
   onShow: (tab: SidePanelTab) => void;
   onClose: () => void;
-  session: Pick<DocumentSession, "document" | "changeHistory" | "dictionaries" | "dictionaryTerms">;
+  session: Pick<DocumentSession, "document" | "project" | "changeHistory" | "dictionaries" | "dictionaryTerms">;
+  commands: MenuCommands;
+  /** クイックメニューに文書名を出していないとき、ここに出す名前の欄。 */
+  nameField?: ReactNode;
   activeSegmentId: string | null;
   selectedSegmentIds: string[];
   /** 読み取り専用・保存中で編集できない。 */
@@ -54,15 +62,17 @@ export interface SidePanelProps {
   onPlay: (segmentId: string) => void;
   onJump: (segmentId: string) => void;
   onExportHistory: (records: ChangeRecordView[]) => void;
-  onOpenDictionaries: () => void;
+  /** 右クリックで、並べるものを変える所を開く。 */
+  onCustomize: () => void;
 }
 
 /**
- * 編集画面の右の見出しとパネル（APP-01 v5.0）。左の縦のタイムラインとぶつからないように、本文を見ながら
- * 使う道具はすべて右に置く。同じ見出しをもう一度押すと閉じる。
+ * サイドメニュー（APP-01 v5.1）。設定で選んだ見出しとコマンドを右の端に並べ、見出しを押すとパネルを開く
+ * （もう一度押すと閉じる）。パネルの中は、すぐ行うコマンドをカードに、値を変える項目を一覧にする。
  */
-export function SidePanel(props: SidePanelProps) {
-  const { open, overlay, tab, onShow, onClose, session } = props;
+export function SideMenu(props: SideMenuProps) {
+  const { open, overlay, tab, onShow, onClose, session, commands } = props;
+  const { side } = useUiPrefs();
   const toggleHint = useShortcutHint("パネルを閉じる", "togglePanel");
   const ref = useRef<HTMLElement>(null);
   const close = useRef(onClose);
@@ -78,61 +88,165 @@ export function SidePanel(props: SidePanelProps) {
     window.addEventListener("pointerdown", outside, true);
     return () => window.removeEventListener("pointerdown", outside, true);
   }, [open, overlay]);
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0]!;
+  const current = SIDE_PANELS.find((t) => t.id === tab) ?? SIDE_PANELS[0]!;
   const doc = session.document;
+  if (!open && side.length === 0) return null;
   return (
-    <aside ref={ref} className={styles.side} aria-label="右のパネル" data-focus-hide="">
+    <aside ref={ref} className={styles.side} aria-label="サイドメニュー" data-focus-hide="">
       {open && (
         <section
           className={`${styles.panel} ${overlay ? styles.overlay : ""}`}
-          aria-label={current.title}
+          aria-label={current.text}
           id="side-panel"
         >
           <div className={styles.head}>
-            <h2 className={styles.title}>{current.title}</h2>
+            <h2 className={styles.title}>{current.text}</h2>
             <IconButton icon={X} className={styles.close} label={toggleHint} onClick={onClose} />
           </div>
           <div className={styles.body}>
             {!doc ? (
               <p className={styles.empty}>文書を開くと、ここに出ます。</p>
+            ) : tab === "projectInfo" ? (
+              session.project && <InfoPanel {...props} project={session.project} document={doc} />
             ) : tab === "segment" ? (
               <SegmentPanel {...props} document={doc} />
             ) : tab === "speakers" ? (
-              <SpeakerManager
-                document={doc}
-                readOnly={props.locked}
-                onCommand={props.run}
-                selectedSegmentIds={props.selectedSegmentIds}
-              />
+              <>
+                <CommandCards>
+                  <MenuCard id="toggleSpeakerNames" commands={commands} />
+                  <MenuCard id="openVoiceprints" commands={commands} />
+                </CommandCards>
+                <SpeakerManager
+                  document={doc}
+                  readOnly={props.locked}
+                  onCommand={props.run}
+                  selectedSegmentIds={props.selectedSegmentIds}
+                />
+              </>
             ) : tab === "dictionary" ? (
-              <DictionaryPanel
-                dictionaries={session.dictionaries}
-                loaded={session.dictionaryTerms}
-                run={props.run}
-                onOpenLibrary={props.onOpenDictionaries}
-              />
+              <>
+                <CommandCards>
+                  <MenuCard id="openDictionaries" commands={commands} />
+                </CommandCards>
+                <DictionaryPanel
+                  dictionaries={session.dictionaries}
+                  loaded={session.dictionaryTerms}
+                  run={props.run}
+                />
+              </>
             ) : (
               <HistoryPanel {...props} revision={doc.docRevision} />
             )}
           </div>
         </section>
       )}
-      <div className={styles.rail} role="group" aria-label="右のパネルの見出し" data-command-labels="all">
-        {TABS.map((t) => (
-          <IconButton
-            key={t.id}
-            icon={t.icon}
-            text={t.text}
-            label={t.title}
-            tip={t.tip}
-            pressed={open && tab === t.id}
-            aria-expanded={open && tab === t.id}
-            aria-controls="side-panel"
-            onClick={() => (open && tab === t.id ? onClose() : onShow(t.id))}
-          />
-        ))}
-      </div>
+      {side.length > 0 && (
+        <div
+          className={styles.rail}
+          role="group"
+          aria-label="サイドメニューの項目"
+          data-command-labels="all"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            props.onCustomize();
+          }}
+        >
+          {side.map((id) => {
+            const item = SIDE_ITEMS.find((c) => c.id === id)!;
+            const now = commands.state(id);
+            if (!isPanel(id)) {
+              const text = now.text ?? item.text;
+              return (
+                <IconButton
+                  key={id}
+                  icon={now.icon}
+                  text={text}
+                  label={commandLabel(text, commands.keyOf(id))}
+                  tip={now.tip ?? item.tip}
+                  pressed={now.pressed}
+                  disabled={now.disabled}
+                  onPointerDown={commands.remember}
+                  onClick={() => commands.run(id)}
+                />
+              );
+            }
+            const shown = open && tab === id;
+            return (
+              <IconButton
+                key={id}
+                icon={now.icon}
+                // 幅に入らなければ「セグメント」の後ろで折り返す。
+                text={item.text.replace("セグメント", "セグメント\u200b")}
+                label={item.text}
+                tip={item.tip}
+                pressed={shown}
+                aria-expanded={shown}
+                aria-controls="side-panel"
+                onClick={() => (shown ? onClose() : onShow(id))}
+              />
+            );
+          })}
+        </div>
+      )}
     </aside>
+  );
+}
+
+/** クイックメニューと同じコマンドのカード。 */
+function MenuCard({ id, commands }: { id: MenuCommandId & SideItemId; commands: MenuCommands }) {
+  const item = SIDE_ITEMS.find((c) => c.id === id)!;
+  const now = commands.state(id);
+  const text = now.text ?? item.text;
+  return (
+    <CommandCard
+      icon={now.icon}
+      text={text}
+      label={commandLabel(text, commands.keyOf(id))}
+      tip={now.tip ?? item.tip}
+      pressed={now.pressed}
+      disabled={now.disabled}
+      onClick={() => commands.run(id)}
+    />
+  );
+}
+
+function InfoPanel({
+  project,
+  document,
+  commands,
+  nameField,
+  run,
+  onAction,
+}: SideMenuProps & { project: ProjectView; document: DocumentView }) {
+  const facts = projectFacts(project, document.audio, document.segments.length);
+  return (
+    <>
+      {nameField && <div className={styles.fileName}>{nameField}</div>}
+      <CommandCards>
+        <CommandCard
+          icon={FilePen}
+          text="名前を変える"
+          tip="ファイル名（まだ保存していなければ、保存するときの名前）を変えます。"
+          disabled={Boolean(project.readOnly)}
+          onClick={() => onAction("renameProject")}
+        />
+        <CommandCard
+          icon={Save}
+          text="別名で保存"
+          label="名前を付けて保存"
+          tip="別の名前や場所に、新しいファイルとして保存します。"
+          onClick={() => onAction("saveAs")}
+        />
+        <MenuCard id="exportText" commands={commands} />
+        <MenuCard id="copyAll" commands={commands} />
+      </CommandCards>
+      <ProjectInfoPanel
+        metadata={project.metadata ?? emptyMetadata()}
+        facts={facts}
+        readOnly={Boolean(project.readOnly)}
+        onSave={(metadata) => run({ type: "SetProjectMetadata", metadata })}
+      />
+    </>
   );
 }
 
@@ -143,7 +257,7 @@ function HistoryPanel({
   run,
   onExportHistory,
   onJump,
-}: SidePanelProps & { revision: number }) {
+}: SideMenuProps & { revision: number }) {
   const load = useRef(run);
   load.current = run;
   // 続けて直している間は、落ち着いてから取り直す。
@@ -169,10 +283,10 @@ function SegmentPanel({
   document,
   activeSegmentId,
   locked,
+  commands,
   onAction,
   onPlay,
-}: SidePanelProps & { document: DocumentView }) {
-  const bindings = useContext(ShortcutBindingsContext);
+}: SideMenuProps & { document: DocumentView }) {
   const names = useMemo(() => new Map(document.speakers.map((s) => [s.id, s.name])), [document.speakers]);
   const colors = useMemo(() => speakerColorIndex(document.speakers), [document.speakers]);
   const usage = useMemo(() => speakerUsage(document.segments), [document.segments]);
@@ -181,11 +295,10 @@ function SegmentPanel({
   const rate = document.audio?.sampleRate ?? 16_000;
   const segment = document.segments.find((s) => s.id === activeSegmentId);
   const action = (id: ShortcutAction, icon: LucideIcon, text: string, tip: string, off: boolean, pressed?: boolean) => (
-    <IconButton
+    <CommandCard
       icon={icon}
-      size={16}
       text={text}
-      label={withShortcut(text, bindings, id)}
+      label={commandLabel(text, commands.keyOf(id as MenuCommandId))}
       tip={tip}
       pressed={pressed}
       disabled={off}
@@ -203,10 +316,9 @@ function SegmentPanel({
               {formatShort(segment.start, rate)} から {formatTalkTime(segment.end - segment.start, rate)}
             </span>
           </p>
-          <div className={styles.actions} data-command-labels="row">
-            <IconButton
+          <CommandCards>
+            <CommandCard
               icon={Volume2}
-              size={16}
               text="聞く"
               label="この発話を始めから聞く"
               disabled={!document.audio}
@@ -225,7 +337,8 @@ function SegmentPanel({
               locked,
               Boolean(segment.reviewed),
             )}
-          </div>
+            {action("changeHistory", History, "発話の履歴", "この発話をこれまでに直した所を見ます。", false)}
+          </CommandCards>
           {(segment.heading || segment.note) && (
             <dl className={styles.note}>
               {segment.heading && (
@@ -244,7 +357,7 @@ function SegmentPanel({
           )}
         </>
       ) : (
-        <p className={styles.empty}>本文の発話を押すと、話者・時刻と、直すためのボタンがここに出ます。</p>
+        <p className={styles.empty}>本文の発話を押すと、話者・時刻と、直すためのカードがここに出ます。</p>
       )}
       {document.speakers.length > 0 && (
         <>

@@ -3,7 +3,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./DialogWindow.module.css";
 
-/** 作業用のウィンドウの枠（Esc・外側のクリックで閉じる）。辞書ライブラリ・プロジェクト情報で使う。 */
+/** 作業用のウィンドウの枠（Esc・外側のクリックで閉じる）。辞書ライブラリで使う。 */
 export function DialogWindow({
   title,
   wide = false,
