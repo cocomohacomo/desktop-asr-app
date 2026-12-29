@@ -13,9 +13,10 @@
   align-items: center;
   gap: 12px;
   height: var(--layout-header-height);
-  padding: 0 12px;
+  padding-left: 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
+  user-select: none;
 }
 
 .app {

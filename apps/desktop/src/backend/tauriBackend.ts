@@ -15,6 +15,7 @@ import type {
   PathKind,
   TaskbarStatus,
   Unsubscribe,
+  WindowFrame,
 } from "./Backend.ts";
 import { channelSubscription } from "./channelSubscription.ts";
 import { sharedSubscription } from "./sharedSubscription.ts";
@@ -93,6 +94,7 @@ export function createTauriBackend(): Backend {
     closeRecorderWindow: () => invoke("close_recorder_window"),
     keepRecorderWindow: (recording) => invoke("keep_recorder_window", { recording }),
     dragRecorderWindow: () => invoke("drag_recorder_window"),
+    ...(navigator.userAgent.includes("Mac") ? {} : { windowFrame: windowFrame() }),
     setTaskbarStatus: (status: TaskbarStatus) =>
       invoke("set_taskbar_status", { status }),
     notify: (title: string, body: string) => invoke("notify", { title, body }),
@@ -172,6 +174,46 @@ export function createTauriBackend(): Backend {
     },
     subscribe: coreEvents,
     subscribeStream: streamEvents,
+  };
+}
+
+/** 主のウィンドウは OS のタイトルバーを出さずに作る（`open_main_window`）。操作は本体のコマンドで行う。 */
+function windowFrame(): WindowFrame {
+  const act = (action: "drag" | "minimize" | "toggleMaximize" | "close") => () =>
+    void invoke("main_window_action", { action }).catch(() => {});
+  return {
+    system: navigator.userAgent.includes("Windows") ? "windows" : "linux",
+    drag: act("drag"),
+    minimize: act("minimize"),
+    toggleMaximize: act("toggleMaximize"),
+    close: act("close"),
+    onMaximized(handler) {
+      let active = true;
+      const offs: (() => void)[] = [];
+      const keep = (off: () => void) => {
+        if (active) offs.push(off);
+        else off();
+      };
+      const alive = () => void Promise.resolve(invoke("page_alive")).catch(() => {});
+      void listen<boolean>("app-maximized", (event) => active && handler(event.payload))
+        .then(async (off) => {
+          keep(off);
+          const now = await invoke<boolean>("main_window_maximized");
+          if (active) handler(now);
+        })
+        .catch(() => {});
+      // 答えないと、画面が固まったものとして本体が OS のタイトルバーを出す。
+      void listen("app-page-ping", alive)
+        .then((off) => {
+          keep(off);
+          if (active) alive();
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+        for (const off of offs) off();
+      };
+    },
   };
 }
 

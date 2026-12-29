@@ -23,7 +23,21 @@
   flex-direction: column;
 }
 
+.divided:not(:first-child) {
+  margin-top: 13px;
+}
+
+.divided:not(:first-child)::before {
+  position: absolute;
+  top: -7px;
+  right: 6px;
+  left: 6px;
+  border-top: 1px solid var(--border-subtle);
+  content: "";
+}
+
 .item {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;

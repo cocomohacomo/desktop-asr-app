@@ -64,6 +64,20 @@ export interface TaskbarStatus {
   value?: number;
 }
 
+/** 画面が描くタイトルバーから行う、主のウィンドウの操作。 */
+export interface WindowFrame {
+  system: "windows" | "linux";
+  /** 押している間、ウィンドウを動かす。 */
+  drag(): void;
+  minimize(): void;
+  /** 最大化と元の大きさを切り替える。 */
+  toggleMaximize(): void;
+  /** OS の × と同じ（確認は `onCloseRequested` が受ける）。 */
+  close(): void;
+  /** 最大化しているかを、今の分から知らせる。 */
+  onMaximized(handler: (maximized: boolean) => void): Unsubscribe;
+}
+
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
 export interface Backend {
   /** 実装の種類（表示・デバッグ用）。 */
@@ -127,6 +141,8 @@ export interface Backend {
   keepRecorderWindow?(recording: boolean): Promise<void>;
   /** ミニウィンドウを動かし始める（ミニウィンドウから、押している間）。 */
   dragRecorderWindow?(): Promise<void>;
+  /** 主のウィンドウのタイトルバーを画面が描くときの操作。OS の枠があるなら無い。 */
+  windowFrame?: WindowFrame;
   /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
   setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
   /**

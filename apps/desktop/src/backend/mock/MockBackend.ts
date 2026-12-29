@@ -108,6 +108,9 @@ export const MOCK_EXISTING_PATHS = [
   "C:/Users/mock/Documents/サンプル会議.vdoc",
 ];
 
+let mockMaximized = false;
+const mockFrameHandlers = new Set<(maximized: boolean) => void>();
+
 export function createMockBackend(name: ScenarioName = "idle"): Backend {
   const scenario = loadScenario(name);
   let document = cloneDocument(scenario.document);
@@ -425,6 +428,21 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       !path.toLowerCase().includes("nowrite"),
     tempDir: async () => "C:/Users/mock/AppData/Local/Temp/desktop-asr",
     // ブラウザでは別のタブ（小窓）で録音のミニウィンドウを開く（同じ録音シナリオの Mock）。
+    windowFrame: {
+      system: "linux",
+      drag: () => {},
+      minimize: () => {},
+      toggleMaximize() {
+        mockMaximized = !mockMaximized;
+        for (const handler of mockFrameHandlers) handler(mockMaximized);
+      },
+      close: () => {},
+      onMaximized(handler) {
+        mockFrameHandlers.add(handler);
+        handler(mockMaximized);
+        return () => mockFrameHandlers.delete(handler);
+      },
+    },
     openRecorderWindow: async () => {
       window.open(
         `${window.location.pathname}?view=recorder#recording`,

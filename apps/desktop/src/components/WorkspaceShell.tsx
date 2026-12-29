@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
 import { FileProgressLabel } from "./FileProgressLabel.tsx";
+import { WindowControls } from "./WindowControls.tsx";
 import styles from "./WorkspaceShell.module.css";
 
 export type WorkspacePage =
@@ -83,7 +84,7 @@ export function WorkspaceShell({
   const progress = useShownProgress(nav.fileProgress ?? null);
   return (
     <div className={styles.shell}>
-      <header className={styles.topbar}>
+      <header className={styles.topbar} data-titlebar="">
         <span className={styles.app}>VDoc Studio</span>
         <span className={styles.crumb}>ワークスペース</span>
         {progress && (
@@ -94,6 +95,7 @@ export function WorkspaceShell({
             <FileProgressLabel progress={progress} />
           </>
         )}
+        <WindowControls />
       </header>
       <div className={styles.body}>
         <nav className={styles.nav} aria-label="ワークスペース">

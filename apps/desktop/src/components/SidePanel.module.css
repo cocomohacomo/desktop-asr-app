@@ -1,0 +1,168 @@
+/* 編集画面の右の見出しとパネル（APP-01 v5.0）。 */
+.side {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+.rail {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
+  width: calc(44px + var(--icon-grow));
+  padding: 8px 4px;
+  overflow: hidden auto;
+  border-left: 1px solid var(--border-subtle);
+  scrollbar-width: none;
+}
+
+.rail button {
+  border-radius: 8px;
+}
+
+/* パネルの中のボタンは文字が主なので、アイコンは小さいまま。 */
+.panel {
+  --icon-scale: 1;
+  --icon-grow: 0px;
+  display: flex;
+  flex-direction: column;
+  width: 288px;
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+/* 狭い窓: 本文を押しのけずに、見出しの列の左へ重ねる。 */
+.overlay {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  z-index: 20;
+  max-width: calc(100vw - 60px);
+  box-shadow: -8px 0 28px rgb(0 0 0 / 16%);
+}
+
+.head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 6px 16px;
+}
+
+.title,
+.sub {
+  margin: 0;
+  font-size: var(--type-heading-size);
+  font-weight: 600;
+}
+
+.head button.close {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 16px 16px;
+  overflow: hidden auto;
+  font-size: var(--type-ui-size);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.facts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 10px;
+}
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.when {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  white-space: nowrap;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.actions button {
+  width: auto;
+  height: 34px;
+  padding: 0 6px;
+  border-color: var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+
+.actions button[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--bg-selected);
+}
+
+.note {
+  margin: 14px 0 0;
+}
+
+.note dt {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.note dd {
+  margin: 2px 0 8px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sub {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.speakers {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.speakers li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

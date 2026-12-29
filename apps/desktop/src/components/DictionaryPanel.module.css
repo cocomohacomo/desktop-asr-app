@@ -1,0 +1,58 @@
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.field > span,
+.note {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.field select,
+.field input,
+.search {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.error {
+  margin: 0;
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+}
+
+.terms {
+  flex: 1 1 auto;
+  min-height: 96px;
+  margin: 6px 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.terms li {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}

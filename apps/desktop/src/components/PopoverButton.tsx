@@ -15,6 +15,8 @@ export interface MenuItem {
   /** 選択肢なら、今それを選んでいるか。 */
   checked?: boolean;
   disabled?: boolean;
+  /** この項目の前に区切りの線を引く。 */
+  divided?: boolean;
   /** 押しても閉じない（A・B を続けて置くなど）。 */
   stay?: boolean;
   onSelect: () => void;
@@ -23,14 +25,14 @@ export interface MenuItem {
 export interface PopoverButtonProps extends Omit<IconButtonProps, "onClick" | "children"> {
   /** 開いたときの中身。`close` で閉じ、ボタンへフォーカスを戻す。 */
   children: (close: () => void) => ReactNode;
-  /** 面を出す側。サイドバーでは右に出す。 */
-  side?: "below" | "right";
+  /** 面を出す側。画面の下のバーでは上に出す。 */
+  side?: "below" | "above";
   /** 開く直前に呼ぶ。 */
   onOpen?: () => void;
 }
 
 /**
- * 押すと下か右に小さな面を開くボタン。サイドバーは縦にスクロールするので、面は画面に固定して出す。
+ * 押すと下か上に小さな面を開くボタン。
  * 外を押す・Esc・幅が変わると閉じる。
  */
 export function PopoverButton({ children, side = "below", onOpen, ...button }: PopoverButtonProps) {
@@ -48,14 +50,11 @@ export function PopoverButton({ children, side = "below", onOpen, ...button }: P
     const anchor = anchorRef.current;
     if (!open || !panel || !anchor) return;
     const at = anchor.getBoundingClientRect();
-    const left = Math.min(
-      side === "right" ? at.right + 8 : at.left,
-      window.innerWidth - panel.offsetWidth - 8,
-    );
+    const left = Math.min(at.left, window.innerWidth - panel.offsetWidth - 8);
     panel.style.left = `${Math.max(8, left)}px`;
-    if (side === "right") {
-      panel.style.maxHeight = `${window.innerHeight - 16}px`;
-      panel.style.top = `${Math.max(8, Math.min(at.top, window.innerHeight - panel.offsetHeight - 8))}px`;
+    if (side === "above") {
+      panel.style.bottom = `${window.innerHeight - at.top + 4}px`;
+      panel.style.maxHeight = `${Math.max(120, at.top - 16)}px`;
     } else {
       panel.style.top = `${at.bottom + 4}px`;
       panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
@@ -143,7 +142,7 @@ export function MenuItems({ items, close }: { items: readonly MenuItem[]; close:
             type="button"
             role={item.checked === undefined ? "menuitem" : "menuitemradio"}
             aria-checked={item.checked}
-            className={styles.item}
+            className={`${styles.item} ${item.divided ? styles.divided : ""}`}
             disabled={item.disabled}
             onClick={() => {
               if (!item.stay) close();

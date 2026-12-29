@@ -33,9 +33,9 @@ import { FindBar } from "../components/FindBar.tsx";
 import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
 import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
-import { Sidebar } from "../components/Sidebar.tsx";
-import { useSidebar } from "./useSidebar.ts";
-import { SpeakerManager } from "../components/SpeakerManager.tsx";
+import { PlayerBar } from "../components/PlayerBar.tsx";
+import { SidePanel } from "../components/SidePanel.tsx";
+import { useSidePanel } from "./useSidePanel.ts";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
 import { buildParagraphs } from "./paragraphs.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -125,7 +125,7 @@ const TRIM_KEPT: CommandResult = {
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * APP-01〜07 Main Editor（v4.0: ヘッダー・左のサイドバー・縦タイムライン・引出線・段落の本文・ステータスバー）。
+ * APP-01〜07 Main Editor（v5.0: タイトルバーを兼ねるヘッダー・縦タイムライン・引出線・段落の本文・右のパネル・録音と再生のバー・ステータスバー）。
  */
 export function MainEditor({
   backend,
@@ -181,7 +181,6 @@ export function MainEditor({
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<BodySelection | null>(null);
-  const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
   /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
   const [renameRequest, setRenameRequest] = useState(0);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -197,14 +196,15 @@ export function MainEditor({
   } | null>(null);
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
-  /** 変更履歴のダイアログ（segmentId が null なら全体）。 */
-  const [historyFor, setHistoryFor] = useState<{ segmentId: string | null } | null>(null);
+  const panel = useSidePanel();
+  /** 発話の変更履歴のダイアログ（全体は右のパネル）。 */
+  const [historyFor, setHistoryFor] = useState<{ segmentId: string } | null>(null);
   const openHistory = (segmentId: string | null) => {
+    if (segmentId === null) return panel.show("history");
     setHistoryFor({ segmentId });
     void session.run({ type: "GetChangeHistory", segmentId });
   };
   const uiPrefs = useUiPrefs();
-  const sidebar = useSidebar();
   const [shareTarget, setShareTarget] = useState<ShareTarget>({ caret: false, ranged: false });
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
@@ -663,7 +663,7 @@ export function MainEditor({
         openHistory(null);
         return;
       case "manageSpeakers":
-        setSpeakerManagerOpen((v) => !v);
+        panel.show("speakers");
         return;
       case "toggleSpeakerNames":
         toggleSpeakerNames();
@@ -790,8 +790,8 @@ export function MainEditor({
       case "toggleTheme":
         toggleThemeMode();
         return;
-      case "toggleSidebar":
-        sidebar.toggle();
+      case "togglePanel":
+        panel.toggle();
         return;
       case "focusMode":
         updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
@@ -947,9 +947,15 @@ export function MainEditor({
           saving={saving}
           readOnly={readOnly}
           searchOpen={find.open}
-          sidebarOpen={sidebar.open}
-          onToggleSidebar={sidebar.toggle}
-          recording={recording ? { paused, waitingDevice } : null}
+          settingsOpen={settingsOpen}
+          miniWindow={Boolean(backend.openRecorderWindow)}
+          hasProject={session.project !== null}
+          hasContent={hasContent}
+          canUndo={session.canUndo || editingDraft}
+          canRedo={session.canRedo}
+          undoLabel={session.undoLabel}
+          redoLabel={session.redoLabel}
+          showSpeakers={showSpeakers}
           hasDocument={session.document !== null}
           shareTarget={shareTarget}
           onShareOpen={rememberShareTarget}
@@ -976,37 +982,8 @@ export function MainEditor({
           readOnly={readOnly}
           onCommand={runAfterDrafts}
         />
-        <div className={styles.workspace}>
-          <Sidebar
-            open={sidebar.open}
-            overlay={sidebar.overlay}
-            onDismiss={sidebar.dismiss}
-            recording={recording}
-            paused={paused}
-            waitingDevice={waitingDevice}
-            hasContent={hasContent}
-            hasAudio={hasAudio}
-            hasProject={session.project !== null}
-            readOnly={readOnly}
-            saving={saving}
-            asrRunning={asrRunning}
-            recognitionDisabledReason={recognitionDisabledReason}
-            inputDevices={session.inputDevices}
-            asr={session.status?.asr}
-            playback={session.playback}
-            sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-            canUndo={session.canUndo || editingDraft}
-            canRedo={session.canRedo}
-            undoLabel={session.undoLabel}
-            redoLabel={session.redoLabel}
-            showSpeakers={showSpeakers}
-            miniWindow={Boolean(backend.openRecorderWindow)}
-            settingsOpen={settingsOpen}
-            run={runAfterDrafts}
-            onAction={runShortcut}
-            onSetPoint={(point) => void playback.setLoopPoint(point)}
-          />
-          <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
+        <div className={`${styles.workspace} ${uiPrefs.focusMode ? styles.focus : ""}`}>
+          <div className={styles.editor}>
             {find.open && <FindBar {...find.barProps} />}
             <PlayingHighlight store={stream} segments={segments} active={playing} />
             <Timeline
@@ -1128,6 +1105,24 @@ export function MainEditor({
               }}
             />
           </div>
+          <SidePanel
+            open={panel.open}
+            overlay={panel.overlay}
+            tab={panel.tab}
+            onShow={panel.show}
+            onClose={panel.close}
+            session={session}
+            activeSegmentId={activeSegmentId}
+            selectedSegmentIds={[...selectedSegments]}
+            locked={locked}
+            historyBusy={historyFor !== null}
+            run={session.run}
+            onAction={runShortcut}
+            onPlay={(segmentId) => void playback.playFromSegment(segmentId)}
+            onJump={jumpToSegment}
+            onExportHistory={(records) => void exporting.exportHistoryCsv(records)}
+            onOpenDictionaries={() => onAppCommand?.("openDictionaries")}
+          />
         </div>
         {infoOpen && session.project && (
           <ProjectInfoDialog
@@ -1171,6 +1166,24 @@ export function MainEditor({
             onCancel={() => void trimTo(null)}
           />
         )}
+        <PlayerBar
+          store={stream}
+          recording={recording}
+          paused={paused}
+          waitingDevice={waitingDevice}
+          hasContent={hasContent}
+          readOnly={readOnly}
+          saving={saving}
+          asrRunning={asrRunning}
+          recognitionDisabledReason={recognitionDisabledReason}
+          inputDevices={session.inputDevices}
+          asr={session.status?.asr}
+          playback={session.playback}
+          audio={session.document?.audio ?? null}
+          run={runAfterDrafts}
+          onAction={runShortcut}
+          onSetPoint={(point) => void playback.setLoopPoint(point)}
+        />
         <StreamStatusBar
           store={stream}
           status={session.status}
@@ -1221,7 +1234,7 @@ export function MainEditor({
             onAssign={assignSpeaker}
             onCreate={(ids, name) => void createAndAssign(ids, name)}
             onRename={(segmentId) => setNameEditRequest({ segmentId, nonce: Date.now() })}
-            onManageSpeakers={() => setSpeakerManagerOpen(true)}
+            onManageSpeakers={() => panel.show("speakers")}
             onToggleShowSpeakers={toggleSpeakerNames}
             onVoiceprint={(segmentId, displayName) =>
               setPendingVoiceprint({ segmentId, displayName })
@@ -1371,20 +1384,6 @@ export function MainEditor({
               backToText(pendingRename.segmentIds[0]);
             }}
           />
-        )}
-        {speakerManagerOpen && session.document && (
-          <SettingsPanel
-            label="話者の管理"
-            onClose={() => setSpeakerManagerOpen(false)}
-          >
-            <SpeakerManager
-              document={session.document}
-              readOnly={readOnly || saving}
-              onCommand={session.run}
-              onClose={() => setSpeakerManagerOpen(false)}
-              selectedSegmentIds={[...selectedSegments]}
-            />
-          </SettingsPanel>
         )}
         {settingsOpen && (
           <SettingsPanel onClose={() => setSettingsOpen(false)}>

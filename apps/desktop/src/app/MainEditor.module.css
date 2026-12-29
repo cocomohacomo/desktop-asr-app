@@ -8,7 +8,7 @@
   background: var(--bg-canvas);
 }
 
-/* 左のサイドバーと本文（v4.0）。 */
+/* 本文と右のパネル（v5.0）。 */
 .workspace {
   position: relative;
   display: flex;
@@ -16,7 +16,7 @@
   min-height: 0;
 }
 
-/* 本文: ヘッダーとステータスバーのあいだ、サイドバーの右を占める。 */
+/* 本文: ヘッダーと録音・再生のバーのあいだ、右のパネルの左を占める。 */
 .editor {
   position: relative;
   display: flex;
@@ -62,7 +62,7 @@
   flex: 1;
 }
 
-/* 集中モード（Ctrl+Shift+M）: タイムラインと引出線を隠し、本文だけにする。 */
-.focus > [data-focus-hide] {
+/* 集中モード（Ctrl+Shift+M）: タイムライン・引出線・右のパネルを隠し、本文だけにする。 */
+.focus [data-focus-hide] {
   display: none;
 }

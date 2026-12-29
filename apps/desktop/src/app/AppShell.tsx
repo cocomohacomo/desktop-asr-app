@@ -39,6 +39,7 @@ import { runSaveFlow } from "./saveFlow.ts";
 import { chooseSaveAsPath, trimSaveResult } from "./trimSave.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
+import { useWindowFrame, WindowFrameContext } from "./windowFrame.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
 import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
@@ -98,6 +99,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const recordingState = session.status?.recording.state ?? "idle";
   const previousRecording = useRef(recordingState);
   useModalFocus();
+  useWindowFrame(backend.windowFrame);
   useEffect(() => {
     const was = previousRecording.current;
     previousRecording.current = recordingState;
@@ -638,7 +640,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   };
 
   return (
-    <>
+    <WindowFrameContext.Provider value={backend.windowFrame ?? null}>
       {screen === "home" && (
         <HomeScreen
           project={session.project}
@@ -935,6 +937,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           }}
         />
       )}
-    </>
+    </WindowFrameContext.Provider>
   );
 }

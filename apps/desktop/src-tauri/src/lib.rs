@@ -866,6 +866,11 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     // 右クリックのメニューの「貼り付け」で、クリップボードを読む。
     let mut builder =
         tauri::WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access();
+    // タイトルバーは画面が描く（`main_window_action`）。画面の端での大きさの変更は Tauri が受ける。
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false);
+    }
     if let Some(dir) = &app.state::<window_ui::WebviewData>().0 {
         builder = builder.data_directory(dir.clone());
     }
@@ -937,8 +942,7 @@ pub fn run() {
             app.manage(about.clone());
             // コアの準備は裏で進め、主のスレッドはすぐに画面を作り始める。
             let core = start_core(data_dir, bundled, move |asr| about.set_asr(asr));
-            app.manage(hung_page::HungPage::default());
-            hung_page::watch_recording(app.handle(), &core);
+            hung_page::watch(app.handle(), &core);
             app.manage(CoreState(Arc::new(core)));
             window_ui::manage(app, portable.as_ref().map(|dir| dir.join("webview")));
             app.manage(export_file::ExportGrants::default());
@@ -966,11 +970,14 @@ pub fn run() {
             window_ui::close_recorder_window,
             window_ui::keep_recorder_window,
             window_ui::drag_recorder_window,
+            window_ui::main_window_action,
+            window_ui::main_window_maximized,
             window_ui::set_taskbar_status,
             window_ui::notify,
             window_ui::set_close_guard,
             window_ui::confirm_close,
             hung_page::close_request_received,
+            hung_page::page_alive,
             launch_files::take_launch_files
         ])
         .on_window_event(window_ui::on_window_event)

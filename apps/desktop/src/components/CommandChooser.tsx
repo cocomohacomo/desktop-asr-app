@@ -1,26 +1,26 @@
 import {
-  SIDEBAR_COMMANDS,
-  SIDEBAR_GROUPS,
-  sidebarShows,
-} from "../app/sidebarCommands.ts";
+  EDITOR_COMMANDS,
+  EDITOR_COMMAND_PLACES,
+  commandShown,
+} from "../app/editorCommands.ts";
 import { updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
-import styles from "./SidebarCommandList.module.css";
+import styles from "./CommandChooser.module.css";
 
-/** 左のサイドバーに出すコマンドの一覧（設定 › 表示と、サイドバーの「コマンドを選ぶ」）。 */
-export function SidebarCommandList() {
-  const { commands } = useUiPrefs().sidebar;
+/** 編集画面に出すボタンの一覧（設定 › 表示）。 */
+export function CommandChooser() {
+  const { commands } = useUiPrefs();
   return (
     <div className={styles.list}>
-      {SIDEBAR_GROUPS.map((group) => (
+      {EDITOR_COMMAND_PLACES.map((group) => (
         <fieldset key={group} className={styles.group}>
           <legend className={styles.legend}>{group}</legend>
-          {SIDEBAR_COMMANDS.filter((c) => c.group === group).map(({ id, text, tip }) => (
+          {EDITOR_COMMANDS.filter((c) => c.place === group).map(({ id, text, tip }) => (
             <label key={id} className={styles.item} title={tip}>
               <input
                 type="checkbox"
-                checked={sidebarShows(commands, id)}
+                checked={commandShown(commands, id)}
                 onChange={(e) =>
-                  updateUiPrefs({ sidebar: { commands: { ...commands, [id]: e.target.checked } } })
+                  updateUiPrefs({ commands: { ...commands, [id]: e.target.checked } })
                 }
               />
               {text}
@@ -32,7 +32,7 @@ export function SidebarCommandList() {
         type="button"
         className={styles.reset}
         disabled={Object.keys(commands).length === 0}
-        onClick={() => updateUiPrefs({ sidebar: { commands: {} } })}
+        onClick={() => updateUiPrefs({ commands: {} })}
       >
         はじめの組み合わせに戻す
       </button>

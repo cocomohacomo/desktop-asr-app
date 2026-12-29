@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { loadPref, savePref } from "./localPref.ts";
-import { parseSidebarChoices, type SidebarChoices } from "./sidebarCommands.ts";
+import { parseCommandChoices, type CommandChoices } from "./editorCommands.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
@@ -45,11 +45,12 @@ export interface SubtitlePrefs {
   maxSeconds: number;
 }
 
-export interface SidebarPrefs {
-  /** 名前つきで広げているか（畳むとアイコンだけの細い帯になる）。 */
+export type SidePanelTab = "segment" | "speakers" | "dictionary" | "history";
+
+export interface SidePanelPrefs {
   open: boolean;
-  /** 出す・隠すを既定から変えたコマンド。 */
-  commands: SidebarChoices;
+  /** 最後に見ていた見出し。 */
+  tab: SidePanelTab;
 }
 
 export interface UiPrefs {
@@ -65,8 +66,10 @@ export interface UiPrefs {
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
-  /** 編集画面の左のサイドバー。 */
-  sidebar: SidebarPrefs;
+  /** 編集画面の右のパネル。 */
+  panel: SidePanelPrefs;
+  /** 編集画面のボタンのうち、出す・隠すを既定から変えたもの。 */
+  commands: CommandChoices;
   /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
   focusMode: boolean;
 }
@@ -82,7 +85,8 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
-  sidebar: { open: true, commands: {} },
+  panel: { open: true, tab: "segment" },
+  commands: {},
   focusMode: false,
 };
 
@@ -146,7 +150,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
   const c = (v.copy ?? {}) as Record<string, unknown>;
   const a = (v.assist ?? {}) as Record<string, unknown>;
   const s = (v.subtitle ?? {}) as Record<string, unknown>;
-  const b = (v.sidebar ?? {}) as Record<string, unknown>;
+  const p = (v.panel ?? {}) as Record<string, unknown>;
   const fonts = FONTS.map((f) => f.id);
   return {
     themeMode: oneOf(v.themeMode, ["system", "light", "dark"], d.themeMode),
@@ -174,7 +178,11 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
-    sidebar: { open: bool(b.open, d.sidebar.open), commands: parseSidebarChoices(b.commands) },
+    panel: {
+      open: bool(p.open, d.panel.open),
+      tab: oneOf(p.tab, ["segment", "speakers", "dictionary", "history"], d.panel.tab),
+    },
+    commands: parseCommandChoices(v.commands),
     focusMode: bool(v.focusMode, d.focusMode),
   };
 }
@@ -195,7 +203,7 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
       copy: { ...current.copy, ...patch.copy },
       assist: { ...current.assist, ...patch.assist },
       subtitle: { ...current.subtitle, ...patch.subtitle },
-      sidebar: { ...current.sidebar, ...patch.sidebar },
+      panel: { ...current.panel, ...patch.panel },
     }),
   );
   current = next;

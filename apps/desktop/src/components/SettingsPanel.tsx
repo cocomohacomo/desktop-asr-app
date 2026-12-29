@@ -6,7 +6,7 @@ const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * 左のサイドバーの「設定」から開くパネル（認識・話者と辞書・エンジン・表示）。
+ * 上部の「設定」から開くパネル（認識・話者と辞書・エンジン・表示）。
  * 本文の上に重ねて出し、外を押す・Esc で閉じる。開いている間は Tab をパネルの中で回し、
  * 閉じたら開く前にフォーカスがあったところ（設定のボタン）へ戻す（R7）。
  */

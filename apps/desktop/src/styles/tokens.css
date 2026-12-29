@@ -59,7 +59,9 @@
   --layout-header-height: calc(44px + var(--icon-grow));
   /* 編集画面のヘッダー。設定のパネルはこの下に重ねる。 */
   --layout-editor-header-height: var(--layout-header-height);
-  --layout-status-height: 32px;
+  --layout-status-height: 28px;
+  /* 編集画面の下の、録音と再生のバー。 */
+  --layout-player-height: calc(44px + var(--icon-grow));
   --layout-left-width: 259px;
   --layout-center-min-width: 640px;
   --layout-right-width: 288px;

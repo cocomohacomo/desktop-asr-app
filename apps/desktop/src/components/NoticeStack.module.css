@@ -1,7 +1,7 @@
 .stack {
   position: fixed;
   right: var(--space-4);
-  bottom: calc(var(--layout-status-height) + var(--space-3));
+  bottom: calc(var(--layout-status-height) + var(--layout-player-height) + var(--space-3));
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -134,7 +134,7 @@
 .panel {
   position: fixed;
   right: var(--space-4);
-  bottom: calc(var(--layout-status-height) + var(--space-3));
+  bottom: calc(var(--layout-status-height) + var(--layout-player-height) + var(--space-3));
   z-index: 31;
   display: flex;
   flex-direction: column;

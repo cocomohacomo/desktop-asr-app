@@ -59,7 +59,7 @@ export type ShortcutAction =
   | "volumeDown"
   | "toggleTheme"
   | "focusMode"
-  | "toggleSidebar"
+  | "togglePanel"
   | "backToEditor"
   | "saveAs"
   | "openProject"
@@ -537,8 +537,8 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Ctrl+Shift+M"],
   },
   {
-    action: "toggleSidebar",
-    label: "左のサイドバーを広げる / 畳む",
+    action: "togglePanel",
+    label: "右のパネルを開く / 閉じる",
     category: "表示",
     defaults: ["Ctrl+B"],
   },

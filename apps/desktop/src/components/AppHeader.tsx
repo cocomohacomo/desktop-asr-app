@@ -1,31 +1,48 @@
 import type { CommandResult } from "@desktop-asr/contract";
 import {
+  AudioLines,
+  BookA,
+  BookOpenCheck,
   ChevronDown,
   ClipboardCopy,
   ClipboardPaste,
+  Contact,
   Copy,
   Download,
+  Ellipsis,
   FilePen,
+  Fingerprint,
+  Focus,
+  House,
+  Info,
+  Keyboard,
   MessageSquareQuote,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Pause,
-  Play,
+  Moon,
+  NotebookPen,
+  PictureInPicture2,
+  Redo2,
   Save,
   Search,
+  Settings,
   Share2,
-  Square,
+  Sun,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+  type LucideIcon,
 } from "lucide-react";
 import { useContext } from "react";
 import { resolvedScheme } from "../app/appearance.ts";
+import { commandShown, EDITOR_COMMANDS, type EditorCommand, type EditorCommandId } from "../app/editorCommands.ts";
 import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
 import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
-import { ShortcutBindingsContext, useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
+import { ShortcutBindingsContext, useShortcutHint, useShortcutKeys, withShortcut } from "../app/shortcutHints.tsx";
 import { getUiPrefs as getPrefs, updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { FileProgressLabel } from "./FileProgressLabel.tsx";
-import { IconButton } from "./IconButton.tsx";
-import { MenuItems, PopoverButton } from "./PopoverButton.tsx";
+import { IconButton, type IconButtonProps } from "./IconButton.tsx";
+import { MenuItems, PopoverButton, type MenuItem } from "./PopoverButton.tsx";
 import { ProjectName } from "./ProjectName.tsx";
+import { WindowControls } from "./WindowControls.tsx";
 import styles from "./AppHeader.module.css";
 
 export type HeaderSaveState = "saved" | "dirty" | "saving" | "failed";
@@ -65,11 +82,16 @@ export interface AppHeaderProps {
   saving?: boolean;
   readOnly?: boolean;
   searchOpen?: boolean;
-  /** 左のサイドバーを広げている。 */
-  sidebarOpen: boolean;
-  onToggleSidebar: () => void;
-  /** 録音中なら、その状態（サイドバーを畳んでも隠しても、ここから止められる）。 */
-  recording: { paused: boolean; waitingDevice: boolean } | null;
+  settingsOpen: boolean;
+  /** 録音のミニウィンドウを使えるか。 */
+  miniWindow: boolean;
+  hasProject: boolean;
+  hasContent: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  showSpeakers: boolean;
   hasDocument: boolean;
   /** 共有のメニューを開いたときの本文の選択。 */
   shareTarget: ShareTarget;
@@ -87,9 +109,27 @@ export function toggleThemeMode() {
   updateUiPrefs({ themeMode: resolvedScheme(getPrefs()) === "dark" ? "light" : "dark" });
 }
 
+const ICONS: Partial<Record<EditorCommandId, LucideIcon>> = {
+  undo: Undo2,
+  redo: Redo2,
+  home: House,
+  projectInfo: Info,
+  openMiniWindow: PictureInPicture2,
+  nextReview: AudioLines,
+  editNote: NotebookPen,
+  toggleProofread: BookOpenCheck,
+  openDictionaries: BookA,
+  openVoiceprints: Fingerprint,
+  toggleSpeakerNames: Contact,
+  focusMode: Focus,
+  zoomIn: ZoomIn,
+  zoomOut: ZoomOut,
+  shortcutList: Keyboard,
+};
+
 /**
- * 編集画面のヘッダー（APP-01 v4.0, 1 行）:
- * サイドバーの開閉 │ 保存・検索・共有 │ ファイル名・保存状態 │ 録音中の表示と停止。
+ * 編集画面のヘッダー（APP-01 v5.0, 1 行）。ウィンドウのタイトルバーを兼ねる:
+ * 保存・検索・共有 │ ファイル名・保存状態 │（つかんで動かせる余白）│ 選んだボタン・…・設定 │ 最小化・最大化・閉じる。
  */
 export function AppHeader({
   projectName,
@@ -104,9 +144,15 @@ export function AppHeader({
   saving = false,
   readOnly = false,
   searchOpen = false,
-  sidebarOpen,
-  onToggleSidebar,
-  recording,
+  settingsOpen,
+  miniWindow,
+  hasProject,
+  hasContent,
+  canUndo,
+  canRedo,
+  undoLabel,
+  redoLabel,
+  showSpeakers,
   hasDocument,
   shareTarget,
   onShareOpen,
@@ -119,36 +165,66 @@ export function AppHeader({
   const renameKeys = useShortcutKeys("renameProject");
   const searchKeys = useShortcutKeys("findInText", "replaceInText");
   const saveHint = useShortcutHint("上書き保存", "save");
-  const sidebarHint = useShortcutHint(
-    sidebarOpen ? "サイドバーを畳む" : "サイドバーを広げる",
-    "toggleSidebar",
-  );
-  const stopHint = useShortcutHint("録音を止める", "toggleRecording");
-  const pauseHint = useShortcutHint(
-    recording?.paused ? "録音を再開する" : "録音を一時停止する",
-    "pauseRecording",
-  );
   const progress = useShownProgress(fileProgress);
-  const { buttonSize } = useUiPrefs();
+  const prefs = useUiPrefs();
+  const { buttonSize } = prefs;
+  const dark = resolvedScheme(prefs) === "dark";
   const fullName = projectTitle ? `${projectTitle}（${projectName}）` : projectName;
+  const commands = EDITOR_COMMANDS.filter(
+    (c) => c.place === "上部の右" && (c.id !== "openMiniWindow" || miniWindow),
+  );
+  /** 今の状態で変わる見た目と、押せるか。 */
+  const state = ({ id }: EditorCommand): Partial<IconButtonProps> => {
+    switch (id) {
+      case "undo":
+        return {
+          disabled: !canUndo || saving || readOnly,
+          ...(undoLabel ? { tip: `直前の操作（${undoLabel}）を取り消します。` } : {}),
+        };
+      case "redo":
+        return {
+          disabled: !canRedo || saving || readOnly,
+          ...(redoLabel ? { tip: `取り消した操作（${redoLabel}）を、もう一度行います。` } : {}),
+        };
+      case "projectInfo":
+        return { disabled: !hasProject };
+      case "editNote":
+      case "toggleProofread":
+        return { disabled: readOnly || !hasContent };
+      case "toggleSpeakerNames":
+        return { pressed: showSpeakers };
+      case "focusMode":
+        return { pressed: prefs.focusMode };
+      case "toggleTheme":
+        return { icon: dark ? Sun : Moon, text: dark ? "ライトの画面にする" : "ダークの画面にする" };
+      default:
+        return {};
+    }
+  };
+  const menuItems = commands
+    .filter((c) => c.menu)
+    .sort((x, y) => (x.menu ?? 0) - (y.menu ?? 0))
+    .map((command, i, all): MenuItem => {
+      const now = state(command);
+      const action = command.id as ShortcutAction;
+      return {
+        key: command.id,
+        icon: now.icon ?? ICONS[command.id],
+        label: now.text ?? command.text,
+        checked: now.pressed,
+        hint: bindings[action][0],
+        disabled: now.disabled,
+        divided: i > 0 && all[i - 1]!.menu !== command.menu,
+        stay: action === "zoomIn" || action === "zoomOut",
+        onSelect: () => onAction(action),
+      };
+    });
   return (
     <header
+      data-titlebar=""
       className={styles.header}
       data-command-labels={buttonSize === "small" ? "none" : "row"}
     >
-      <IconButton
-        icon={sidebarOpen ? PanelLeftClose : PanelLeftOpen}
-        label={sidebarHint}
-        tip={
-          sidebarOpen
-            ? "左のコマンドをアイコンだけにして、本文を広くします。"
-            : "左のコマンドを、名前つきで出します。"
-        }
-        aria-expanded={sidebarOpen}
-        data-sidebar-toggle=""
-        onClick={onToggleSidebar}
-      />
-      <span className={styles.divider} aria-hidden="true" />
       <div className={styles.actions}>
         <span className={styles.split} role="group" aria-label="保存">
           <IconButton
@@ -300,28 +376,37 @@ export function AppHeader({
           )}
         </span>
       </div>
-      {recording && (
-        <div className={styles.recording} role="group" aria-label="録音">
-          <span className={styles.recordingState} data-paused={recording.paused || undefined}>
-            <span className={styles.dot} aria-hidden="true" />
-            <span className={styles.recordingText}>{recording.paused ? "休止中" : "録音中"}</span>
-          </span>
-          <IconButton
-            icon={recording.paused ? Play : Pause}
-            label={pauseHint}
-            tone="recording"
-            disabled={recording.paused && recording.waitingDevice}
-            onClick={() => onAction("pauseRecording")}
-          />
-          <IconButton
-            icon={Square}
-            label={stopHint}
-            tip="録音を終えるかを確かめます。"
-            tone="recording"
-            onClick={() => onAction("toggleRecording")}
-          />
-        </div>
-      )}
+      <div className={styles.pinned} data-command-labels="none">
+        {commands
+          .filter((c) => commandShown(prefs.commands, c.id))
+          .map((command) => {
+            const now = state(command);
+            const action = command.id as ShortcutAction;
+            return (
+              <IconButton
+                key={command.id}
+                icon={ICONS[command.id] ?? Info}
+                tip={command.tip}
+                {...now}
+                text={undefined}
+                label={withShortcut(now.text ?? command.text, bindings, action)}
+                onClick={() => onAction(action)}
+              />
+            );
+          })}
+      </div>
+      <PopoverButton icon={Ellipsis} label="そのほかの操作">
+        {(close) => <MenuItems close={close} items={menuItems} />}
+      </PopoverButton>
+      <IconButton
+        icon={Settings}
+        label={withShortcut("設定", bindings, "openSettings")}
+        tip="文字起こし・話者・辞書・表示・キーなどを、使いやすいように変えます。"
+        pressed={settingsOpen}
+        aria-expanded={settingsOpen}
+        onClick={() => onAction("openSettings")}
+      />
+      <WindowControls />
     </header>
   );
 }

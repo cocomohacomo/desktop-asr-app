@@ -14,7 +14,6 @@ export interface SpeakerManagerProps {
   document: DocumentView;
   readOnly: boolean;
   onCommand: (command: Command) => Promise<CommandResult>;
-  onClose: () => void;
   /** 本文で選んでいる発話（一覧から一括で割り当てる, UX-05）。 */
   selectedSegmentIds?: string[];
 }
@@ -70,15 +69,17 @@ function SpeakerRow({
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape" && changed) {
-              // 入力中の名前だけを戻し、ダイアログは閉じない。
+              // 入力中の名前だけを戻す。
               e.preventDefault();
               setName(speaker.name);
             }
           }}
         />
-        <Button type="submit" disabled={readOnly || !changed}>
-          名前を変更
-        </Button>
+        {changed && (
+          <Button type="submit" disabled={readOnly}>
+            名前を変更
+          </Button>
+        )}
       </form>
       <input
         className={styles.role}
@@ -135,7 +136,6 @@ export function SpeakerManager({
   document,
   readOnly,
   onCommand,
-  onClose,
   selectedSegmentIds = [],
 }: SpeakerManagerProps) {
   const [newName, setNewName] = useState("");
@@ -157,22 +157,6 @@ export function SpeakerManager({
     return `${formatTalkTime(samples, rate)}・${share}%`;
   };
 
-  useEffect(() => {
-    firstField.current?.focus();
-  }, []);
-
-  // 行が消えてフォーカスが外れても Esc で閉じられるよう、window で受ける。
-  const mergeOpen = merge !== null || removing !== null;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || mergeOpen || event.defaultPrevented) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [mergeOpen, onClose]);
-
   const run = async (command: Command) => {
     const result = await onCommand(command);
     if (result.status === "rejected") {
@@ -191,19 +175,7 @@ export function SpeakerManager({
   };
 
   return (
-    <div className={styles.backdrop} role="presentation">
-      <div
-        className={styles.dialog}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="speaker-manager-title"
-      >
-        <h2 id="speaker-manager-title" className={styles.title}>
-          話者の管理
-        </h2>
-        <p className={styles.lead}>
-          このプロジェクトの話者を作成・改名・統合・削除し、役割を付けます。どれも元に戻すで戻せます。声紋は変更しません。
-        </p>
+    <>
         {error && (
           <p className={styles.error} role="alert">
             {error}
@@ -268,10 +240,6 @@ export function SpeakerManager({
           件。本文の左の欄で発話を選ぶと、ここから一括で割り当てられます（1
           操作で元に戻せます）。
         </p>
-        <div className={styles.actions}>
-          <Button onClick={onClose}>閉じる（Esc）</Button>
-        </div>
-      </div>
       {removing && (
         <ConfirmDialog
           title="話者を削除"
@@ -332,6 +300,6 @@ export function SpeakerManager({
           }}
         />
       )}
-    </div>
+    </>
   );
 }

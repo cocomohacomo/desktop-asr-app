@@ -1,14 +1,15 @@
-/* 編集画面のヘッダー（APP-01 v4.0）: 1 行に、保存・検索・共有とファイル名だけを並べる。 */
+/* 編集画面のヘッダー（APP-01 v5.0）。ウィンドウのタイトルバーを兼ねる。 */
 .header {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-2);
+  gap: 4px;
   height: var(--layout-editor-header-height);
-  padding: 0 8px;
+  padding-left: 8px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   white-space: nowrap;
+  user-select: none;
 }
 
 .header button {
@@ -19,6 +20,7 @@
   flex: 0 0 auto;
   width: 1px;
   height: 20px;
+  margin: 0 4px;
   background: var(--border-subtle);
 }
 
@@ -179,50 +181,37 @@
   background: var(--state-error);
 }
 
-/* 録音中だけ右端に出す。 */
-.recording {
+.pinned {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  padding: 0 4px 0 12px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--state-recording) 12%, transparent);
-  color: var(--state-recording);
 }
 
-.recordingState {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: 4px;
-  font-size: var(--type-meta-size);
-  font-weight: 600;
+/* 名前が長くても、つかんで動かせる余白を残す。 */
+.title {
+  padding-right: 40px;
 }
 
-.recordingState .dot {
-  background: var(--state-recording);
-}
-
-.recordingState[data-paused] .dot {
-  background: transparent;
-  box-shadow: inset 0 0 0 2px var(--state-recording);
-}
-
-/* 狭い窓: 操作はアイコンだけ、題名は隠し、名前と録音の停止を残す。 */
+/* 狭い窓: 操作はアイコンだけにし、選んだボタンは「…」にまとめる。 */
 @media (max-width: 760px) {
   .header .actions [data-command-text],
   .projectTitle,
-  .recordingText {
+  .pinned {
     display: none;
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 560px) {
   .header {
-    gap: 4px;
+    gap: 0;
   }
 
-  .divider {
+  .divider,
+  .save {
     display: none;
+  }
+
+  .title {
+    padding-right: 24px;
   }
 }

@@ -152,7 +152,7 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 | `Left / EditAssist` | 今の認識（録音・認識の状態、認識済み Chunk の進み、`PartialView` の末尾または直近の確定の 1 行抜粋）、確認（`SegmentView.suggestions`・`autoReplaced`・話者なしの `speakerSpans`・`locked` の件数、`TermSuggested` の候補）、選んだ発話の操作、話者別（`SpeakerView` ごとの発話・長さ）⇔ チャンク別（`ChunkView[]` のツリー: 番号、時間範囲、`state`、`representativeSpeaker`、開くとその Chunk の `SegmentView`） | 「次へ」・発話 → 本文のその発話へ移動（UI内）、`MergeSegments`、`SetLoopSegment`＋`SetPlaybackMode`（試聴）、`EnrollVoiceprint`、`AssignSpeaker`、`AddDictionaryTerm`、話者の管理（`SpeakerManager` のコマンド）、Chunk の `MergeChunks`・`RequestReRecognition` |
 | `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
 | `Right / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
-| `Overlay / SettingsPanel` | §APP-15（左のサイドバーの「設定」から開く） | §APP-15 |
+| `Overlay / SettingsPanel` | §APP-15（上部の「設定」から開く） | §APP-15 |
 
 Mock: `idle`。
 
