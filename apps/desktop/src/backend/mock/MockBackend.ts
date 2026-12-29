@@ -311,6 +311,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     );
     streamTimers.push(
       setInterval(() => {
+        if (!settingsBundle.asr.livePartials) return;
         partialGeneration += 1;
         const anchor = document.segments.at(-1)?.id ?? null;
         const dots = ".".repeat((partialGeneration % 3) + 1);

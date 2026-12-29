@@ -793,6 +793,7 @@ impl Core {
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetProjectMetadata { metadata } => self.set_project_metadata(metadata),
             Command::SetAsrSettings { .. }
+            | Command::SetLivePartials { .. }
             | Command::SetRecognitionOptions { .. }
             | Command::SetKeyBindings { .. }
             | Command::SetHotwords { .. }

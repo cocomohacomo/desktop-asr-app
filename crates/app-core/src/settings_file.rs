@@ -21,8 +21,8 @@ use crate::backup::{valid_autosave_minutes, valid_backup_minutes};
 use crate::core::Core;
 use crate::replacing::write_atomically;
 use crate::settings::{
-    AUTOSAVE_MINUTES, BACKUP_MINUTES, ENGLISH, HOTWORDS, MAX_HOTWORDS, NORMALIZE, PRIMARY_LANGUAGE,
-    RECOGNITION_MODE, RECORD_CHANGES, SPEAKERS, SUGGEST_TERMS, check_hotwords,
+    AUTOSAVE_MINUTES, BACKUP_MINUTES, ENGLISH, HOTWORDS, LIVE_PARTIALS, MAX_HOTWORDS, NORMALIZE,
+    PRIMARY_LANGUAGE, RECOGNITION_MODE, RECORD_CHANGES, SPEAKERS, SUGGEST_TERMS, check_hotwords,
     language_unavailable,
 };
 
@@ -81,6 +81,8 @@ struct AsrPart {
     speakers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suggest_terms: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_partials: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recognition_mode: Option<RecognitionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,6 +309,7 @@ impl Core {
                 normalize: Some(s.normalize),
                 speakers: Some(s.speakers),
                 suggest_terms: Some(s.suggest_terms),
+                live_partials: Some(s.live_partials),
                 recognition_mode: Some(s.recognition_mode),
                 primary_language: Some(s.primary_language.clone()),
             },
@@ -375,6 +378,7 @@ impl Core {
             (NORMALIZE, file.asr.normalize),
             (SPEAKERS, file.asr.speakers),
             (SUGGEST_TERMS, file.asr.suggest_terms),
+            (LIVE_PARTIALS, file.asr.live_partials),
             (RECORD_CHANGES, file.history.record_changes),
         ] {
             if let Some(value) = value {
@@ -426,6 +430,8 @@ impl Core {
         s.db_written = true;
         self.refresh_dictionaries(summary.added_terms + summary.merged_terms > 0);
         let mut events = Vec::new();
+        let partials = file.asr.live_partials;
+        events.extend(partials.map_or_else(Vec::new, |on| self.use_live_partials(on)));
         events.extend(self.apply_save_part(&file.save));
         if let Some(display) = file.display.take() {
             events.push(CoreEvent::DisplaySettingsImported {

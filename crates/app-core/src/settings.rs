@@ -26,6 +26,7 @@ pub(crate) const ENGLISH: &str = "asr.english";
 pub(crate) const NORMALIZE: &str = "asr.normalize";
 pub(crate) const SPEAKERS: &str = "asr.speakers";
 pub(crate) const SUGGEST_TERMS: &str = "asr.suggestTerms";
+pub(crate) const LIVE_PARTIALS: &str = "asr.livePartials";
 pub(crate) const HOTWORDS: &str = "asr.hotwords";
 pub(crate) const RECOGNITION_MODE: &str = "asr.recognitionMode";
 pub(crate) const PRIMARY_LANGUAGE: &str = "asr.primaryLanguage";
@@ -80,6 +81,8 @@ pub(crate) struct Settings {
     pub(crate) normalize: bool,
     pub(crate) speakers: bool,
     pub(crate) suggest_terms: bool,
+    /// 認識経過表示（話している途中の文字を計算して出す）。
+    pub(crate) live_partials: bool,
     /// 変更履歴に残す編集者名（無ければ OS のログイン名）。
     pub(crate) editor_name: Option<String>,
     /// 発話単位の変更履歴を残すか。
@@ -128,6 +131,7 @@ impl Default for Settings {
             normalize: true,
             speakers: true,
             suggest_terms: true,
+            live_partials: false,
             editor_name: None,
             record_changes: true,
             hotwords: Vec::new(),
@@ -175,6 +179,7 @@ impl Settings {
         self.normalize = store.setting(NORMALIZE).ok().flatten().unwrap_or(true);
         self.speakers = store.setting(SPEAKERS).ok().flatten().unwrap_or(true);
         self.suggest_terms = store.setting(SUGGEST_TERMS).ok().flatten().unwrap_or(true);
+        self.live_partials = store.setting(LIVE_PARTIALS).ok().flatten().unwrap_or(false);
         self.editor_name = store
             .setting::<String>(EDITOR_NAME)
             .ok()
@@ -505,6 +510,7 @@ impl Core {
                 effective_speakers,
                 known_speakers: self.known_speakers(),
                 suggest_terms: s.suggest_terms,
+                live_partials: s.live_partials,
                 recognition_mode: s.recognition_mode,
                 recognition_mode_note: mode_note(self.effective_recognition_mode()),
                 project_recognition_mode: self.project_recognition_mode(),
@@ -652,6 +658,7 @@ impl Core {
                 speakers,
                 suggest_terms,
             } => self.set_asr_settings(english, normalize, speakers, suggest_terms),
+            Command::SetLivePartials { enabled } => self.set_live_partials(enabled),
             Command::SetRecognitionOptions {
                 mode,
                 primary_language,
@@ -773,6 +780,31 @@ impl Core {
             self.settings.changed = true;
         }
         (CommandResult::Accepted, events)
+    }
+
+    /// `SetLivePartials`。エンジンへはアクターが伝える（作り直さない）。
+    pub fn set_live_partials(&mut self, enabled: bool) -> (CommandResult, Vec<CoreEvent>) {
+        if enabled == self.settings.live_partials {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        let mut events = self.settings.persist(LIVE_PARTIALS, &enabled);
+        events.extend(self.use_live_partials(enabled));
+        self.settings.changed = true;
+        (CommandResult::Accepted, events)
+    }
+
+    /// 認識経過表示の値を替える。無効にしたら、出ている途中の文字も消す。
+    pub(crate) fn use_live_partials(&mut self, enabled: bool) -> Vec<CoreEvent> {
+        self.settings.live_partials = enabled;
+        if enabled {
+            Vec::new()
+        } else {
+            self.clear_partial()
+        }
+    }
+
+    pub fn live_partials(&self) -> bool {
+        self.settings.live_partials
     }
 
     /// `SetChangeHistorySettings`。空の名前は OS のログイン名に戻す。

@@ -95,7 +95,7 @@ export interface AsrSettingsPaneProps {
   voiceprints?: VoiceprintLibraryView | null;
   /** エンジンの状態（UX-14）。 */
   status?: StatusView | null;
-  /** Partial の文字送り（この PC の表示の好み, UX-15）。 */
+  /** 文字送りの速さ（途中の文字と確定した本文。この PC の表示の好み, UX-15）。 */
   partialRate?: number;
   onPartialRate?: (rate: number) => void;
   /** 発話と発話のあいだ（px、この PC の表示の好み）。 */
@@ -1123,11 +1123,24 @@ export function AsrSettingsPane({
           }
         />
       )}
+      {settings && (
+        <Row
+          label="認識経過表示"
+          desc="話している途中の文字も出します。オンにすると、録音中の CPU の使用が増えます。確定する文字は同じです。"
+          control={
+            <Toggle
+              checked={settings.livePartials}
+              label="認識経過表示"
+              onChange={(enabled) => void onCommand({ type: "SetLivePartials", enabled })}
+            />
+          }
+        />
+      )}
       {partialRate != null && onPartialRate && (
         <Row
-          label="認識途中の文字送り"
+          label="文字送りの速さ"
           htmlFor="partial-rate"
-          desc="表示の演出だけで、確定の速さは変わりません。"
+          desc="認識した文字を流れるように出します。表示の演出だけで、確定の速さは変わりません。"
           control={
             <select
               id="partial-rate"

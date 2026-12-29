@@ -143,6 +143,57 @@
   color: var(--state-partial);
 }
 
+/* 途中の文字を出さない設定での録音中。止まって見えないよう、本文の終わりに小さく出す。 */
+.listening {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  font-family: var(--type-ui);
+  font-size: var(--type-ui-size);
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.listeningDot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  /* 段階で変える（毎フレームの描画を増やさない）。 */
+  animation: listening 1.6s steps(8) infinite alternate;
+}
+
+@keyframes listening {
+  to {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listeningDot {
+    animation: none;
+  }
+}
+
+/* 文字送りの途中の本文（app/textReveal.ts）。まだ出していない文字は透明、先端は薄い順。 */
+::highlight(reveal-hidden) {
+  color: transparent;
+}
+
+::highlight(reveal-1) {
+  color: color-mix(in srgb, var(--state-final) 25%, transparent);
+}
+
+::highlight(reveal-2) {
+  color: color-mix(in srgb, var(--state-final) 50%, transparent);
+}
+
+::highlight(reveal-3) {
+  color: color-mix(in srgb, var(--state-final) 75%, transparent);
+}
+
 .text:focus,
 .text:focus-visible {
   outline: none;

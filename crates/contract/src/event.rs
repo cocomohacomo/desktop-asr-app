@@ -741,6 +741,8 @@ pub struct AsrSettingsView {
     pub known_speakers: Option<Vec<ProjectDictionaryView>>,
     /// 本文の修正から用語の候補（`TermSuggested`）を出すか（既定は有効）。
     pub suggest_terms: bool,
+    /// 認識経過表示（既定は無効）。無効なら `PartialUpdated` は届かない。
+    pub live_partials: bool,
     /// 認識モード（アプリ共通, UX-07）。
     pub recognition_mode: crate::RecognitionMode,
     /// 選んだモードがそのまま働かない理由（1 チャンネルの音声では mix と同じ、など）。

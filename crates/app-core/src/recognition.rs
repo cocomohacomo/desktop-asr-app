@@ -85,6 +85,10 @@ pub trait Recognizer: Send + Sync {
     /// 声紋ストアが変わった: 今すぐ読み直す（声紋識別が無効なら何もしない）。
     /// エンジンは新しい会議のときにも自分で読み直す。
     fn reload_voiceprints(&self) {}
+    /// 途中の文字（Partial）を計算するかを切り替える。待たない。認識の途中でも効く。
+    fn set_partials(&self, enabled: bool) {
+        let _ = enabled;
+    }
     /// ホットワードを置き換える（次の確定から効く）。モデルが書けず使われない語を返す。
     /// エンジンの準備が終わるまで待つことがあるので、アクターのスレッドからは呼ばない。
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
@@ -185,6 +189,10 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn reload_voiceprints(&self) {
         // 声紋識別が無効なエンジンは失敗を返すが、その場合は読み直す必要がない。
         let _ = self.voiceprint_reload();
+    }
+
+    fn set_partials(&self, enabled: bool) {
+        self.post_partials(enabled);
     }
 
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
@@ -940,6 +948,10 @@ impl Core {
         if self.recognition.rerecognition.is_some() || self.recognition.text.is_running() {
             return Vec::new();
         }
+        // 認識経過表示を無効にする前に計算された分は出さない。
+        if !self.settings.live_partials {
+            return Vec::new();
+        }
         // 空の Partial は「途中結果なし」（発話の確定直後など）。
         if event.text.trim().is_empty() {
             return self.clear_channel_partial(event.channel);
@@ -984,7 +996,7 @@ impl Core {
         ]
     }
 
-    fn clear_partial(&mut self) -> Vec<CoreEvent> {
+    pub(crate) fn clear_partial(&mut self) -> Vec<CoreEvent> {
         let shown = !std::mem::take(&mut self.recognition.partials).is_empty();
         match self.recognition.job {
             Some(job) if shown => {

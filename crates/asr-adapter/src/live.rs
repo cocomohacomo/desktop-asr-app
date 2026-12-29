@@ -1006,6 +1006,21 @@ impl LiveEngine {
         self.call(move |engine| engine.set_partials(&cadence))
     }
 
+    /// Partial を計算するかを切り替える。待たない（準備中なら準備が済んでから、認識中ならすぐ効く）。
+    pub fn post_partials(&self, enabled: bool) {
+        let cadence = PartialCadence {
+            emit_partials: Some(enabled),
+            ..PartialCadence::default()
+        };
+        let call: Call = Box::new(move |engine| {
+            if let Err(e) = engine.set_partials(&cadence) {
+                eprintln!("asr-adapter: 途中結果の切り替えが失敗: {e}");
+            }
+        });
+        // 止まったエンジンには伝えなくてよい（次のエンジンに伝え直す）。
+        let _ = self.commands.send(Command::Call(call));
+    }
+
     pub fn set_hotwords(&self, terms: Vec<String>) -> Result<usize> {
         self.call(move |engine| engine.set_hotwords(&terms))
     }

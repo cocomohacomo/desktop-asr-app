@@ -160,6 +160,7 @@ fn 既定値と入力の規則() {
 /// 偽の認識器: ホットワードを記録し、`finish` は合図があるまで待つ（実行中の Job を作る）。
 struct FakeRecognizer {
     hotwords: Arc<Mutex<Vec<Vec<String>>>>,
+    partials: Arc<Mutex<Vec<bool>>>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
@@ -179,6 +180,9 @@ impl Recognizer for FakeRecognizer {
     fn cancel(&self) -> Result<(), String> {
         Ok(())
     }
+    fn set_partials(&self, enabled: bool) {
+        self.partials.lock().unwrap().push(enabled);
+    }
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
         self.hotwords.lock().unwrap().push(terms.to_vec());
         // 「X」はモデルが書けない文字とする。
@@ -192,6 +196,7 @@ struct FakeFactory {
     created: Mutex<Vec<EngineConfig>>,
     fail_english: bool,
     hotwords: Arc<Mutex<Vec<Vec<String>>>>,
+    partials: Arc<Mutex<Vec<bool>>>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
     /// 空きメモリ（MB）。
     memory: Mutex<Option<u64>>,
@@ -232,6 +237,7 @@ impl EngineFactory for FakeFactory {
         }
         Ok(Arc::new(FakeRecognizer {
             hotwords: Arc::clone(&self.hotwords),
+            partials: Arc::clone(&self.partials),
             hold: Arc::clone(&self.hold),
         }))
     }
@@ -286,6 +292,54 @@ fn start_with(
 
 fn created(factory: &FakeFactory) -> Vec<EngineConfig> {
     factory.created.lock().unwrap().clone()
+}
+
+/// 認識経過表示: 既定は無効。変えるとエンジンを作り直さずに伝え、次のエンジン・次の起動にも引き継ぐ。
+#[test]
+fn 認識経過表示は既定で無効で_エンジンを作り直さずに切り替わる() {
+    let dir = dir("live-partials");
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    let settings = wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    assert!(!settings.live_partials);
+    assert_eq!(factory.partials.lock().unwrap().last(), Some(&false));
+    let engines = created(&factory).len();
+    assert_eq!(
+        handle.execute(Command::SetLivePartials { enabled: true }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.live_partials);
+    assert_eq!(factory.partials.lock().unwrap().last(), Some(&true));
+    assert_eq!(created(&factory).len(), engines);
+    // 作り直したエンジンにも伝える。
+    let told = factory.partials.lock().unwrap().len();
+    handle.execute(Command::SetRecognitionOptions {
+        mode: Some(RecognitionMode::Separate),
+        primary_language: None,
+    });
+    wait_settings(&rx, |s| {
+        s.recognition_mode == RecognitionMode::Separate && s.engine == SettingsApply::Applied
+    });
+    assert_eq!(factory.partials.lock().unwrap()[told..], [true]);
+    // 設定のファイルでも持ち運べる。
+    let file = dir.join("settings.json");
+    let path = file.to_string_lossy().into_owned();
+    handle.execute(Command::ExportSettings {
+        path: path.clone(),
+        display: None,
+    });
+    handle.execute(Command::SetLivePartials { enabled: false });
+    wait_settings(&rx, |s| !s.live_partials);
+    assert_eq!(
+        handle.execute(Command::ImportSettings { path }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.live_partials);
+    drop(handle);
+    let (_handle, rx) = start(&Arc::new(FakeFactory::default()), &dir.join("data"));
+    wait_settings(&rx, |s| s.live_partials && s.storage_problem.is_none());
 }
 
 #[test]
@@ -600,6 +654,7 @@ impl EngineFactory for TappedFactory {
         self.sinks.lock().unwrap().push(sink);
         Ok(Arc::new(FakeRecognizer {
             hotwords: Arc::default(),
+            partials: Arc::default(),
             hold: Arc::clone(&self.hold),
         }))
     }

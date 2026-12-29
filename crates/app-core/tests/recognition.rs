@@ -81,6 +81,7 @@ fn recognition_needs_engine_and_audio() {
 #[test]
 fn partial_and_final_become_segments() {
     let mut core = ready_core();
+    core.set_live_partials(true);
     let (job, _, _) = core.start_recognition().unwrap();
 
     let events = core.apply_delivery(Delivery::Partial(AsrEvent::new(EventKind::Partial, "うん")));
@@ -303,9 +304,43 @@ fn homophones_reach_the_view_together_with_the_replaced_text() {
     assert_eq!(timed.filter(|c| c.alignment.is_some()).count(), 6);
 }
 
+/// 認識経過表示: 既定では途中の文字を出さず、確定した本文だけが入る。途中で切ると出ていた文字も消える。
+#[test]
+fn partials_are_hidden_by_default_and_cleared_when_turned_off() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    let partial = || Delivery::Partial(AsrEvent::new(EventKind::Partial, "うん"));
+    assert!(!core.live_partials());
+    assert_eq!(core.apply_delivery(partial()), Vec::new());
+
+    assert_eq!(core.set_live_partials(true).1, Vec::new());
+    assert!(matches!(
+        &core.apply_delivery(partial())[..],
+        [CoreEvent::PartialUpdated { .. }]
+    ));
+    assert!(matches!(
+        &core.set_live_partials(false).1[..],
+        [CoreEvent::PartialCleared { .. }]
+    ));
+    // 切る前に計算された分が後から届いても出さない。
+    assert_eq!(core.apply_delivery(partial()), Vec::new());
+
+    let events = core.apply_delivery(Delivery::Event(final_event(
+        "うん。",
+        (0.9, 2.0),
+        (1.0, 2.0),
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::FinalCommitted { .. }))
+    );
+}
+
 #[test]
 fn partials_are_shown_per_channel() {
     let mut core = ready_core();
+    core.set_live_partials(true);
     core.start_recognition().unwrap();
     let partial = |channel, text: &str| {
         Delivery::Partial(AsrEvent {

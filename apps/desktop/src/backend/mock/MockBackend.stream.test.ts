@@ -37,6 +37,10 @@ describe("MockBackend APP-02/03 Stream", () => {
     await wait(250);
     expect(stream.some((e) => e.type === "InputLevel")).toBe(true);
     expect(stream.some((e) => e.type === "RecordingHead")).toBe(true);
+    // 認識経過表示は既定で無効。録音の途中でも切り替わる。
+    expect(events.some((e) => e.type === "PartialUpdated")).toBe(false);
+    await backend.invoke({ type: "SetLivePartials", enabled: true });
+    await wait(250);
     expect(events.some((e) => e.type === "PartialUpdated")).toBe(true);
 
     await expect(

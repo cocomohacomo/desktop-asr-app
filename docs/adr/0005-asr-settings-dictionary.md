@@ -23,6 +23,7 @@
 | `asr.normalize` | 正文化 | 有効（16.37.1） | エンジンの作り直し（`seibunka`） |
 | `asr.speakers` | 話者識別（§6） | 有効 | エンジンの作り直し（`diarization`。声紋ストアがあれば `native`） |
 | `asr.suggestTerms` | 修正からの用語の候補（§7） | 有効 | すぐ |
+| `asr.livePartials` | 認識経過表示（話している途中の文字） | 無効（2026-12-29） | 実行中のエンジンへ（`emit_partials`、すぐ） |
 | `asr.hotwords` | ホットワードの一覧 | 空 | 実行中のエンジンへ（`asr_engine_set_hotwords`、次の確定から） |
 | 共通辞書の語 | — | 空 | エンジンの作り直し（`dictionary=<ファイル>`） |
 | `backup.intervalMinutes` | プロジェクトのバックアップの周期（ADR-0003 §6） | 30 | すぐ |
