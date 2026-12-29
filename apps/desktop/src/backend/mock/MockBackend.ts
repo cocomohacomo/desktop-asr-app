@@ -21,7 +21,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
-import { handleEditCommand, opSegmentIds } from "./editOps.ts";
+import { handleEditCommand, opSegmentIds, withSpeaker } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -872,6 +872,36 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         emitStream,
       );
       if (deviceResult) return deviceResult;
+
+      if (command.type === "JoinParagraph" && command.baseDocRevision === document.docRevision) {
+        // つなぎ目の両側が別のチャンクなら、発話もチャンクも 1 つにする。
+        const index = document.segments.findIndex((s) => s.id === command.segmentIds[0]);
+        const [before, after] = [document.segments[index - 1], document.segments[index]];
+        if (
+          before &&
+          after &&
+          before.end <= after.start &&
+          new Set([...before.chunkIds, ...after.chunkIds]).size > 1
+        ) {
+          const joined = await this.invoke({
+            type: "MergeSegments",
+            baseDocRevision: command.baseDocRevision,
+            segmentIds: [before.id, after.id],
+            joinChunks: true,
+          });
+          if (joined.status === "rejected") return joined;
+          const rest = new Set(command.segmentIds);
+          document = {
+            ...document,
+            segments: document.segments.map((s, i) =>
+              i === index - 1 || rest.has(s.id) ? withSpeaker(s, command.speakerId) : s,
+            ),
+            docRevision: document.docRevision + 1,
+          };
+          emitAll([{ type: "DocumentSnapshot", document: cloneDocument(document) }]);
+          return { status: "accepted" };
+        }
+      }
 
       if (
         command.type === "JoinIntoChunk" ||

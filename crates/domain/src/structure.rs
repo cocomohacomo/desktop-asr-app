@@ -1240,17 +1240,18 @@ pub fn set_paragraph_starts(
     document.with_segments(segments)
 }
 
-/// 段落（`targets`、文書順）を前の段落へつなげる: 先頭の段落の印を外し、全体の話者をそろえる。
-/// 発話は結合しない（時刻と字幕の単位を保つ）。ただし、改段落で発話とChunkを一緒に分けた境目なら、
-/// 分けた発話とChunkを1つに戻す（I-16）。
+/// 段落 `targets`（文書順）を前の段落へつなげる: 先頭の発話の段落の印を外し、全体の話者を `speaker` にする。
+///
+/// つなぎ目の両側の発話が別のChunkなら、発話もChunkも間の無音ごと1つにし、できた発話のIDを返す
+/// （ADR-0002 I-24）。同じChunkの中か、同時に話していて時間が重なるなら、発話は結合しない。
 pub fn join_paragraph(
     document: &TranscriptDocument,
     targets: &[SegmentId],
     speaker: Option<SpeakerId>,
     ids: &mut dyn IdSource,
-) -> DomainResult<TranscriptDocument> {
+) -> DomainResult<(TranscriptDocument, Option<SegmentId>)> {
     let Some(&first) = targets.first() else {
-        return Ok(document.clone());
+        return Ok((document.clone(), None));
     };
     let changed: Vec<SegmentId> = targets
         .iter()
@@ -1266,22 +1267,20 @@ pub fn join_paragraph(
         .collect();
     let joined = set_paragraph(document, first, false)?;
     let joined = assign_speaker(&joined, &changed, speaker)?.document;
-    let previous = joined
+    let sides = joined
         .index_of(first)
         .and_then(|i| i.checked_sub(1))
-        .map(|i| &joined.segments()[i]);
-    let (Some(before), Some(after)) = (previous, joined.segment(first)) else {
-        return Ok(joined);
+        .map(|i| (i, &joined.segments()[i], &joined.segments()[i + 1]))
+        .filter(|(_, before, after)| {
+            before.range().end() <= after.range().start()
+                && chunks_in(&joined, before.range().hull(&after.range())).len() > 1
+        });
+    let Some((index, before, after)) = sides else {
+        return Ok((joined, None));
     };
-    let origins = split_origins(&joined);
-    let Some(boundary) = split_boundary(&joined, &origins, before, after) else {
-        return Ok(joined);
-    };
-    if same_origin(&origins, before.id().0, first.0) {
-        return Ok(merge_segments(&joined, &[before.id(), first], ids)?.document);
-    }
-    // もともと別の発話なら、改段落で分けたChunkだけを戻す。
-    merge_chunks_at(&joined, boundary, ids)
+    let (merged, _) = merge_with_chunks(&joined, &[before.id(), after.id()], ids)?;
+    let id = merged.segments()[index].id();
+    Ok((merged, Some(id)))
 }
 
 /// 発話の確認済みの印をまとめて変える（本文・時刻・話者は変えない）。変わらない発話はそのまま。

@@ -81,7 +81,9 @@ pub enum Command {
         speakers: Option<BreakSpeakers>,
     },
     /// 段落（`segmentIds`、文書順）を前の段落へつなげる（段落の先頭の Backspace・末尾の Delete）。
-    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。発話は結合しない。1 つの Undo 単位。
+    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。つなぎ目の両側が別の Chunk なら、
+    /// 両側の発話と Chunk を間の無音ごと 1 つにし、裏で再認識する（手で直した・確認済みの文字は残し、
+    /// `Notice` `editedTextKept` で文書ごとに 1 回知らせる）。結果も含めて 1 つの Undo 単位。
     #[serde(rename_all = "camelCase")]
     JoinParagraph {
         #[ts(type = "number")]

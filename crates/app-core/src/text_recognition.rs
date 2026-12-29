@@ -27,7 +27,7 @@ use editing::DocumentChange;
 
 use asr_adapter::{AsrEvent, MICROPHONE_SPEAKER};
 
-use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id};
+use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id, speaker_id};
 use crate::recognition::{EngineAvailability, StartedJob};
 use crate::rerecognition::recognized;
 use crate::text_match::unchanged;
@@ -50,6 +50,8 @@ pub(crate) struct TextRecognitions {
     running: Option<Running>,
     /// 差し替えた発話（前、後）。
     replaced: VecDeque<Replaced>,
+    /// 手で直した文字を残したことを、この文書で知らせた（続けて区切るたびには知らせない）。
+    told_kept: bool,
 }
 
 /// 裏で認識し直す発話（待ち始めたときの内容）。
@@ -107,6 +109,7 @@ impl TextRecognitions {
     pub(crate) fn clear(&mut self) {
         self.waiting.clear();
         self.replaced.clear();
+        self.told_kept = false;
     }
 
     /// 実行中なら Final を預かる。
@@ -131,11 +134,14 @@ impl TextRecognitions {
     }
 }
 
+/// 利用者が直した・確かめた発話か。
+fn is_checked(segment: &Segment) -> bool {
+    segment.is_edited() || segment.marks().reviewed
+}
+
 /// 自動で認識し直してよい発話か（利用者が直した・確かめた文字は変えない）。
 fn is_machine_text(segment: &Segment) -> bool {
-    segment.precision() == TimePrecision::Segment
-        && !segment.is_edited()
-        && !segment.marks().reviewed
+    segment.precision() == TimePrecision::Segment && !is_checked(segment)
 }
 
 /// 分けた発話 `segment` の音: Chunk に発話が 1 つだけなら Chunk 全体、そうでなければ発話の範囲。
@@ -355,10 +361,14 @@ fn with_result(
 
 impl Core {
     /// 改段落で `before` から分かれた Chunk の両側の発話を、再認識の順番に並べる。
-    pub(crate) fn queue_split_recognition(&mut self, before: &TranscriptDocument) {
+    /// 手で直した発話を並べなかったら、それを知らせる。
+    pub(crate) fn queue_split_recognition(
+        &mut self,
+        before: &TranscriptDocument,
+    ) -> Option<CoreEvent> {
         // 録音中は音声がまだ無いので、録音が終わってから始める。
         if !self.engine_usable() {
-            return;
+            return None;
         }
         let document = self.document();
         let Some(boundary) = document
@@ -367,13 +377,15 @@ impl Core {
             .find(|w| w.iter().all(|c| before.chunk(c.id).is_none()))
             .map(|w| w[1].range.start())
         else {
-            return;
+            return None;
         };
         let segments = document.segments();
         let Some(right) = segments.iter().position(|s| s.range().start() == boundary) else {
-            return;
+            return None;
         };
-        let sides: Vec<_> = segments[right.saturating_sub(1)..=right]
+        let sides = &segments[right.saturating_sub(1)..=right];
+        let kept = sides.iter().any(|s| is_checked(s));
+        let sides: Vec<_> = sides
             .iter()
             .filter(|s| is_machine_text(s))
             .map(|s| Waiting {
@@ -383,6 +395,71 @@ impl Core {
             })
             .collect();
         self.recognition.text.waiting.extend(sides);
+        kept.then(|| self.kept_notice()).flatten()
+    }
+
+    /// 手で直した文字を残して、区切りだけを変えた（この文書で 1 回だけ知らせる）。
+    fn kept_notice(&mut self) -> Option<CoreEvent> {
+        // 音声の無い文書では、いつも認識し直さない。
+        let first = !std::mem::replace(&mut self.recognition.text.told_kept, true);
+        (first && self.recognition.audio.is_some()).then(|| CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "editedTextKept".into(),
+            message: "手で直した文字を残して、区切りだけを変えました。認識し直すときは、文字を選んで「再認識」を使います。".into(),
+        })
+    }
+
+    /// 段落を前の段落へつなげる。つなぎ目の Chunk も 1 つになったら、再認識の順番に並べる
+    /// （ADR-0002 I-24）。手で直した・確かめた文字と、マイクと PC の音をまたぐ段落の文字は残す
+    /// （後者は、片方の側だけを認識し直すと、もう片方の文が消えるため）。
+    pub(crate) fn join_paragraph(
+        &mut self,
+        base: u64,
+        segments: &[Id16],
+        speaker: Option<&Id16>,
+    ) -> Outcome {
+        let microphone = self
+            .recognizes_audio_as_meeting()
+            .then(|| self.microphone_speaker())
+            .flatten();
+        let (mut merged, mut checked, mut both_sides) = (None, false, false);
+        let mut outcome = self.edit(base, "段落をつなげる", |doc, ids| {
+            let targets = segments
+                .iter()
+                .map(segment_id)
+                .collect::<DomainResult<Vec<_>>>()?;
+            let speaker = speaker.map(speaker_id).transpose()?;
+            let first = targets.first().and_then(|id| doc.index_of(*id));
+            if let Some(first) = first.filter(|i| *i > 0) {
+                let sides = &doc.segments()[first - 1..=first];
+                let own = |s: &Segment| s.chars().iter().any(|c| c.speaker == microphone);
+                checked = sides.iter().any(|s| is_checked(s));
+                both_sides = microphone.is_some() && own(&sides[0]) != own(&sides[1]);
+            }
+            let (document, joined) = structure::join_paragraph(doc, &targets, speaker, ids)?;
+            merged = joined;
+            Ok(document)
+        });
+        if outcome.0 != CommandResult::Accepted || !self.engine_usable() {
+            return outcome;
+        }
+        let document = self.document();
+        let Some(segment) = merged
+            .and_then(|id| document.segments().get(document.index_of(id)?))
+            .map(Arc::clone)
+        else {
+            return outcome;
+        };
+        if checked {
+            outcome.1.extend(self.kept_notice());
+        } else if !both_sides {
+            self.recognition.text.waiting.push_back(Waiting {
+                segment,
+                asked: true,
+                extracted: None,
+            });
+        }
+        outcome
     }
 
     /// Chunk の端を動かし、変わった発話を再認識の順番に並べる。

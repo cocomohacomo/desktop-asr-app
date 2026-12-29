@@ -138,6 +138,55 @@ fn 改段落の両側をchunkごとに認識し直し_1回で元に戻せる() {
     assert_eq!(texts(&core)[0], "アイウエ。");
 }
 
+fn join(core: &mut Core, segment: usize, speaker: Option<Id16>) -> Vec<CoreEvent> {
+    let command = Command::JoinParagraph {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![pos(core, segment, 0).segment_id],
+        speaker_id: speaker,
+    };
+    let (result, events) = core.execute(&command);
+    assert_eq!(result, CommandResult::Accepted);
+    events
+}
+
+fn told(events: &[CoreEvent], wanted: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, CoreEvent::Notice { code, .. } if code == wanted))
+}
+
+#[test]
+fn 段落をつなげるとchunkも1つになって認識し直し_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    join(&mut core, 1, None);
+    assert_eq!(core.document().chunks().len(), 1);
+    assert_eq!(texts(&core), [before.concat()]);
+
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "あいうえおかきくけこサシスセソ");
+    assert_eq!(start(&mut core), None);
+    assert_eq!(texts(&core), ["あいうえおかきくけこサシスセソ"]);
+
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks().len(), 2);
+}
+
+#[test]
+fn 手で直した段落はつなげても文字を残し_1回だけ知らせる() {
+    let mut core = core();
+    let (at, base) = (pos(&core, 0, 0), core.revision());
+    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    let before = texts(&core);
+    assert!(told(&join(&mut core, 1, None), "editedTextKept"));
+    assert_eq!(core.document().chunks().len(), 1);
+    assert_eq!(texts(&core), [before.concat()]);
+    assert_eq!(start(&mut core), None);
+    undo(&mut core);
+    assert!(!told(&join(&mut core, 1, None), "editedTextKept"));
+}
+
 #[test]
 fn 手で直した発話と確認済みの発話は認識し直さない() {
     let mut core = core();

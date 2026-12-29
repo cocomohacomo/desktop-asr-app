@@ -152,7 +152,7 @@ pub(crate) fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
     ChunkId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
-fn speaker_id(value: &Id16) -> DomainResult<SpeakerId> {
+pub(crate) fn speaker_id(value: &Id16) -> DomainResult<SpeakerId> {
     SpeakerId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
@@ -677,14 +677,7 @@ impl Core {
                 base_doc_revision,
                 segment_ids,
                 speaker_id: speaker,
-            } => self.edit(*base_doc_revision, "段落をつなげる", |doc, ids| {
-                let targets = segment_ids
-                    .iter()
-                    .map(segment_id)
-                    .collect::<DomainResult<Vec<_>>>()?;
-                let speaker = speaker.as_ref().map(speaker_id).transpose()?;
-                structure::join_paragraph(doc, &targets, speaker, ids)
-            }),
+            } => self.join_paragraph(*base_doc_revision, segment_ids, speaker.as_ref()),
             Command::MergeSegments {
                 base_doc_revision,
                 segment_ids,
@@ -921,9 +914,9 @@ impl Core {
         ) -> DomainResult<TranscriptDocument>,
     ) -> Outcome {
         let before = self.document.clone();
-        let outcome = self.edit(base, label, operation);
+        let mut outcome = self.edit(base, label, operation);
         if outcome.0 == CommandResult::Accepted {
-            self.queue_split_recognition(&before);
+            outcome.1.extend(self.queue_split_recognition(&before));
         }
         outcome
     }

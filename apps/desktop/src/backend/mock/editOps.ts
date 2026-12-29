@@ -290,7 +290,7 @@ function newSegmentId(mutators: EditMutators): string {
   return next;
 }
 
-function withSpeaker(segment: SegmentView, speakerId: string | null): SegmentView {
+export function withSpeaker(segment: SegmentView, speakerId: string | null): SegmentView {
   const to = graphemes(segment.text).length;
   return { ...segment, speakerSpans: [{ from: 0, to, speakerId }] };
 }

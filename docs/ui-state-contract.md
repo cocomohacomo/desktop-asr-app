@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.62.0: 段落の連結でChunkもつなげる（ADR-0002 I-24）。`JoinParagraph` は、つなぎ目の両側の発話が別のChunkなら両側の発話とChunkを1つにして裏で再認識する。発話の結合で ID が変わる（つなぎ目の前側の位置に新しい発話が入る）。手で直した・確認済みの文字を残して区切りだけを変えたときは、文書ごとに1回 `Notice` `editedTextKept`（info）を出す（`BreakParagraph`・`SplitSegment` も同じ）。
+
 契約 v0.61.0: ファイル名の変更。`RenameProject { name }` で、開いている .vdoc の名前を同じ場所のまま変える（拡張子は無くてよい。中身・未保存の変更・保存履歴は変わらない）。結果は `ProjectChanged` と `RecentProjectsChanged`。まだ保存していない文書では、表示と保存するときの名前だけが変わる。同じ名前のファイルがあれば `FileAccess`（置き換えない）、使えない名前は `InvalidSetting`、録音中・認識中・指示したバックアップの作成中と読み取り専用は `Locked`、保存中は `Saving`。
 
 契約 v0.60.0: 認識経過表示。`SetLivePartials { enabled }` で、話している途中の文字を出すかをアプリ共通に決める（`AsrSettingsView.livePartials`、既定は無効。`ExportSettings` にも入る）。無効の間は途中の文字を計算せず、`PartialUpdated` は届かない。録音・認識の途中でもすぐ効き、エンジンは作り直さない。無効にしたとき途中の文字が出ていれば `PartialCleared` を送る。確定した本文の届き方は変わらない。
