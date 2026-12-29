@@ -107,3 +107,22 @@
   width: 276px;
   padding: 4px 6px;
 }
+
+/* 背の低い窓では、畳んだときの間を詰めて、はじめの組み合わせが 1 画面に収まるようにする。 */
+@media (max-height: 800px) {
+  [data-sidebar="closed"] :is(.group, .stack, .pair, .foot, .group [role="group"], .group [role="group"] > *) {
+    gap: 0;
+  }
+
+  .sidebar[data-sidebar="closed"] button {
+    height: calc(20px + var(--icon-grow));
+  }
+
+  [data-sidebar="closed"] :is(.group, .foot) {
+    padding-block: 4px;
+  }
+
+  [data-sidebar="closed"] .scroll {
+    padding-block: 0;
+  }
+}
