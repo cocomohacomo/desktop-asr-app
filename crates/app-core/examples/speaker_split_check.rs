@@ -129,6 +129,7 @@ fn split(
     (sides, seconds)
 }
 
+#[allow(clippy::too_many_lines)] // 計測の手順を上から順に書く
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} を指定する"));
