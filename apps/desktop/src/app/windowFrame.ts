@@ -12,6 +12,9 @@ export function useMaximized(): boolean {
   return maximized;
 }
 
+/** 押したまま、これだけ動いたらウィンドウを動かし始める（px）。 */
+const DRAG_FROM = 3;
+
 /** 押すと何かをする所・文字を選ぶ所。ここではウィンドウを動かさない。 */
 const HANDLED =
   'button, a, input, select, textarea, label, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [data-nontext]';
@@ -26,6 +29,7 @@ export function useWindowFrame(frame: WindowFrame | null | undefined) {
   useEffect(() => {
     if (!frame) return undefined;
     window.document.documentElement.dataset.windowFrame = frame.system;
+    let pressed: { x: number; y: number } | null = null;
     const onMouseDown = (event: MouseEvent) => {
       if (event.button !== 0 || !(event.target instanceof Element)) return;
       const bar = window.document.querySelector("[data-titlebar]");
@@ -33,11 +37,22 @@ export function useWindowFrame(frame: WindowFrame | null | undefined) {
       // 本文のカーソルを残す。名前の欄などに打っている途中なら、いつもどおり確定させる。
       if (!(window.document.activeElement instanceof HTMLInputElement)) event.preventDefault();
       if (event.detail === 2) frame.toggleMaximize();
-      else if (event.detail === 1) frame.drag();
+      else pressed = { x: event.clientX, y: event.clientY };
+    };
+    // 動かし始めてから OS に任せる（押しただけで任せると、続けて押した 2 回目が届かない環境がある）。
+    const onMouseMove = (event: MouseEvent) => {
+      if (!pressed) return;
+      if (event.buttons !== 1) pressed = null;
+      else if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) >= DRAG_FROM) {
+        pressed = null;
+        frame.drag();
+      }
     };
     window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mousemove", onMouseMove);
     return () => {
       window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mousemove", onMouseMove);
       delete window.document.documentElement.dataset.windowFrame;
     };
   }, [frame]);

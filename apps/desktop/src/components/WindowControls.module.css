@@ -1,5 +1,6 @@
 /* 確認の幕より手前に置き、確認が出ていてもウィンドウを最小化・終了できるようにする。 */
 .controls {
+  --icon-scale: 1;
   position: relative;
   z-index: 200;
   display: flex;
