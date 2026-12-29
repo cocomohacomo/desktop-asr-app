@@ -892,6 +892,7 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 ///
 /// # Panics
 /// Tauri の起動に失敗した場合。
+#[allow(clippy::too_many_lines)] // 起動の手順とコマンドの一覧を、上から順に読めるように並べる
 pub fn run() {
     #[cfg(target_os = "linux")]
     linux_render::prepare();
