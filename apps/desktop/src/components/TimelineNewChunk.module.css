@@ -1,0 +1,128 @@
+/* 作る範囲（帯の列に重ねる）。 */
+.range {
+  position: absolute;
+  right: 0;
+  left: var(--tl-label);
+  box-sizing: border-box;
+  border: 1px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.waiting {
+  border-style: solid;
+  animation: waiting 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes waiting {
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting {
+    animation: none;
+  }
+}
+
+/* 上下の端のつまみ。 */
+.handle {
+  position: absolute;
+  right: 0;
+  left: var(--tl-label);
+  height: 10px;
+  margin-top: -5px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 5;
+}
+
+.handle::after {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  left: 3px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: "";
+}
+
+.handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.panel {
+  position: absolute;
+  /* 浮いた再生バーに重ねない。 */
+  bottom: 76px;
+  left: calc(100% + 8px);
+  z-index: 7;
+  width: min(360px, calc(100vw - 140px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
+  color: var(--text-primary);
+  font-size: var(--type-ui-size);
+}
+
+.panel:focus {
+  outline: none;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0 0 8px;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.time,
+.length {
+  font-family: var(--type-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.length {
+  color: var(--text-muted);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.hint,
+.error {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+}
+
+.error {
+  margin-bottom: 6px;
+  color: var(--state-error);
+}

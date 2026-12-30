@@ -19,9 +19,10 @@ use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats, MICROPHONE_SPEAKER};
 use contract::{
     AudioInfo, CommandResult, CoreEvent, Id16, NoticeLevel, PartialView, RejectCode, SamplePos,
 };
+use domain::recognition::created_ids;
 use domain::{
-    CharAlignment, Chunk, ChunkId, Generation, JobId, SampleRange, SampleRate, Segment, SegmentId,
-    SpeakerId, TimePrecision, TranscriptChar, TranscriptDocument, text,
+    CharAlignment, Chunk, ChunkId, Generation, JobId, SamplePosition, SampleRange, SampleRate,
+    Segment, SegmentId, SpeakerId, TimePrecision, TranscriptChar, TranscriptDocument, text,
 };
 
 use crate::core::{Core, SpeakerEntry};
@@ -439,9 +440,11 @@ pub enum RecognitionInput {
         end: u64,
     },
     /// 止めた文字起こしの続き。`seconds` から後ろの音声を渡し、時刻は音声全体の軸で受け取る。
+    /// `muted`（`rest` の先頭からのフレーム）は、もう本文があるので無音にして渡す。
     Continued {
         seconds: f64,
         rest: Box<RecognitionInput>,
+        muted: Vec<(u64, u64)>,
     },
     /// 離れた所の音を、間に無音を挟んで 1 つのセッションで聞かせる（声を比べる）。
     Joined(Vec<RecognitionInput>),
@@ -527,6 +530,42 @@ fn final_ranges(
             None => (padded, padded, TimePrecision::ChunkFallback),
         },
     )
+}
+
+/// 終わりから続く、`from` より先にある、利用者が作った Chunk の数（ふつうは 0）。
+fn chunks_ahead(document: &TranscriptDocument, from: SamplePosition) -> usize {
+    let mut ahead = document
+        .chunks()
+        .iter()
+        .rev()
+        .take_while(|c| c.range.end() > from)
+        .peekable();
+    if ahead.peek().is_none() {
+        return 0;
+    }
+    let created = created_ids(document);
+    ahead.take_while(|c| created.contains(&c.id.0)).count()
+}
+
+/// 文字起こしの済んだ終わり。利用者が先の方に作った Chunk は数えない。
+fn recognized_until(document: &TranscriptDocument) -> u64 {
+    let recognized = document.chunks().len() - chunks_ahead(document, SamplePosition(0));
+    let last = recognized
+        .checked_sub(1)
+        .and_then(|i| document.chunks().get(i));
+    last.map_or(0, |c| c.range.end().0)
+}
+
+/// `range` のうち、`chunks`（時刻順）の外の部分。
+fn outside(range: SampleRange, chunks: &[Chunk]) -> Vec<SampleRange> {
+    let mut from = range.start();
+    let mut left = Vec::new();
+    for chunk in chunks.iter().filter(|c| c.range.intersects(&range)) {
+        left.extend(SampleRange::from_positions(from, chunk.range.start()));
+        from = from.max(chunk.range.end());
+    }
+    left.extend(SampleRange::from_positions(from, range.end()));
+    left
 }
 
 /// Final のために加える Chunk。Chunk どうしは重ねられないので、`padded` のうち
@@ -712,7 +751,7 @@ impl Core {
                 RecognitionInput::Samples,
             )
         } else if let Some(from) = self.resume_position() {
-            Self::rest_of_audio(audio, from)
+            self.rest_of_audio(audio, from)
         } else {
             // 認識済みの区間をやり直すのは Chunk 単位の再認識（P3-02）で行う。
             return Err(CommandResult::rejected(
@@ -731,6 +770,9 @@ impl Core {
     /// 途中で終わったことは .vdoc の復旧情報（直近の認識）で分かるので、開き直しても続けられる。
     /// 止めた認識（`Cancelled`）と、落ちた後に記録をすべて反映した認識（`Interrupted`）が当たる。
     /// 反映が残っている間は、先に復旧しないと本文が前後するので続きにしない。
+    ///
+    /// 利用者が先の方に作った Chunk は飛び越さない（ADR-0002 I-26）。それしか無ければ、まだ一度も
+    /// 文字起こししていないので、先頭から始める。
     pub(crate) fn resume_position(&self) -> Option<u64> {
         if self.recognition.job.is_some()
             || self.recording.is_some()
@@ -739,7 +781,10 @@ impl Core {
             return None;
         }
         let frames = self.recognition.audio.as_ref()?.frames;
-        let from = self.document().chunks().last()?.range.end().0;
+        let from = recognized_until(self.document());
+        if from == 0 {
+            return Some(0);
+        }
         let bindings = self.project_state().journal_recovery_bindings().ok()?;
         let last = bindings.last()?;
         let unfinished = match last.lifecycle {
@@ -756,12 +801,23 @@ impl Core {
     }
 
     /// `from` から終わりまでの音声。
-    fn rest_of_audio(audio: &AudioTrack, from: u64) -> RecognitionInput {
+    fn rest_of_audio(&self, audio: &AudioTrack, from: u64) -> RecognitionInput {
+        let segments = self.document().segments().iter().map(|s| s.range());
+        let muted = segments
+            .filter(|range| range.end().0 > from)
+            .map(|range| {
+                (
+                    range.start().0.saturating_sub(from),
+                    range.end().0.min(audio.frames).saturating_sub(from),
+                )
+            })
+            .collect();
         #[allow(clippy::cast_precision_loss)]
         let seconds = from as f64 / f64::from(audio.sample_rate);
         RecognitionInput::Continued {
             seconds,
             rest: Box::new(audio.input_range(from, audio.frames)),
+            muted,
         }
     }
 
@@ -805,11 +861,7 @@ impl Core {
         };
         self.recognition.job = Some(job);
         self.recognition.whole_file = false;
-        let from = self
-            .document()
-            .chunks()
-            .last()
-            .map_or(0, |c| c.range.end().0);
+        let from = recognized_until(self.document());
         self.recognition.start_lanes(from);
         job
     }
@@ -1082,7 +1134,7 @@ impl Core {
                         .recognition
                         .spoken
                         .channel_of(s.id())
-                        .is_some_and(|other| other != channel)
+                        .is_none_or(|other| other != channel)
             })
             .count();
         segments.len() - later
@@ -1149,7 +1201,11 @@ impl Core {
 
         let document = self.document().clone();
         let mut chunks = document.chunks().to_vec();
-        for range in new_chunks(document.chunks(), padded, range) {
+        // 利用者が先の方に作った Chunk は避けて、その間に作る。
+        let known = document.chunks().len() - chunks_ahead(&document, padded.start());
+        let (known, ahead) = document.chunks().split_at(known);
+        let added = new_chunks(known, padded, range);
+        for range in added.into_iter().flat_map(|r| outside(r, ahead)) {
             let id = self.ids.new_id(&|id| {
                 document.is_id_taken(id) || chunks.iter().any(|c| c.id == ChunkId(id))
             });

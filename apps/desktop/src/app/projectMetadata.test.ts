@@ -112,12 +112,14 @@ it("書き出しに付けるのは、書いてある項目だけ", () => {
       ...emptyMetadata(),
       title: "定例",
       recordedAt: "2026-12-30T09:05:00",
+      recordedEndAt: "2026-12-30T10:20:00",
       participants: ["佐藤", "鈴木"],
       custom: [{ key: "案件", value: "A" }, { key: "空", value: "" }],
     }),
   ).toEqual([
     { label: "題名", value: "定例" },
     { label: "録音開始時刻", value: "2026/12/30 09:05" },
+    { label: "録音終了時刻", value: "2026/12/30 10:20" },
     { label: "参加者", value: "佐藤、鈴木" },
     { label: "案件", value: "A" },
   ]);

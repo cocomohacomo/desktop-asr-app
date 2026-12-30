@@ -555,6 +555,11 @@
     "sync": "書いている間に、一時ファイルがほかのファイルに置き換えられました"
   },
   "appRerecognition": {
+    "createChunk": "新しいチャンクを作る",
+    "newChunkShort": "新しいチャンクは {seconds} 秒以上の長さで作ってください。",
+    "chunkNotHeard": "選んだ区間から文字は出ませんでした。文字を打って入れられます。",
+    "newChunkRejected": "新しいチャンクを入れられません: {message}",
+    "newChunkDone": "新しいチャンクを作りました。",
     "requestRerecognition": "再認識",
     "mergeChunksAndRerecognize": "チャンク結合・再認識",
     "str": "チャンクがありません: {value}",
@@ -1035,6 +1040,8 @@
     "locateRange": "範囲の開始が終了より後ろにあります。"
   },
   "domainRecognition": {
+    "insertChunkOverlap": "文字のある所には、新しいチャンクを作れません。文字の無い所を選んでください。",
+    "insertChunkEmpty": "新しいチャンクに入れる文字がありません。",
     "planRecognition": "再認識の対象が音声の範囲外です: {target}",
     "checkPlan": "チャンクがありません: {id}",
     "checkPlan2": "セグメントがありません: {id}"
@@ -1307,6 +1314,7 @@
     "checkTitle": "題名は改行を含めず {max_meta_line} 文字以内にしてください。",
     "checkMetadata": "作成者",
     "checkMetadata2": "録音開始時刻",
+    "recordedEnd": "録音終了時刻",
     "checkMetadata3": "場所",
     "checkMetadata4": "{label}は改行を含めず {max_meta_line} 文字以内にしてください。",
     "checkMetadata5": "説明は {max_meta_text} 文字以内にしてください。",

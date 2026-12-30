@@ -42,6 +42,7 @@ export type ShortcutAction =
   | "nextReview"
   | "prevReview"
   | "focusBoundary"
+  | "newChunk"
   | "findInText"
   | "findNext"
   | "findPrev"
@@ -431,6 +432,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: tr("keyboardShortcuts.focusBoundaryLabel"),
     category: "playback",
     defaults: ["Alt+B"],
+  },
+  {
+    action: "newChunk",
+    label: tr("keyboardShortcuts.newChunkLabel"),
+    category: "playback",
+    defaults: ["Alt+C"],
   },
   {
     action: "recognizeAsChunk",

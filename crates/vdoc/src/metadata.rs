@@ -35,9 +35,12 @@ pub struct ProjectMetadata {
     /// 作成者・担当者。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    /// 収録日時（自由な書き方。画面は `YYYY-MM-DDTHH:MM` を勧める）。
+    /// 録音開始時刻（自由な書き方。画面は `YYYY-MM-DDTHH:MM` を勧める）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_at: Option<String>,
+    /// 録音終了時刻（休止を挟むと、開始時刻に音声の長さを足した時刻より後になる）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_end_at: Option<String>,
     /// 収録場所。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
@@ -59,6 +62,7 @@ impl ProjectMetadata {
         self.description.is_none()
             && self.author.is_none()
             && self.recorded_at.is_none()
+            && self.recorded_end_at.is_none()
             && self.location.is_none()
             && self.participants.is_empty()
             && self.tags.is_empty()
@@ -96,6 +100,7 @@ pub fn check_metadata(metadata: &ProjectMetadata) -> Result<(), String> {
     for (label, value) in [
         (tr!("vdocMetadata.checkMetadata"), &metadata.author),
         (tr!("vdocMetadata.checkMetadata2"), &metadata.recorded_at),
+        (tr!("vdocMetadata.recordedEnd"), &metadata.recorded_end_at),
         (tr!("vdocMetadata.checkMetadata3"), &metadata.location),
     ] {
         if let Some(v) = value

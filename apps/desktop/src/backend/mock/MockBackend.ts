@@ -1,4 +1,5 @@
 // Mock Backend（UI担当）。Tauri なしでブラウザ・Storybook から画面を確認するための実装。
+import { emptyMetadata, localTimestamp } from "../../app/projectMetadata.ts";
 import { MockChangeLog } from "./changeLog.ts";
 import {
   CONTRACT_VERSION,
@@ -223,6 +224,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
     };
     markProjectDirty(projectBundle);
+  };
+
+  /** 録音の開始・終了時刻を、まだ入っていなければ文書情報に入れる（コアと同じ）。 */
+  const fillRecordedTime = (key: "recordedAt" | "recordedEndAt") => {
+    const metadata = projectBundle.project.metadata ?? emptyMetadata();
+    if (metadata[key]) return;
+    projectBundle.project = {
+      ...projectBundle.project,
+      metadata: { ...metadata, [key]: localTimestamp(new Date()) },
+    };
+    markDirty();
+    emitAll([{ type: "ProjectChanged", project: structuredClone(projectBundle.project) }]);
   };
 
   const patchSegment = (
@@ -545,6 +558,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           },
         ]);
         startRecordingStreams();
+        fillRecordedTime("recordedAt");
         return { status: "accepted" };
       }
 
@@ -586,6 +600,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           };
         }
         clearStreamTimers();
+        fillRecordedTime("recordedEndAt");
         const jobId = recordingJobId;
         emitAll([{ type: "PartialCleared", jobId }]);
         status = {
@@ -812,6 +827,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "MoveChunkBoundary" ||
         command.type === "JoinIntoChunk" ||
         command.type === "ExtractChunk" ||
+        command.type === "CreateChunk" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
@@ -877,6 +893,25 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             status = next;
           },
           emitAll,
+          // 1 秒に満たない区間では、文字が出なかったことにする。
+          insertHeard: (heard) => {
+            if (heard.to - heard.from < RATE) {
+              emitAll([
+                {
+                  type: "Notice",
+                  level: "info",
+                  code: "chunkNotHeard",
+                  message: "選んだ区間から文字は出ませんでした（Mock）。",
+                },
+              ]);
+              return;
+            }
+            void this.invoke({
+              ...heard,
+              baseDocRevision: document.docRevision,
+              text: "ここは新しく認識した文です。",
+            });
+          },
         },
       );
       if (recognitionResult) return recognitionResult;

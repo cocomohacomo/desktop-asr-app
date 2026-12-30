@@ -1,5 +1,8 @@
 //! プロジェクトのメタ情報（`SetProjectMetadata`・`ProjectView.metadata`/`info`）。
 
+use std::time::SystemTime;
+
+use chrono::{DateTime, Local};
 use contract::{
     CommandResult, CoreEvent, MetadataFieldView, ProjectInfoView, ProjectMetadataView, RejectCode,
 };
@@ -37,6 +40,7 @@ fn to_metadata(
             .map(|d| d.replace("\r\n", "\n")),
         author: tidy(view.author.as_ref()),
         recorded_at: tidy(view.recorded_at.as_ref()),
+        recorded_end_at: tidy(view.recorded_end_at.as_ref()),
         location: tidy(view.location.as_ref()),
         participants: tidy_list(&view.participants),
         tags: tidy_list(&view.tags),
@@ -75,8 +79,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// `YYYY-MM-DDTHH:MM[:SS]` を `seconds` 秒だけ遅らせる。ほかの書き方なら無し。
-fn delayed(value: &str, seconds: u64) -> Option<String> {
+/// `YYYY-MM-DDTHH:MM[:SS]` を `seconds` 秒だけ遅らせる（負なら早める）。ほかの書き方なら無し。
+fn delayed(value: &str, seconds: i64) -> Option<String> {
     let (date, time) = value.split_once(['T', ' '])?;
     let numbers = |text: &str, by: char| {
         let parts = text.split(by).map(str::parse::<i64>);
@@ -100,11 +104,8 @@ fn delayed(value: &str, seconds: u64) -> Option<String> {
     if !valid {
         return None;
     }
-    let total = days_from_civil(year, month, day) * 86_400
-        + hour * 3_600
-        + minute * 60
-        + second
-        + i64::try_from(seconds).ok()?;
+    let total =
+        days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second + seconds;
     let (year, month, day) = civil_from_days(total.div_euclid(86_400));
     let clock = total.rem_euclid(86_400);
     let (hour, minute, second) = (clock / 3_600, clock / 60 % 60, clock % 60);
@@ -113,25 +114,41 @@ fn delayed(value: &str, seconds: u64) -> Option<String> {
     ))
 }
 
-/// 音声の頭を `seconds` 秒切り取った後のメタ情報。録音開始時刻をその分だけ遅らせる
+/// 音声の前を `head` 秒、後ろを `tail` 秒切り取った後のメタ情報。録音の開始・終了時刻をその分だけ動かす
 /// （そのままだと、本文の時刻がずれる）。読み取れない書き方なら変えない。
-pub(crate) fn started_later(
+pub(crate) fn trimmed_times(
     metadata: &vdoc::ProjectMetadata,
-    seconds: u64,
+    (head, tail): (u64, u64),
 ) -> vdoc::ProjectMetadata {
     let mut metadata = metadata.clone();
-    if seconds > 0
-        && let Some(later) = metadata
-            .recorded_at
-            .as_deref()
-            .and_then(|v| delayed(v, seconds))
-    {
-        metadata.recorded_at = Some(later);
-    }
+    let moved = |value: &mut Option<String>, seconds: u64, sign: i64| {
+        let by = i64::try_from(seconds).unwrap_or(0) * sign;
+        let new = value.as_deref().and_then(|v| delayed(v, by));
+        if by != 0 && new.is_some() {
+            *value = new;
+        }
+    };
+    moved(&mut metadata.recorded_at, head, 1);
+    moved(&mut metadata.recorded_end_at, tail, -1);
     metadata
 }
 
+/// この PC の時刻（`YYYY-MM-DDTHH:MM:SS`）。
+pub(crate) fn local_time(at: SystemTime) -> String {
+    DateTime::<Local>::from(at)
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+}
+
 impl Core {
+    /// 録音の開始・終了時刻を入れる（もう入っている時刻は変えない）。
+    pub(crate) fn fill_recorded_times(&mut self, start: Option<String>, end: Option<String>) {
+        let metadata = &mut self.project.metadata;
+        metadata.recorded_at = metadata.recorded_at.take().or(start);
+        metadata.recorded_end_at = metadata.recorded_end_at.take().or(end);
+        self.mark_changed();
+    }
+
     /// `ProjectView.metadata`。
     pub(crate) fn metadata_view(&self) -> ProjectMetadataView {
         let m = &self.project.metadata;
@@ -140,6 +157,7 @@ impl Core {
             description: m.description.clone(),
             author: m.author.clone(),
             recorded_at: m.recorded_at.clone(),
+            recorded_end_at: m.recorded_end_at.clone(),
             location: m.location.clone(),
             participants: m.participants.clone(),
             tags: m.tags.clone(),
@@ -203,6 +221,10 @@ mod tests {
         assert_eq!(
             later("2026-03-01T00:00:00", 86_400).as_deref(),
             Some("2026-03-02T00:00:00")
+        );
+        assert_eq!(
+            later("2026-03-01T00:00:00", -1).as_deref(),
+            Some("2026-02-28T23:59:59")
         );
         assert_eq!(later("12月の会議", 5), None);
         assert_eq!(later("2026-12-01", 5), None);

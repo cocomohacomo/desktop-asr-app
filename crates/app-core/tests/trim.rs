@@ -170,6 +170,7 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
         description: None,
         author: None,
         recorded_at: Some("2026-12-30T10:00:00".into()),
+        recorded_end_at: Some("2026-12-30T10:10:00".into()),
         location: None,
         participants: Vec::new(),
         tags: Vec::new(),
@@ -210,6 +211,9 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
     // 頭の 2 秒を切り取ったので、録音開始時刻も 2 秒遅らせる。
     let started = Some("2026-12-30T10:00:02");
     assert_eq!(saved.metadata.recorded_at.as_deref(), started);
+    // 後ろの 1 秒も切り取ったので、終了時刻は 1 秒早める。
+    let ended = saved.metadata.recorded_end_at.as_deref();
+    assert_eq!(ended, Some("2026-12-30T10:09:59"));
     assert!(events.iter().any(|e| matches!(e,
         CoreEvent::ProjectChanged { project } if project.metadata.recorded_at.as_deref() == started)));
     let entry = saved.audio.as_ref().unwrap();

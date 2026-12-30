@@ -1057,6 +1057,7 @@
     "inputModeUsedText": "直近の認識で使われた扱い: {labels}"
   },
   "keyboardShortcuts": {
+    "newChunkLabel": "文字の無い所にチャンクを作成",
     "categoryPlayback": "再生・認識",
     "whenLabelApp": "どの画面でも",
     "whenLabelEditor": "編集画面",
@@ -1267,6 +1268,7 @@
     "error": "#root がありません"
   },
   "mainEditor": {
+    "onCreateChunk": "新しいチャンクを作れませんでした",
     "pendingEditMessage": "入力を文書に入れられませんでした",
     "unsavedChangesMessage": "切り取った音声を保存していません",
     "sourceTextMeeting": "マイクと PC の音（Web会議の相手の声）の両方",
@@ -1470,6 +1472,7 @@
     "next": "内容を確かめて、もう一度操作してください。続く場合は内部コードを添えて報告してください。"
   },
   "noticeLabels": {
+    "noticeTitlesChunkNotHeard": "文字が出ませんでした",
     "noticeTitlesSaved": "保存しました",
     "noticeTitlesSaveFailed": "保存に失敗しました",
     "noticeTitlesSaveFailedFull": "保存に失敗しました（空き容量不足）",
@@ -1699,6 +1702,7 @@
     "text11": "ファイルの情報（自動）"
   },
   "projectMetadata": {
+    "recordedEnd": "録音終了時刻",
     "metadataProblemLines": "題名",
     "metadataProblemLines2": "作成者",
     "metadataProblemLines3": "録音開始時刻",
@@ -2165,6 +2169,24 @@
     "boundaryGuideChunk": "隣のチャンク境界へ",
     "buttonTitleCommit": "。{key} で確定"
   },
+  "timelineNewChunk": {
+    "menuLabel": "新しいチャンクを作る…",
+    "menuNote": "Shift+ドラッグでも範囲を選べます",
+    "notEmpty": "文字のある所か、間が短すぎる所です。文字の無い所で選んでください",
+    "noGap": "文字の無い所がありません",
+    "title": "新しいチャンク",
+    "start": "新しいチャンクの始まり",
+    "end": "新しいチャンクの終わり",
+    "length": "{seconds} 秒",
+    "recognize": "認識して作る",
+    "type": "文字を打つ",
+    "insert": "入れる",
+    "text": "このチャンクの文字",
+    "waiting": "認識しています…",
+    "hint": "上下の端をドラッグ{keys}で直せます{sides}。Enter で認識、Esc でやめます。",
+    "sides": "（{sides} で端を切り替え）",
+    "typingHint": "Enter で文字を入れ、Esc でやめます。区間を直して、もう一度認識することもできます。"
+  },
   "timelineTrim": {
     "name": "残す範囲の先頭",
     "name2": "残す範囲の末尾",
@@ -2354,6 +2376,7 @@
     "buttonLabel": "編集画面に戻る: {editingName}"
   },
   "shortcutNotes": {
+    "newChunk": "カーソルにいちばん近い、文字の無い所を選びます。区間を直して、認識するか文字を打つと、新しいチャンクになります。",
     "save": "今のファイルに上書きします。まだ保存していない文書では、名前と場所を決めます。",
     "home": "最近の文書や、新しく作る画面に移ります。今の文書は開いたままです。",
     "backToEditor": "ホームや辞書などの画面から、開いている文書に戻ります。",

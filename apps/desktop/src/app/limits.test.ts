@@ -4,7 +4,7 @@ import * as limits from "./limits.ts";
 /** コアの定数と、画面が文言・入力欄に使う数がずれていないか（Rust の定義をそのまま読む）。 */
 const sources = import.meta.glob<string>(
   [
-    "../../../../crates/app-core/src/{backup,dictionary_csv,enroll_quality,playback,voiceprint,voiceprint_backup}.rs",
+    "../../../../crates/app-core/src/{backup,dictionary_csv,enroll_quality,playback,rerecognition,voiceprint,voiceprint_backup}.rs",
     "../../../../crates/store/src/lib.rs",
   ],
   { query: "?raw", import: "default", eager: true },
@@ -28,6 +28,7 @@ describe("画面の数とコアの数", () => {
     ["BACKUP_RANGE", [limits.BACKUP_MIN_MINUTES, limits.BACKUP_MAX_MINUTES]],
     ["AUTOSAVE_RANGE", [limits.MINUTES_STEP, limits.AUTOSAVE_MAX_MINUTES]],
     ["MINUTES_STEP", [limits.MINUTES_STEP]],
+    ["MIN_NEW_CHUNK_MS", [limits.NEW_CHUNK_MIN_MS]],
   ])("%s が同じ", (name, expected) => {
     expect(core(name)).toEqual(expected);
   });

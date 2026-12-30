@@ -429,6 +429,59 @@ export function handleEditCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "CreateChunk" && command.text !== null) {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const [start, end, text] = [command.from, command.to, command.text.trim()];
+    const within = (s: { start: number; end: number }) => s.start < end && start < s.end;
+    if (!text || end <= start || document.segments.some(within)) {
+      return {
+        status: "rejected",
+        code: "NoValidTime",
+        message: "文字のある所には、新しいチャンクを作れません。",
+      };
+    }
+    const chunkId = newSegmentId(mutators);
+    // 掛かっているチャンクは切り、発話の残らない切れ端は外す（コアと同じ）。
+    const chunks = document.chunks
+      .flatMap((c): ChunkView[] =>
+        within(c)
+          ? [
+              { ...c, end: start },
+              { ...c, id: newSegmentId(mutators), start: end },
+            ].filter(
+              (side) =>
+                side.end > side.start &&
+                document.segments.some((s) => s.start < side.end && side.start < s.end),
+            )
+          : [c],
+      )
+      .concat({ id: chunkId, start, end, state: "recognized", representativeSpeaker: { kind: "unknown" } })
+      .toSorted((a, b) => a.start - b.start);
+    const created: SegmentView = {
+      id: newSegmentId(mutators),
+      chunkIds: [chunkId],
+      text,
+      start,
+      end,
+      speakerSpans: [{ from: 0, to: graphemes(text).length, speakerId: null }],
+      timePrecision: "segment",
+      language: null,
+      suggestions: [],
+      locked: false,
+      editProtected: true,
+    };
+    const at = document.segments.findIndex((s) => s.start >= end);
+    commitSegments(
+      mutators,
+      "新しいチャンクを作る",
+      document.segments.toSpliced(at < 0 ? document.segments.length : at, 0, created),
+      chunks,
+    );
+    return { status: "accepted" };
+  }
+
   if (command.type === "ExtractChunk") {
     const document = mutators.getDocument();
     const stale = rejectStale(command.baseDocRevision, document.docRevision);

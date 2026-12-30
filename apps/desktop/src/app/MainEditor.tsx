@@ -951,6 +951,9 @@ export function MainEditor({
       case "focusBoundary":
         timelineApi.current?.focusNearestBoundary();
         return;
+      case "newChunk":
+        timelineApi.current?.openNewChunk();
+        return;
       case "findInText":
         find.openFind();
         return;
@@ -1215,6 +1218,21 @@ export function MainEditor({
                   ? result.message || tr("mainEditor.onMoveBoundary")
                   : null;
               }}
+              onCreateChunk={async (span, text) => {
+                const result = await runOnText({
+                  type: "CreateChunk",
+                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                  from: span.start,
+                  to: span.end,
+                  text,
+                });
+                return result.status === "rejected"
+                  ? result.message || tr("mainEditor.onCreateChunk")
+                  : null;
+              }}
+              createBlocked={trimBlocked}
+              recognizeBlocked={engineUnavailable ? engineUnavailableReason : null}
+              recognizing={asrRunning}
               trimBlocked={trimBlocked}
               onTrim={(keep) => void trimTo(keep)}
               onEnterBoundary={leaveText}

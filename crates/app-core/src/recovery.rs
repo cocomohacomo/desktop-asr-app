@@ -10,6 +10,7 @@ use messages::tr;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use contract::{CommandResult, CoreEvent, RecoveryView, RejectCode};
 
@@ -410,6 +411,20 @@ fn same_recording(edit: &EditRecovery, item: &Recovery) -> bool {
         && meta.saved_at <= iso8601(info.created_ms + length_ms + LINK_SLACK_MS)
 }
 
+/// 残った録音の開始・終了時刻。終わりは録音ファイルに最後に書いた時刻（休止していた時間も入る）。
+/// 読めない・音声の長さより短いときは、開始時刻に音声の長さを足す。
+fn recorded_times(item: &Recovery) -> (Option<String>, Option<String>) {
+    let Some(info) = item.info.as_ref().ok().filter(|info| info.created_ms > 0) else {
+        return (None, None);
+    };
+    let start = UNIX_EPOCH + Duration::from_millis(info.created_ms);
+    let length = info.frames.saturating_mul(1000) / u64::from(info.format.sample_rate.max(1));
+    let written = std::fs::metadata(&item.path).and_then(|m| m.modified());
+    let end = (start + Duration::from_millis(length)).max(written.unwrap_or(start));
+    let text = crate::project_metadata::local_time;
+    (Some(text(start)), Some(text(end)))
+}
+
 /// 組にした録音と編集を、1 件として見せる。
 fn linked_view(edit: &EditRecovery, item: &Recovery) -> RecoveryView {
     RecoveryView {
@@ -536,7 +551,9 @@ impl Core {
             None => note,
         });
         self.recovery.items.retain(|r| r.id != item.id);
-        let mut events = vec![self.recoveries_event()];
+        let (start, end) = recorded_times(item);
+        self.fill_recorded_times(start, end);
+        let mut events = vec![self.recoveries_event(), self.project_event()];
         events.extend(gaps);
         events
     }
@@ -610,6 +627,8 @@ impl Core {
             let (notice, note) = Self::recovered_recording_notes(item);
             gaps = notice;
             self.project.pending_note = Some(note);
+            let (start, end) = recorded_times(item);
+            self.fill_recorded_times(start, end);
         }
         // 保存していない（復旧した音声はまだ .vdoc に無い）。
         self.mark_changed();

@@ -6,7 +6,7 @@
 //!   Chunk は前・対象・後の 3 つ（音声の無い側は作らない）に再構成し、ID は常に新規。
 
 use messages::tr;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::error::{DomainResult, ErrorKind, fail};
@@ -225,6 +225,115 @@ fn check_plan(document: &TranscriptDocument, plan: &RecognitionPlan) -> DomainRe
         );
     }
     Ok(())
+}
+
+/// 発話の無い `range` に新しい Chunk と、`results` の発話を入れる（ADR-0002 I-26）。
+///
+/// 発話の無い所まで広がっていた Chunk は `range` で切り、発話の残らない切れ端は外す。発話は時刻順の
+/// 位置に入れ、範囲に収まらないものは使わない。入れるものが無い・`range` に発話が掛かれば失敗する。
+pub fn insert_chunk(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    results: Vec<RecognizedSegment>,
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
+    let segments = document.segments();
+    if segments.iter().any(|s| s.range().intersects(&range)) {
+        return fail(
+            ErrorKind::InvalidRange,
+            tr!("domainRecognition.insertChunkOverlap"),
+        );
+    }
+    let mut reserved: Vec<Id16> = Vec::new();
+    let mut fresh = |ids: &mut dyn IdSource| {
+        let id = ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id));
+        reserved.push(id);
+        id
+    };
+    let mut results = results;
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    let mut added = Vec::new();
+    for result in results {
+        let clamp = |p: SamplePosition| p.0.clamp(range.start().0, range.end().0);
+        let Some(own) = SampleRange::new(clamp(result.range.start()), clamp(result.range.end()))
+        else {
+            continue;
+        };
+        let id = SegmentId(fresh(ids));
+        let segment = Segment::new(id, own, result.chars, result.precision, result.language)?;
+        added.push(Arc::new(segment));
+    }
+    if added.is_empty() {
+        return fail(
+            ErrorKind::SegmentEmpty,
+            tr!("domainRecognition.insertChunkEmpty"),
+        );
+    }
+
+    let mut chunks = Vec::new();
+    let mut lineage = document.lineage().to_vec();
+    for chunk in document.chunks() {
+        if !chunk.range.intersects(&range) {
+            chunks.push(*chunk);
+            continue;
+        }
+        let mut left_over = Vec::new();
+        let sides = [
+            SampleRange::from_positions(chunk.range.start(), range.start()),
+            SampleRange::from_positions(range.end(), chunk.range.end()),
+        ];
+        for side in sides.into_iter().flatten() {
+            if segments.iter().any(|s| s.range().intersects(&side)) {
+                let id = fresh(ids);
+                left_over.push(id);
+                chunks.push(Chunk {
+                    id: ChunkId(id),
+                    range: side,
+                });
+            }
+        }
+        lineage.push(Arc::new(LineageRecord {
+            kind: LineageKind::SegmentSplit,
+            source_ids: vec![chunk.id.0],
+            result_ids: left_over,
+        }));
+    }
+    let id = fresh(ids);
+    chunks.push(Chunk {
+        id: ChunkId(id),
+        range,
+    });
+    let new: Vec<SegmentId> = added.iter().map(|s| s.id()).collect();
+
+    let at = segments
+        .iter()
+        .position(|s| s.range().start() >= range.end())
+        .unwrap_or(segments.len());
+    let mut all = segments.to_vec();
+    all.splice(at..at, added);
+    // 元になったものが無いことで、ここで作ったものと分かる（`created_ids`）。
+    lineage.push(Arc::new(LineageRecord {
+        kind: LineageKind::ReRecognition,
+        source_ids: Vec::new(),
+        result_ids: std::iter::once(id).chain(new.iter().map(|s| s.0)).collect(),
+    }));
+    Ok((document.with_parts(chunks, all, lineage)?, new))
+}
+
+/// 利用者が発話の無い所に作った Chunk・発話（[`insert_chunk`]）と、それだけから分けた・つなげたもの。
+pub fn created_ids(document: &TranscriptDocument) -> HashSet<Id16> {
+    let mut created = HashSet::new();
+    for record in document.lineage() {
+        let from_created = if record.source_ids.is_empty() {
+            record.kind == LineageKind::ReRecognition
+        } else {
+            record.source_ids.iter().all(|id| created.contains(id))
+        };
+        if from_created {
+            created.extend(record.result_ids.iter().copied());
+        }
+    }
+    created
 }
 
 /// 再認識の結果で計画の Chunk・Segment を一括で置き換える（16.18.3, 7章）。

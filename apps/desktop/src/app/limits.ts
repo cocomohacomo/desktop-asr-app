@@ -14,6 +14,9 @@ export const VOLUME_STEP_PERCENT = 5;
 /** 境界を細かく動かす量と、チャンクの端を動かす量（ミリ秒）。 */
 export const BOUNDARY_FINE_MS = 10;
 export const CHUNK_EDGE_MS = 50;
+/** 新しく作るチャンクのいちばん短い長さ（ミリ秒。コアの `MIN_NEW_CHUNK_MS`）と、はじめに選ぶ長さの上限（秒）。 */
+export const NEW_CHUNK_MIN_MS = 500;
+export const NEW_CHUNK_SPAN_SECONDS = 30;
 /** 辞書の用語・読み・表示ゆらぎ・辞書名の長さ（コアの `MAX_TEXT_CHARS`）。 */
 export const DICTIONARY_TEXT_MAX = 64;
 /** 取り込める CSV の大きさ（MB。コアの `MAX_CSV_BYTES`）。 */

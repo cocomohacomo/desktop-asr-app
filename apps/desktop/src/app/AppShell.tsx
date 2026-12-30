@@ -39,7 +39,6 @@ import { runSaveFlow } from "./saveFlow.ts";
 import { chooseSaveAsPath, trimSaveResult } from "./trimSave.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
-import { useRecordingStart } from "./useRecordingStart.ts";
 import { useWindowFrame, WindowFrameContext } from "./windowFrame.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
@@ -123,7 +122,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     if (!started) return;
     setScreen((current) => (current === "home" ? "editor" : current));
   }, [recordingState]);
-  useRecordingStart(session, recordingState);
   // 主のウィンドウを閉じる前の確認（録音中・未保存・バッチの残り）。
   const [closeReasons, setCloseReasons] = useState<string[] | null>(null);
   const [closeBusy, setCloseBusy] = useState(false);

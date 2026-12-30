@@ -871,6 +871,12 @@ impl Core {
                 from,
                 to,
             } => self.extract_chunk(*base_doc_revision, from, to),
+            Command::CreateChunk {
+                base_doc_revision,
+                from,
+                to,
+                text: Some(text),
+            } => self.create_chunk_with_text(*base_doc_revision, *from, *to, text),
             Command::LocateText { at } => self.locate_text(at),
             Command::GetChangeHistory { segment_id } => (
                 CommandResult::Accepted,

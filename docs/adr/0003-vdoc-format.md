@@ -25,7 +25,7 @@
 
 - 時間はすべて原本音声の整数サンプル位置。文字時刻を本文から分けて持つ（16.34.6）。
 - 版 1.1 で追加（必須ではない。Manifest の `required: false`）: `history/revisions.json`（保存履歴の一覧）と `history/blobs/<SHA-256>.json`（Revision の中身, §5）。
-- 版 1.7 で追加: `project.json` の `metadata`（空なら書かない）。基本メタ情報 `description`（複数行, 4000 文字まで）・`author`・`recordedAt`（自由な書き方。画面は `YYYY-MM-DDTHH:MM`）・`location`（いずれも改行無し 200 文字まで）・`participants`・`tags`（各 100 件まで、重複不可）と、ユーザー定義の `custom`（`key`・`value` の並び、100 件まで、`key` は空・重複不可）。題名は従来の `title`（改行無し 200 文字まで）。作成日時・作成アプリ・更新日時は `manifest.json` のものを使う。`metadata` の知らない項目は残す。不正な値のファイルは `Schema` で開かない。Revision には含めない（ASR 設定と同じ）。
+- 版 1.7 で追加: `project.json` の `metadata`（空なら書かない）。基本メタ情報 `description`（複数行, 4000 文字まで）・`author`・`recordedAt`・`recordedEndAt`（録音の開始・終了時刻。自由な書き方。録音したときはコアが `YYYY-MM-DDTHH:MM:SS`（その PC の時刻）で入れる。`recordedEndAt` は 2026-12-31 に追加。`metadata` の知らない項目は以前の版でも残るので、版は上げない）・`location`（いずれも改行無し 200 文字まで）・`participants`・`tags`（各 100 件まで、重複不可）と、ユーザー定義の `custom`（`key`・`value` の並び、100 件まで、`key` は空・重複不可）。題名は従来の `title`（改行無し 200 文字まで）。作成日時・作成アプリ・更新日時は `manifest.json` のものを使う。`metadata` の知らない項目は残す。不正な値のファイルは `Schema` で開かない。Revision には含めない（ASR 設定と同じ）。
 - `processing/`、`dictionary/` はまだ作らない。作る版は Minor を上げて追加する。辞書本体は .vdoc に入れない（16.20.5）。
 
 ## 2. 音声の部分読み込み（P0-03）

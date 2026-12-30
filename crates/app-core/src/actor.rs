@@ -952,6 +952,15 @@ impl Actor {
                 |core| core.rerecognize_selection(*base_doc_revision, from, to),
                 false,
             ),
+            Command::CreateChunk {
+                base_doc_revision,
+                from,
+                to,
+                text: None,
+            } => self.start_recognition(
+                |core| core.create_chunk(*base_doc_revision, *from, *to),
+                false,
+            ),
             // 区切りが変わらないので、選んだ範囲の再認識と同じ。
             Command::ExtractChunk {
                 base_doc_revision,

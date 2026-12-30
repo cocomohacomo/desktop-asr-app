@@ -21,6 +21,8 @@ serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
 sha2 = "0.10"
+# 録音の開始・終了を、この PC の時刻で文書に残す。
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 same-file = "1.0.6"
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
 

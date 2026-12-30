@@ -22,6 +22,7 @@ export function emptyMetadata(): ProjectMetadataView {
     description: null,
     author: null,
     recordedAt: null,
+    recordedEndAt: null,
     location: null,
     participants: [],
     tags: [],
@@ -37,6 +38,7 @@ export function isMetadataEmpty(m: ProjectMetadataView | undefined | null): bool
     !m.description &&
     !m.author &&
     !m.recordedAt &&
+    !m.recordedEndAt &&
     !m.location &&
     m.participants.length === 0 &&
     m.tags.length === 0 &&
@@ -52,6 +54,7 @@ export function metadataProblem(m: ProjectMetadataView): string | null {
     [tr("projectMetadata.metadataProblemLines"), m.title],
     [tr("projectMetadata.metadataProblemLines2"), m.author],
     [tr("projectMetadata.metadataProblemLines3"), m.recordedAt],
+    [tr("projectMetadata.recordedEnd"), m.recordedEndAt],
     [tr("common.location"), m.location],
   ];
   for (const [label, value] of lines) {
@@ -97,6 +100,7 @@ export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
     description: m.description?.trim() ? m.description.replace(/\s+$/, "") : null,
     author: one(m.author),
     recordedAt: normalRecordedAt(one(m.recordedAt)),
+    recordedEndAt: normalRecordedAt(one(m.recordedEndAt)),
     location: one(m.location),
     participants: m.participants.map((p) => p.trim()).filter(Boolean),
     tags: m.tags.map((t) => t.trim()).filter(Boolean),
@@ -143,7 +147,7 @@ export function localTimestamp(at: Date): string {
   return `${date}T${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
 }
 
-/** 録音開始時刻の表示（日時なら日本の書き方に、それ以外はそのまま）。 */
+/** 録音の開始・終了時刻の表示（日時なら日本の書き方に、それ以外はそのまま）。 */
 export function formatRecordedAt(value: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?/.exec(value);
   if (!m) return value;
@@ -157,6 +161,7 @@ export function metadataRows(m: ProjectMetadataView | null | undefined): InfoRow
   return [
     { label: tr("projectMetadata.metadataProblemLines"), value: m.title ?? "" },
     { label: tr("projectMetadata.metadataProblemLines3"), value: m.recordedAt ? formatRecordedAt(m.recordedAt) : "" },
+    { label: tr("projectMetadata.recordedEnd"), value: m.recordedEndAt ? formatRecordedAt(m.recordedEndAt) : "" },
     { label: tr("common.location"), value: m.location ?? "" },
     { label: tr("projectMetadata.metadataRowsLabel"), value: m.author ?? "" },
     { label: tr("projectMetadata.metadataProblem3"), value: m.participants.join("、") },

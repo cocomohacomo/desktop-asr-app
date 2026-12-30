@@ -24,12 +24,14 @@ impl Core {
         self.trim
     }
 
-    /// 保存で音声の頭から切り取る長さ（秒。録音開始時刻をその分だけ遅らせる）。
-    pub(crate) fn trimmed_head(&self) -> u64 {
-        let rate = self.recognition.audio.as_ref().map(|a| a.sample_rate);
-        self.trim.zip(rate).map_or(0, |(keep, rate)| {
-            let rate = u64::from(rate).max(1);
-            (keep.start().0 + rate / 2) / rate
+    /// 保存で音声の前と後ろから切り取る長さ（秒。録音の開始・終了時刻をその分だけ動かす）。
+    pub(crate) fn trimmed_seconds(&self) -> (u64, u64) {
+        let audio = self.recognition.audio.as_ref();
+        self.trim.zip(audio).map_or((0, 0), |(keep, audio)| {
+            let rate = u64::from(audio.sample_rate).max(1);
+            let seconds = |frames: u64| (frames + rate / 2) / rate;
+            let tail = audio.frames.saturating_sub(keep.end().0);
+            (seconds(keep.start().0), seconds(tail))
         })
     }
 

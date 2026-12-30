@@ -50,6 +50,8 @@ export interface RecognitionMutators {
   getStatus: () => StatusView;
   setStatus: (status: StatusView) => void;
   emitAll: (events: CoreEvent[]) => void;
+  /** 新しいチャンクの認識が終わった。 */
+  insertHeard: (command: Extract<Command, { type: "CreateChunk" }>) => void;
 }
 
 function applyLocksToDocument(
@@ -249,6 +251,32 @@ export function handleRecognitionCommand(
     const timer = setTimeout(() => {
       bundle.locks = bundle.locks.filter((l) => l.jobId !== jobId);
       emitLocks(bundle.locks, mutators);
+    }, 1500);
+    bundle.timers.push(timer);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "CreateChunk" && command.text === null) {
+    const jobId = id("j", bundle.nextJobSerial);
+    bundle.nextJobSerial += 1;
+    const target = { start: command.from, end: command.to };
+    bundle.locks = [
+      ...bundle.locks,
+      {
+        jobId,
+        state: "running",
+        lockedSegmentIds: [],
+        lockedRange: target,
+        window: { before: { kind: "null" }, target, after: { kind: "null" } },
+        progress: { kind: "indeterminate" },
+      },
+    ];
+    emitLocks(bundle.locks, mutators);
+    const timer = setTimeout(() => {
+      const running = bundle.locks.some((l) => l.jobId === jobId && l.state === "running");
+      bundle.locks = bundle.locks.filter((l) => l.jobId !== jobId);
+      emitLocks(bundle.locks, mutators);
+      if (running) mutators.insertHeard(command);
     }, 1500);
     bundle.timers.push(timer);
     return { status: "accepted" };

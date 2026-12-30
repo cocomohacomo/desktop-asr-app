@@ -62,6 +62,7 @@ export const SHORTCUT_NOTES: Record<ShortcutAction, string> = {
   volumeUp: tr("shortcutNotes.volumeUp"),
   volumeDown: tr("shortcutNotes.volumeDown"),
   focusBoundary: tr("shortcutNotes.focusBoundary"),
+  newChunk: tr("shortcutNotes.newChunk"),
   recognizeAsChunk: tr("shortcutNotes.recognizeAsChunk"),
   reRecognizeSelection: tr("shortcutNotes.reRecognizeSelection"),
   startRecognition: tr("shortcutNotes.startRecognition"),

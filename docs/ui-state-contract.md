@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.63.0: 文字の無い所の新しいChunkと、録音の開始・終了時刻。`CreateChunk { baseDocRevision, from, to, text? }` は、発話の無い `[from, to)`（0.5 秒以上）に新しいChunkを作る（ADR-0002 I-26）。`text` が無ければその範囲を認識し（`RecognitionLockChanged`・`CancelJob` は再認識と同じ）、出た発話を時刻順の位置に入れる。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`text` があれば認識せず、その文字の発話を入れる。発話に掛かる範囲・短すぎる範囲は `NoValidTime` で拒否する。先の方だけを作った文書でも `StartRecognition` で残りを始められ、作った所は無音として渡す。`ProjectMetadataView` に `recordedEndAt` を足し、`recordedAt` とともに録音の開始・停止でコアが入れる（入っている時刻は変えない）。
+
 契約 v0.62.0: 段落の連結でChunkもつなげる（ADR-0002 I-24）。`JoinParagraph` は、つなぎ目の両側の発話が別のChunkなら両側の発話とChunkを1つにして裏で再認識する。発話の結合で ID が変わる（つなぎ目の前側の位置に新しい発話が入る）。片側だけを手で直してあれば、もう片側の文字だけを認識し直す（分割も同じ）。手で直した・確認済みの文字を残したときは、文書ごとに1回 `Notice` `editedTextKept`（info）を出す（`BreakParagraph`・`SplitSegment` も同じ）。
 
 契約 v0.61.0: ファイル名の変更。`RenameProject { name }` で、開いている .vdoc の名前を同じ場所のまま変える（拡張子は無くてよい。中身・未保存の変更・保存履歴は変わらない）。結果は `ProjectChanged` と `RecentProjectsChanged`。まだ保存していない文書では、表示と保存するときの名前だけが変わる。同じ名前のファイルがあれば `FileAccess`（置き換えない）、使えない名前は `InvalidSetting`、録音中・認識中・指示したバックアップの作成中と読み取り専用は `Locked`、保存中は `Saving`。

@@ -1,0 +1,242 @@
+//! 発話の無い所に、新しい Chunk を作る（ADR-0002 I-26）。
+
+use app_core::{AudioTrack, Core, EngineAvailability, RecognitionInput};
+use asr_adapter::{AsrEvent, Delivery, EventKind};
+use contract::{Command, CommandResult, CoreEvent, RejectCode, SamplePos};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+const RATE: u32 = 16_000;
+
+/// 1 文字 0.5 秒の Final。
+fn spoken(text: &str, start: f64) -> AsrEvent {
+    let count = u32::try_from(text.chars().count()).unwrap();
+    let at = |i: u32| start + 0.5 * f64::from(i);
+    AsrEvent {
+        t0: start,
+        t1: at(count),
+        speech_t0: start,
+        speech_t1: at(count),
+        raw_text: Some(text.into()),
+        char_times: (0..count).map(at).collect(),
+        speaker: Some("spk_0".into()),
+        ..AsrEvent::new(EventKind::Final, text)
+    }
+}
+
+fn hear(core: &mut Core, event: AsrEvent) {
+    core.apply_delivery(Delivery::Event(event));
+}
+
+fn at(seconds: f64) -> SamplePos {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    SamplePos((seconds * f64::from(RATE)) as u64)
+}
+
+/// 20 秒の音声だけがある Core。
+fn empty() -> Core {
+    let mut core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    core.set_engine(EngineAvailability::Ready);
+    let samples = vec![0.1_f32; RATE as usize * 20];
+    core.import_audio(AudioTrack::from_16k_mono("/tmp/a.wav", samples.into()));
+    core
+}
+
+/// 0〜2 秒「あいうえ」と 10〜12 秒「かきくけ」。
+fn core() -> Core {
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    hear(&mut core, spoken("あいうえ", 0.0));
+    hear(&mut core, spoken("かきくけ", 10.0));
+    core.finish_job(job.id, None);
+    core
+}
+
+fn texts(core: &Core) -> Vec<&str> {
+    let segments = core.document().segments().iter();
+    segments.map(|s| s.text()).collect()
+}
+
+fn typed(core: &mut Core, from: f64, to: f64, text: &str) -> (CommandResult, Vec<CoreEvent>) {
+    core.execute(&Command::CreateChunk {
+        base_doc_revision: core.revision(),
+        from: at(from),
+        to: at(to),
+        text: Some(text.into()),
+    })
+}
+
+fn code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Rejected { code, .. } => Some(*code),
+        CommandResult::Accepted => None,
+    }
+}
+
+fn noticed(events: &[CoreEvent], expected: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, CoreEvent::Notice { code, .. } if code == expected))
+}
+
+#[test]
+fn 認識した文字のうち範囲の中のものだけを時刻順に入れ_1回で元に戻せる() {
+    let mut core = core();
+    let before = core.document().clone();
+    let (job, input, _) = core
+        .create_chunk(core.revision(), at(5.0), at(7.0))
+        .unwrap();
+    // 前後 1.5 秒も聞かせる（3.5〜8.5 秒）。
+    assert!(
+        matches!(&input, RecognitionInput::Samples(s) if s.len() == RATE as usize * 5),
+        "{input:?}"
+    );
+    // 範囲の前から後ろまで続く発話（4〜8 秒）。
+    hear(&mut core, spoken("さしすせそたちつ", 0.5));
+    assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+    let events = core.finish_job(job.id, None);
+    assert!(noticed(&events, "reRecognitionDone"));
+    assert_eq!(texts(&core), ["あいうえ", "すせそた", "かきくけ"]);
+    let added = &core.document().segments()[1];
+    assert_eq!(added.range().start().0, at(5.0).0);
+    assert_eq!(added.range().end().0, at(7.0).0);
+    let chunk = core.document().chunks_intersecting(added.range())[0];
+    assert_eq!(chunk.range, added.range());
+
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().segments(), before.segments());
+    assert_eq!(core.document().chunks(), before.chunks());
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あいうえ", "すせそた", "かきくけ"]);
+}
+
+#[test]
+fn 文字が出なければ何も変えずに知らせる() {
+    let mut core = core();
+    let before = core.document().clone();
+    let (job, _, _) = core
+        .create_chunk(core.revision(), at(5.0), at(7.0))
+        .unwrap();
+    // 範囲の外の文字だけ。
+    hear(&mut core, spoken("さし", 0.0));
+    let events = core.finish_job(job.id, None);
+    assert!(noticed(&events, "chunkNotHeard"));
+    assert_eq!(core.document().chunks(), before.chunks());
+    assert_eq!(core.document().lineage(), before.lineage());
+    assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+    // 止めたときも変えない。
+    let (job, _, _) = core
+        .create_chunk(core.revision(), at(5.0), at(7.0))
+        .unwrap();
+    core.finish_job(job.id, Some("止めた".into()));
+    assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+}
+
+#[test]
+fn 打った文字を編集済みの発話として入れる() {
+    let mut core = core();
+    let (result, _) = typed(&mut core, 5.0, 7.0, " （拍手）\n ");
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あいうえ", "（拍手）", "かきくけ"]);
+    let added = &core.document().segments()[1];
+    assert!(added.is_edited());
+    assert_eq!(added.chars()[0].speaker, None);
+    assert!(added.chars().iter().all(|c| c.alignment.is_none()));
+}
+
+#[test]
+fn 発話に掛かる_短い_空の_古い指定は拒否する() {
+    let mut core = core();
+    for (from, to, text, expected) in [
+        (1.5, 4.0, "あ", RejectCode::NoValidTime),
+        (5.0, 5.3, "あ", RejectCode::NoValidTime),
+        (19.8, 30.0, "あ", RejectCode::NoValidTime),
+        (7.0, 5.0, "あ", RejectCode::NoValidTime),
+    ] {
+        let (result, _) = typed(&mut core, from, to, text);
+        assert_eq!(code(&result), Some(expected), "{from}〜{to}");
+    }
+    assert!(code(&typed(&mut core, 5.0, 7.0, " \n").0).is_some());
+    let stale = core.create_chunk(core.revision() + 1, at(5.0), at(7.0));
+    assert_eq!(code(&stale.unwrap_err()), Some(RejectCode::StaleRevision));
+    assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+}
+
+#[test]
+fn 隣に接する範囲にも作れる() {
+    let mut core = core();
+    let (result, _) = typed(&mut core, 2.0, 10.0, "間");
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あいうえ", "間", "かきくけ"]);
+    let chunks = core.document().chunks();
+    assert!(
+        chunks
+            .windows(2)
+            .all(|c| c[0].range.end() <= c[1].range.start())
+    );
+}
+
+/// 先に一部だけ作っても、残りの文字起こしを始められ、作った所は重ねない。
+#[test]
+fn 作ったchunkを飛び越さずに残りを文字起こしする() {
+    let mut core = empty();
+    assert_eq!(
+        typed(&mut core, 5.0, 7.0, "先に").0,
+        CommandResult::Accepted
+    );
+    assert!(core.status().asr.resumable);
+    let (job, input, _) = core.start_recognition().unwrap();
+    let RecognitionInput::Continued { seconds, muted, .. } = input else {
+        panic!("{input:?}");
+    };
+    assert!(seconds.abs() < f64::EPSILON);
+    assert_eq!(muted, [(at(5.0).0, at(7.0).0)]);
+    hear(&mut core, spoken("あいうえ", 1.0));
+    hear(&mut core, spoken("かきくけ", 10.0));
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["あいうえ", "先に", "かきくけ"]);
+    let chunks = core.document().chunks();
+    assert!(
+        chunks
+            .windows(2)
+            .all(|c| c[0].range.end() <= c[1].range.start())
+    );
+    assert!(!core.status().asr.resumable);
+}
+
+#[test]
+fn 話者は見本の声と比べて付け_まとめて元に戻る() {
+    for (heard, expected) in [("spk_7", Some("話者1")), ("spk_8", Some("話者2"))] {
+        let mut core = core();
+        assert_eq!(
+            typed(&mut core, 5.0, 7.0, "はい").0,
+            CommandResult::Accepted
+        );
+        let job = loop {
+            let (job, input, _) = core.start_text_recognition().expect("話者の判定");
+            if matches!(&input, RecognitionInput::Joined(parts) if parts.len() == 3) {
+                break job;
+            }
+            core.finish_job(job.id, None);
+        };
+        // 見本 2 秒が 2 つと、新しい発話 2 秒。間に 1 秒の無音が入る。
+        let voice = |text, start, speaker: &str| AsrEvent {
+            speaker: Some(speaker.into()),
+            ..spoken(text, start)
+        };
+        hear(&mut core, voice("あいうえ", 0.0, "spk_7"));
+        hear(&mut core, voice("かきくけ", 3.0, "spk_7"));
+        hear(&mut core, voice("はいはい", 6.0, heard));
+        core.finish_job(job.id, None);
+        let speaker = core.document().segments()[1].chars()[0].speaker;
+        let entry = core.speakers().iter().find(|e| Some(e.id) == speaker);
+        assert_eq!(entry.map(|e| e.name.as_str()), expected);
+        assert_eq!(texts(&core)[1], "はい");
+        assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+        assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+    }
+}

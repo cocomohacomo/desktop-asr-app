@@ -46,6 +46,7 @@ export function sampleMetadata(): ProjectMetadataView {
     description: "予算と来期の体制について。",
     author: "山田 太郎",
     recordedAt: "2026-12-01T10:00",
+    recordedEndAt: "2026-12-01T10:42",
     location: "本社 3F 会議室",
     participants: ["山田", "佐藤", "鈴木"],
     tags: ["会議", "予算"],

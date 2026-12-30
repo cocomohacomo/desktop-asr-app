@@ -417,6 +417,18 @@ pub enum Command {
         from: TextPos,
         to: TextPos,
     },
+    /// 発話の無い `[from, to)` に新しい Chunk を作る（ADR-0002 I-26）。`text` が無ければ、その範囲の音を
+    /// 認識してできた発話を時刻順の位置に入れる。文字が出なければ何も変えず `chunkNotHeard` で知らせる。
+    /// `text` があれば、認識せずにその文字の発話を入れる。発話に掛かる範囲は拒否する。
+    #[serde(rename_all = "camelCase")]
+    CreateChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
+        text: Option<String>,
+    },
     /// 音声の前後を切り取り、`keep` だけを残す（`None` なら切り取りをやめる）。元に戻せる。
     /// 次の保存で、範囲の外の音声と本文を廃棄し、時刻を数え直す（保存履歴は新しく始める）。
     /// 録音中・認識中は拒否する。

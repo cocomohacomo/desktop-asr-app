@@ -55,8 +55,8 @@ struct SaveJob {
     audio: Option<AudioSource>,
     /// 音声の前後を切り取って保存している。
     trimmed: bool,
-    /// 頭から切り取った長さ（秒）。
-    head: u64,
+    /// 前と後ろから切り取った長さ（秒）。
+    cut: (u64, u64),
 }
 
 /// 保存の依頼（アクターが別スレッドで `vdoc::save` する）。
@@ -1220,6 +1220,7 @@ impl Core {
             | Command::MoveChunkBoundary { .. }
             | Command::JoinIntoChunk { .. }
             | Command::ExtractChunk { .. }
+            | Command::CreateChunk { .. }
             | Command::TrimAudio { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }
@@ -1467,9 +1468,9 @@ impl Core {
                 .collect(),
             audio: self.audio_payload(trim),
             settings: self.project.settings.clone(),
-            metadata: crate::project_metadata::started_later(
+            metadata: crate::project_metadata::trimmed_times(
                 &self.project.metadata,
-                self.trimmed_head(),
+                self.trimmed_seconds(),
             ),
             preserved: self.project.preserved.clone(),
             app: app_stamp(),
@@ -1494,7 +1495,7 @@ impl Core {
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
             trimmed: trim.is_some(),
-            head: self.trimmed_head(),
+            cut: self.trimmed_seconds(),
         });
         Ok((
             SaveRequest {
@@ -1574,7 +1575,7 @@ impl Core {
                 if job.trimmed {
                     let unchanged = edits == self.project.edits;
                     self.project.metadata =
-                        crate::project_metadata::started_later(&self.project.metadata, job.head);
+                        crate::project_metadata::trimmed_times(&self.project.metadata, job.cut);
                     events = self.adopt_trimmed(saved.document);
                     if unchanged {
                         edits = self.project.edits;

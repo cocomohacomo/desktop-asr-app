@@ -49,11 +49,11 @@ pub(crate) struct SpeakerChecks {
     chosen: HashSet<SegmentId>,
 }
 
-/// 分かれた 2 つの発話（前、後ろ）と、分ける前の話者。
-#[derive(Debug, Clone, Copy)]
+/// 分かれた 2 つの発話（前、後ろ）と、分ける前の話者。新しく作った発話は 1 つだけで、元の話者は無い。
+#[derive(Debug, Clone)]
 struct Check {
-    sides: [Side; 2],
-    origin: SpeakerId,
+    sides: Vec<Side>,
+    origin: Option<SpeakerId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,8 +186,8 @@ impl Running {
     }
 }
 
-/// 両側の話者。
-fn decide(origin: SpeakerId, heard: &[(Voice, Heard)]) -> [Verdict; 2] {
+/// `count` 個の側の話者。
+fn decide(origin: Option<SpeakerId>, count: usize, heard: &[(Voice, Heard)]) -> Vec<Verdict> {
     let samples: Vec<(SpeakerId, &str)> = heard
         .iter()
         .filter_map(|(voice, heard)| match voice {
@@ -195,13 +195,20 @@ fn decide(origin: SpeakerId, heard: &[(Voice, Heard)]) -> [Verdict; 2] {
             Voice::Side(_) => None,
         })
         .collect();
-    let has_sample = heard.iter().any(|(v, _)| *v == Voice::Sample(origin));
+    let has_sample = heard
+        .iter()
+        .any(|(v, _)| matches!(v, Voice::Sample(s) if Some(*s) == origin));
+    // 元の話者が無い: どの見本の声も分かれば、どれとも違う声を別の人とみなせる。
+    let all_known = !samples.is_empty()
+        && heard
+            .iter()
+            .all(|(v, h)| matches!(v, Voice::Side(_)) || h.is_some());
     // 元の話者の声の ID。見本が無ければ、前から見て、どの見本とも違う最初の側の声とする。
     let mut own: Option<&str> = samples
         .iter()
-        .find(|(speaker, _)| *speaker == origin)
+        .find(|(speaker, _)| Some(*speaker) == origin)
         .map(|(_, label)| *label);
-    let mut verdicts = [Verdict::Keep, Verdict::Keep];
+    let mut verdicts = vec![Verdict::Keep; count];
     for (index, verdict) in verdicts.iter_mut().enumerate() {
         let side = heard.iter().find(|(v, _)| *v == Voice::Side(index));
         let Some((label, seconds)) = side.and_then(|(_, h)| h.as_ref()) else {
@@ -214,9 +221,16 @@ fn decide(origin: SpeakerId, heard: &[(Voice, Heard)]) -> [Verdict; 2] {
             .collect();
         owners.dedup();
         *verdict = match (owners.as_slice(), own) {
-            ([one], _) if *one != origin => Verdict::Same(*one),
+            ([one], _) if Some(*one) != origin => Verdict::Same(*one),
             ([], Some(own)) if own != label && *seconds >= MIN_NEW_SECONDS => {
                 Verdict::Other(label.clone())
+            }
+            ([], None) if origin.is_none() => {
+                if all_known && *seconds >= MIN_NEW_SECONDS {
+                    Verdict::Other(label.clone())
+                } else {
+                    Verdict::Keep
+                }
             }
             ([], None) if !has_sample && *seconds >= MIN_NEW_SECONDS => {
                 own = Some(label);
@@ -279,9 +293,34 @@ impl Core {
             range: s.range(),
             speaker: uniform_speaker(s),
         };
-        let sides = [side(left), side(right)];
+        let sides = vec![side(left), side(right)];
         let checks = &mut self.recognition.text.speaker;
-        checks.waiting.push_back(Check { sides, origin });
+        checks.waiting.push_back(Check {
+            sides,
+            origin: Some(origin),
+        });
+    }
+
+    /// 新しく作った発話のうち、話者がまだ無いものの判定を順番に並べる（ADR-0002 I-26）。
+    pub(crate) fn queue_new_speaker_checks(&mut self, segments: &[SegmentId]) {
+        if !self.recognizes_speakers() {
+            return;
+        }
+        let document = self.document();
+        let checks: Vec<Check> = segments
+            .iter()
+            .filter_map(|id| document.segment(*id))
+            .filter(|s| uniform_speaker(s) == Some(None))
+            .map(|s| Check {
+                sides: vec![Side {
+                    id: s.id(),
+                    range: s.range(),
+                    speaker: Some(None),
+                }],
+                origin: None,
+            })
+            .collect();
+        self.recognition.text.speaker.waiting.extend(checks);
     }
 
     /// 判定した話者を付けてよい、今の文書の発話。
@@ -387,7 +426,7 @@ impl Core {
         }
         found.sort_by_key(|(speaker, ranges)| {
             (
-                *speaker != check.origin,
+                Some(*speaker) != check.origin,
                 std::cmp::Reverse(ranges.iter().map(SampleRange::len).sum::<u64>()),
             )
         });
@@ -426,7 +465,8 @@ impl Core {
                 message: tr!("appSpeakerCheck.finishSpeakerCheck", message = message),
             }];
         }
-        let verdicts = decide(running.check.origin, &running.heard());
+        let (origin, count) = (running.check.origin, running.check.sides.len());
+        let verdicts = decide(origin, count, &running.heard());
         let mut created: Vec<(String, SpeakerId)> = Vec::new();
         let mut events = Vec::new();
         for (side, verdict) in running.check.sides.iter().zip(verdicts) {
@@ -450,7 +490,7 @@ impl Core {
                 }
             };
             // 声紋で、分ける前の話者だと分かった。
-            if speaker != running.check.origin {
+            if Some(speaker) != origin {
                 events.extend(self.set_checked_speaker(side, speaker, new));
             }
         }
@@ -603,7 +643,16 @@ mod tests {
             ),
         ];
         for (heard, expected) in cases {
-            assert_eq!(decide(a, &heard), expected, "{heard:?}");
+            assert_eq!(decide(Some(a), 2, &heard), expected, "{heard:?}");
         }
+        // 新しく作った発話（元の話者が無い）。
+        let lone = |heard: &[(Voice, Heard)]| decide(None, 1, heard).remove(0);
+        let samples = [sample(a, "0"), sample(b, "1")];
+        let with = |last| [&samples[..], &[last]].concat();
+        assert_eq!(lone(&with(side(0, "1", 1.0))), Verdict::Same(b));
+        assert_eq!(lone(&with(side(0, "5", 2.0))), other("5"));
+        assert_eq!(lone(&with(side(0, "5", 1.2))), Verdict::Keep);
+        let unclear = [(Voice::Sample(a), None), side(0, "5", 2.0)];
+        assert_eq!(lone(&unclear), Verdict::Keep);
     }
 }

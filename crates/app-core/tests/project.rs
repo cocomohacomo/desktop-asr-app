@@ -1616,6 +1616,7 @@ fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否
         description: Some("議題\r\n予算\n".into()),
         author: Some("山田".into()),
         recorded_at: Some("2026-12-01T10:00".into()),
+        recorded_end_at: Some("2026-12-01T11:00".into()),
         location: Some(" ".into()),
         participants: vec!["山田".into(), " ".into(), "佐藤".into()],
         tags: vec!["会議".into()],
@@ -1651,6 +1652,8 @@ fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否
     let opened = vdoc::open(&target).unwrap();
     assert_eq!(opened.meta.title.as_deref(), Some("定例会議"));
     assert_eq!(opened.metadata.author.as_deref(), Some("山田"));
+    let ended = opened.metadata.recorded_end_at.as_deref();
+    assert_eq!(ended, Some("2026-12-01T11:00"));
     let track = AudioTrack::open_source(opened.audio.as_ref().unwrap().source(&target)).unwrap();
     let mut other = empty_core();
     let (_, events) = other.open_project(opened, Some(track), false);

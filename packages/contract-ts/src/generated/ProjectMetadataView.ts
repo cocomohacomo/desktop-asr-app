@@ -20,9 +20,13 @@ description: string | null,
  */
 author: string | null, 
 /**
- * 収録日時（自由な書き方。画面は `YYYY-MM-DDTHH:MM` で入れる）。
+ * 録音開始時刻（自由な書き方。画面は `YYYY-MM-DDTHH:MM` で入れる）。録音を始めると本体が入れる。
  */
 recordedAt: string | null, 
+/**
+ * 録音終了時刻（書き方は `recordedAt` と同じ）。録音を終えると本体が入れる。
+ */
+recordedEndAt: string | null, 
 /**
  * 収録場所。
  */

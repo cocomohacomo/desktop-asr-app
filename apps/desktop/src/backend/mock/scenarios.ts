@@ -25,6 +25,7 @@ export const SCENARIO_NAMES = [
   "leftovers",
   "batch",
   "rerecognition",
+  "gaps",
   "recoveries",
   "readOnly",
 ] as const;
@@ -362,6 +363,13 @@ function rerecognition(): Scenario {
   };
 }
 
+/** 途中の発話が文字起こしされていない文書。 */
+function gaps(): Scenario {
+  const base = editing();
+  const segments = base.document.segments.filter((_, i) => i !== 1);
+  return { ...base, document: { ...base.document, segments } };
+}
+
 /** APP-17: 残った録音あり。 */
 function recoveries(): Scenario {
   return home();
@@ -393,6 +401,8 @@ export function loadScenario(name: ScenarioName): Scenario {
       return batch();
     case "rerecognition":
       return rerecognition();
+    case "gaps":
+      return gaps();
     case "recoveries":
       return recoveries();
     case "readOnly":

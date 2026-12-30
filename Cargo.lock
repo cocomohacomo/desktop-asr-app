@@ -84,6 +84,7 @@ dependencies = [
  "asr-adapter",
  "audio",
  "batch",
+ "chrono",
  "contract",
  "domain",
  "editing",

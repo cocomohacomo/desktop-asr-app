@@ -61,6 +61,7 @@ const NOTICE_TITLES: Record<string, string> = {
   reRecognitionCancelled: tr("noticeLabels.noticeTitlesReRecognitionCancelled"),
   reRecognitionDone: tr("noticeLabels.noticeTitlesReRecognitionDone"),
   reRecognitionFailed: tr("noticeLabels.noticeTitlesReRecognitionFailed"),
+  chunkNotHeard: tr("noticeLabels.noticeTitlesChunkNotHeard"),
   reRecognitionRejected: tr("noticeLabels.noticeTitlesReRecognitionRejected"),
   splitRecognitionFailed: tr("noticeLabels.noticeTitlesSplitRecognitionFailed"),
   boundaryNotRecognized: tr("noticeLabels.noticeTitlesBoundaryNotRecognized"),

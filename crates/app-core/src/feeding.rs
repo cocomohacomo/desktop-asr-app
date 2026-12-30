@@ -94,15 +94,20 @@ pub(crate) fn supply(
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
 ) -> Result<Damage, String> {
-    let input = if let RecognitionInput::Continued { seconds, rest } = input {
+    let (input, muted) = if let RecognitionInput::Continued {
+        seconds,
+        rest,
+        muted,
+    } = input
+    {
         recognizer.new_session_at(*seconds)?;
-        rest.as_ref()
+        (rest.as_ref(), muted.as_slice())
     } else {
         recognizer.new_session()?;
-        input
+        (input, [].as_slice())
     };
     let RecognitionInput::Joined(parts) = input else {
-        return supply_part(recognizer, input, 0, meeting, proceed, progress);
+        return supply_part(recognizer, (input, muted), 0, meeting, proceed, progress);
     };
     let (done, stopped) = (Cell::new(0), Cell::new(false));
     let mut damage = Damage::default();
@@ -111,7 +116,7 @@ pub(crate) fn supply(
         let gap = if index == 0 { 0 } else { GAP_SECONDS };
         let part = supply_part(
             recognizer,
-            part,
+            (part, &[]),
             gap,
             meeting,
             &mut |length| {
@@ -132,10 +137,22 @@ pub(crate) fn supply(
     Ok(damage)
 }
 
-/// 続きの指定の無い 1 つの入力を、`gap` 秒の無音の後に渡す。
+/// `at` フレームから始まる `samples` のうち、`muted` の範囲を無音にする。
+fn mute(samples: &mut [f32], channels: usize, at: u64, muted: &[(u64, u64)]) {
+    let index = |frame: u64| {
+        let frame = usize::try_from(frame.saturating_sub(at)).unwrap_or(usize::MAX);
+        frame.saturating_mul(channels).min(samples.len())
+    };
+    let ranges: Vec<_> = muted.iter().map(|&(a, b)| index(a)..index(b)).collect();
+    for range in ranges {
+        samples[range].fill(0.0);
+    }
+}
+
+/// 続きの指定の無い 1 つの入力を、`gap` 秒の無音の後に渡す。`muted` は入力の先頭からのフレーム。
 fn supply_part(
     recognizer: &dyn Recognizer,
-    input: &RecognitionInput,
+    (input, muted): (&RecognitionInput, &[(u64, u64)]),
     gap: usize,
     meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
@@ -156,7 +173,9 @@ fn supply_part(
                 if !proceed(Duration::from_secs_f64(seconds)) {
                     break;
                 }
-                recognizer.feed(piece.to_vec())?;
+                let mut samples = piece.to_vec();
+                mute(&mut samples, 1, done, muted);
+                recognizer.feed(samples)?;
                 done += piece.len() as u64;
                 progress(done);
             }
@@ -165,7 +184,7 @@ fn supply_part(
         RecognitionInput::File(source) => supply_file(
             recognizer,
             (source, gap),
-            (0, u64::MAX),
+            (0, u64::MAX, muted),
             meeting,
             proceed,
             progress,
@@ -173,7 +192,7 @@ fn supply_part(
         RecognitionInput::FileRange { source, start, end } => supply_file(
             recognizer,
             (source, gap),
-            (*start, *end),
+            (*start, *end, muted),
             meeting,
             proceed,
             progress,
@@ -185,7 +204,7 @@ fn supply_part(
 fn supply_file(
     recognizer: &dyn Recognizer,
     (source, gap): (&AudioSource, usize),
-    (start, end): (u64, u64),
+    (start, end, muted): (u64, u64, &[(u64, u64)]),
     meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
@@ -231,6 +250,8 @@ fn supply_file(
         if n == 0 {
             break;
         }
+        let channels = usize::from(reader.channels());
+        mute(&mut raw, channels, position - start, muted);
         position += n as u64;
         feeder.feed(recognizer, &raw)?;
         progress(position - start);
@@ -454,6 +475,14 @@ mod tests {
         AudioSource::file(path)
     }
 
+    #[test]
+    fn 本文のある所だけを無音にする() {
+        // 2 チャンネルの 10〜15 フレーム目。12 フレーム目までと、14 フレーム目からを消す。
+        let mut samples = [1.0_f32; 10];
+        mute(&mut samples, 2, 10, &[(3, 12), (14, 99), (0, 5)]);
+        assert_eq!(samples, [0., 0., 0., 0., 1., 1., 1., 1., 0., 0.]);
+    }
+
     /// 通し・範囲・続きのどれでも、入力の最後の端数まで 1 サンプルも残さず渡す。
     #[test]
     fn どの入力でも最後のサンプルまで渡す() {
@@ -468,6 +497,7 @@ mod tests {
         let continued = RecognitionInput::Continued {
             seconds: 0.0,
             rest: Box::new(range(44_100, 145_530)),
+            muted: Vec::new(),
         };
         for (input, expected, frames) in [
             (samples, 52_801, 52_801),

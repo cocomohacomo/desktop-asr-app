@@ -117,9 +117,17 @@ export function ProjectInfoPanel({
     // 自分の送った値が戻っただけなら、続けて打っている分を消さない。
     if (echo >= 0) echoes.current.splice(0, echo + 1);
     if (echo >= 0 || incoming === sent.current) return;
-    window.clearTimeout(timer.current);
+    const next = JSON.parse(incoming) as ProjectMetadataView;
+    const { recordedAt, recordedEndAt } = next;
+    const before = JSON.parse(sent.current) as ProjectMetadataView;
     sent.current = incoming;
-    setDraft(JSON.parse(incoming) as ProjectMetadataView);
+    // 録音の開始・終了で時刻だけが入ったときは、続けて打っている分を消さない。
+    if (serialized({ ...before, recordedAt, recordedEndAt }) === incoming) {
+      setDraft({ ...latest.current, recordedAt, recordedEndAt });
+      return;
+    }
+    window.clearTimeout(timer.current);
+    setDraft(next);
   }, [incoming]);
 
   const set = <K extends keyof ProjectMetadataView>(key: K, value: ProjectMetadataView[K]) => {
@@ -210,6 +218,25 @@ export function ProjectInfoPanel({
                   : tr("projectInfoPanel.text5")}
               </span>
             )}
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>{tr("projectMetadata.recordedEnd")}</span>
+            <span className={styles.inline}>
+              <input
+                className={styles.input}
+                data-recorded-end-at=""
+                value={draft.recordedEndAt?.replace("T", " ") ?? ""}
+                placeholder={tr("projectInfoPanel.placeholder2")}
+                disabled={readOnly}
+                maxLength={META_LINE_MAX + 20}
+                onChange={(e) => set("recordedEndAt", e.target.value)}
+              />
+              {!readOnly && (
+                <Button onClick={() => set("recordedEndAt", localTimestamp(new Date()))}>
+                  {tr("projectInfoPanel.text3")}
+                </Button>
+              )}
+            </span>
           </label>
           <LineField
             label={tr("common.location")}

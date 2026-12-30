@@ -12,8 +12,10 @@ use contract::{
 };
 use domain::{JobId, SampleRate};
 use messages::tr;
+use std::time::SystemTime;
 
 use crate::core::Core;
+use crate::project_metadata::local_time;
 use crate::recognition::{ActiveJob, AudioTrack};
 
 /// 録音の段階。
@@ -47,9 +49,17 @@ pub struct RecordingSession {
     pub job: Option<JobId>,
     /// Web会議（マイクと PC の音を左右に分けて録る）。
     pub meeting: bool,
+    /// 終わった時刻（止める操作をした・音源を使えなくなったとき）。
+    pub ended: Option<SystemTime>,
 }
 
 impl RecordingSession {
+    /// 止める。残りの書き込みと認識を待つ間は、録音の時刻に入れない。
+    fn stopping(&mut self) {
+        self.phase = RecordingPhase::Stopping;
+        self.ended.get_or_insert_with(SystemTime::now);
+    }
+
     pub(crate) fn info(&self) -> AudioInfo {
         AudioInfo {
             sample_rate: self.sample_rate,
@@ -135,9 +145,12 @@ impl Core {
             phase: RecordingPhase::Recording,
             auto_resume: None,
             job: job.map(|j| j.id),
+            ended: None,
         });
+        // 文書情報の録音開始時刻（タイムラインの録音時刻の表示にも使う）。
+        self.fill_recorded_times(Some(local_time(SystemTime::now())), None);
         events.extend(self.audio_snapshot());
-        events.push(self.status_event());
+        events.extend([self.status_event(), self.project_event()]);
         Ok((job, events))
     }
 
@@ -145,7 +158,7 @@ impl Core {
     pub fn stop_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
         match &mut self.recording {
             Some(session) if session.phase != RecordingPhase::Stopping => {
-                session.phase = RecordingPhase::Stopping;
+                session.stopping();
                 (CommandResult::Accepted, vec![self.status_event()])
             }
             Some(_) => (CommandResult::Accepted, Vec::new()),
@@ -350,7 +363,7 @@ impl Core {
         let Some(session) = &mut self.recording else {
             return Vec::new();
         };
-        session.phase = RecordingPhase::Stopping;
+        session.stopping();
         vec![
             self.status_event(),
             CoreEvent::Notice {
@@ -402,7 +415,7 @@ impl Core {
         let Some(session) = &mut self.recording else {
             return Vec::new();
         };
-        session.phase = RecordingPhase::Stopping;
+        session.stopping();
         let rate = session.sample_rate;
         vec![
             self.status_event(),
@@ -423,6 +436,8 @@ impl Core {
             return Vec::new();
         };
         let meeting = session.meeting;
+        let ended = session.ended.unwrap_or_else(SystemTime::now);
+        self.fill_recorded_times(None, Some(local_time(ended)));
         let track = AudioTrack {
             source: audio::AudioSource::file(session.path),
             sample_rate: audio.format.sample_rate,
@@ -589,6 +604,15 @@ mod tests {
             meeting: false,
         };
         let (_, events) = core.begin_recording(start, false).unwrap();
+        let times = |core: &Core| {
+            let m = &core.project.metadata;
+            (m.recorded_at.clone(), m.recorded_end_at.clone())
+        };
+        let (Some(begun), None) = times(&core) else {
+            panic!("{:?}", times(&core))
+        };
+        assert!(events.iter().any(|e| matches!(e,
+            contract::CoreEvent::ProjectChanged { project } if project.metadata.recorded_at.as_ref() == Some(&begun))));
         let audio = snapshot_audio(&events).expect("録音の音声");
         assert_eq!((audio.sample_rate, audio.channels), (48_000, 2));
         assert_eq!(
@@ -608,6 +632,11 @@ mod tests {
             gaps: Vec::new(),
         };
         let events = core.recording_stopped(&recorded);
+        // 終了時刻も入る（音声の長さからは数えない）。
+        let (Some(start), Some(end)) = times(&core) else {
+            panic!("{:?}", times(&core))
+        };
+        assert!(start == begun && end >= begun && end.len() == "2026-12-30T10:00:00".len());
         let audio = snapshot_audio(&events).expect("停止後の音声");
         assert_eq!(audio.total_samples.0, 48_000 * 70);
         assert_eq!(core.view().audio, Some(audio));
