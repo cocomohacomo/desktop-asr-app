@@ -84,10 +84,10 @@ describe("taskbarStatus", () => {
     expect(taskbarStatus(recording("starting"), 0, RATE, null).progress).toBe("indeterminate");
   });
 
-  it("一時停止中は止めた時間を出し、黄の印にする", () => {
+  it("休止中は止めた時間を出し、黄の印にする", () => {
     expect(taskbarStatus(recording("paused"), 75 * RATE, RATE, null)).toEqual({
-      label: "⏸ 一時停止 01:15",
-      minimizedLabel: "一時停止 01:15",
+      label: "⏸ 休止 01:15",
+      minimizedLabel: "休止 01:15",
       progress: "paused",
       value: 100,
     });

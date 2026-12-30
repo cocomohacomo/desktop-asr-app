@@ -38,14 +38,14 @@ impl EnrollQuality {
             problems.push(tr!(
                 "appEnrollQuality.problems",
                 voiced_seconds = format_args!("{:.1}", self.voiced_seconds),
-                MIN_VOICED_SECONDS = format_args!("{:.0}", MIN_VOICED_SECONDS)
+                min_voiced_seconds = format_args!("{:.0}", MIN_VOICED_SECONDS)
             ));
         }
         if self.snr_db < MIN_SNR_DB {
             problems.push(tr!(
                 "appEnrollQuality.problems2",
                 max = format_args!("{:.0}", self.snr_db.max(0.0)),
-                MIN_SNR_DB = format_args!("{:.0}", MIN_SNR_DB)
+                min_snr_db = format_args!("{:.0}", MIN_SNR_DB)
             ));
         }
         if self.clipped_ratio > MAX_CLIPPED_RATIO {

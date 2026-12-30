@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryPanel.module.css";
+import { DICTIONARY_TEXT_MAX } from "../app/limits.ts";
 import { tr } from "../i18n.ts";
 
 /** 一度に並べる語の数（多い辞書でも画面を重くしない。続きは絞り込みか辞書の画面で見る）。 */
@@ -76,11 +77,11 @@ export function DictionaryPanel({
       >
         <label className={styles.field}>
           <span>{tr("dictionaryPanel.text3")}</span>
-          <input ref={termRef} value={term} maxLength={64} onChange={(e) => setTerm(e.target.value)} />
+          <input ref={termRef} value={term} maxLength={DICTIONARY_TEXT_MAX} onChange={(e) => setTerm(e.target.value)} />
         </label>
         <label className={styles.field}>
           <span>{tr("dictionaryPanel.text4")}</span>
-          <input value={alias} maxLength={64} onChange={(e) => setAlias(e.target.value)} />
+          <input value={alias} maxLength={DICTIONARY_TEXT_MAX} onChange={(e) => setAlias(e.target.value)} />
         </label>
         {error && (
           <p className={styles.error} role="alert">

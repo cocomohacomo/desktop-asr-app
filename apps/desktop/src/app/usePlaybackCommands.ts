@@ -4,6 +4,7 @@ import { hasLoopPoints, nextLoopMode } from "./playbackMode.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import type { StreamStore } from "./useStreamVisuals.ts";
+import { RATE_MAX, RATE_MIN, RATE_STEP, VOLUME_STEP_PERCENT } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /** 再生・頭出し・ループの操作。 */
@@ -140,11 +141,11 @@ export function usePlaybackCommands({
     session.notify(next === 1 ? tr("usePlaybackCommands.toggleSlowPlaybackNotify") : tr("usePlaybackCommands.toggleSlowPlaybackNotify2", { next }));
   };
   const stepRate = (step: -1 | 1) => {
-    const next = Math.round((session.playback?.rate ?? 1) * 10 + step) / 10;
-    void session.run({ type: "SetRate", rate: Math.min(5, Math.max(0.5, next)) });
+    const next = Number(((session.playback?.rate ?? 1) + step * RATE_STEP).toFixed(1));
+    void session.run({ type: "SetRate", rate: Math.min(RATE_MAX, Math.max(RATE_MIN, next)) });
   };
   const stepVolume = (step: -1 | 1) => {
-    const next = Math.round((session.playback?.volume ?? 1) * 20 + step) / 20;
+    const next = (Math.round(((session.playback?.volume ?? 1) * 100) / VOLUME_STEP_PERCENT) + step) * VOLUME_STEP_PERCENT / 100;
     void session.run({ type: "SetVolume", volume: Math.min(1, Math.max(0, next)) });
   };
   // 設定（「編集と再生」）で選んだときだけ、打ち込むあいだ再生を止める。
@@ -180,6 +181,7 @@ export function usePlaybackCommands({
     toggleLoopFromCaret,
     togglePlayFromCaret,
     togglePlay,
+    loopMode: session.playback?.loopMode ?? "off",
     seekBy,
     setLoopPoint,
     toggleSlowPlayback,

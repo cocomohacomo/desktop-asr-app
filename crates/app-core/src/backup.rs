@@ -21,10 +21,14 @@ use crate::core::Core;
 
 /// 自動バックアップの既定の周期（分, 16.19.14）。
 pub const DEFAULT_BACKUP_MINUTES: u32 = 30;
+/// バックアップの周期と、自動保存の間隔に選べる範囲（分）。どちらも [`MINUTES_STEP`] 分単位。
+pub const BACKUP_RANGE: std::ops::RangeInclusive<u32> = 10..=60;
+pub const AUTOSAVE_RANGE: std::ops::RangeInclusive<u32> = 10..=120;
+pub const MINUTES_STEP: u32 = 10;
 
 /// 設定できる周期（分）。
 pub fn valid_backup_minutes(minutes: u32) -> bool {
-    (10..=60).contains(&minutes) && minutes % 10 == 0
+    BACKUP_RANGE.contains(&minutes) && minutes % MINUTES_STEP == 0
 }
 
 fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
@@ -84,7 +88,7 @@ impl BackupState {
 
 /// 自動保存の間隔として受け付ける値（10〜120 分の 10 分単位）。
 pub fn valid_autosave_minutes(minutes: u32) -> bool {
-    (10..=120).contains(&minutes) && minutes % 10 == 0
+    AUTOSAVE_RANGE.contains(&minutes) && minutes % MINUTES_STEP == 0
 }
 
 /// 残った保存の一時ファイル。
@@ -157,7 +161,12 @@ impl Core {
             return (
                 rejected(
                     RejectCode::InvalidSetting,
-                    tr!("appBackup.setBackupInterval"),
+                    tr!(
+                        "appBackup.setBackupInterval",
+                        min = BACKUP_RANGE.start(),
+                        max = BACKUP_RANGE.end(),
+                        step = MINUTES_STEP
+                    ),
                 ),
                 Vec::new(),
             );
@@ -176,7 +185,12 @@ impl Core {
             return (
                 rejected(
                     RejectCode::InvalidSetting,
-                    tr!("appBackup.setAutosaveInterval"),
+                    tr!(
+                        "appBackup.setAutosaveInterval",
+                        min = AUTOSAVE_RANGE.start(),
+                        max = AUTOSAVE_RANGE.end(),
+                        step = MINUTES_STEP
+                    ),
                 ),
                 Vec::new(),
             );

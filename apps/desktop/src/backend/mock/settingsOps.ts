@@ -840,7 +840,7 @@ export function handleSettingsCommand(
           type: "Notice",
           level: "info",
           code: "audioExported",
-          message: `音声を書き出しました: ${command.path}`,
+          message: `音声をエクスポートしました: ${command.path}`,
         },
       ]);
     }, 300);
@@ -853,7 +853,7 @@ export function handleSettingsCommand(
         type: "Notice",
         level: "info",
         code: "settingsExported",
-        message: `設定を書き出しました: ${command.path}`,
+        message: `設定をエクスポートしました: ${command.path}`,
       },
     ]);
     return { status: "accepted" };
@@ -865,7 +865,7 @@ export function handleSettingsCommand(
         type: "Notice",
         level: "info",
         code: "keyBindingsExported",
-        message: `キーの割り当てを書き出しました: ${command.path}`,
+        message: `キーの割り当てをエクスポートしました: ${command.path}`,
       },
     ]);
     return { status: "accepted" };

@@ -11,6 +11,9 @@ use messages::tr;
 use crate::core::{Core, Outcome, reject};
 use crate::speakers::SpeakerOp;
 
+/// 切り取った後に残す音声の、いちばん短い長さ（ミリ秒）。
+const MIN_KEPT_MS: u64 = 500;
+
 fn trim_pending() -> &'static str {
     tr!("appTrim.trimPending")
 }
@@ -66,10 +69,17 @@ impl Core {
         let after = match keep {
             None => None,
             Some(SampleSpan { start, end }) => {
-                let shortest = u64::from(audio.sample_rate / 2).max(1);
+                let shortest = (u64::from(audio.sample_rate) * MIN_KEPT_MS / 1000).max(1);
                 let range = SampleRange::new(start.0, end.0.min(audio.frames));
                 let Some(range) = range.filter(|r| r.len() >= shortest) else {
-                    return reject(RejectCode::NoValidTime, tr!("appTrim.trimAudio3"));
+                    return reject(
+                        RejectCode::NoValidTime,
+                        tr!(
+                            "appTrim.trimAudio3",
+                            seconds =
+                                format_args!("{}.{}", MIN_KEPT_MS / 1000, MIN_KEPT_MS % 1000 / 100)
+                        ),
+                    );
                 };
                 (range.len() < audio.frames).then_some(range)
             }

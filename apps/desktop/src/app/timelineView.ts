@@ -13,6 +13,7 @@ import type {
 import { loadPref, savePref } from "./localPref.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
 import { tr } from "../i18n.ts";
+import { BOUNDARY_FINE_MS, CHUNK_EDGE_MS } from "./limits.ts";
 
 /**
  * 縦タイムライン（v3.0, 波形ビューの代わり）の計算。
@@ -216,7 +217,7 @@ export function timelineBoundaryStep(
   pps: number,
   repeats: number,
 ): number {
-  const base = Math.max(Math.round(rate * 0.01), Math.round((rate / pps) * 2));
+  const base = Math.max(fineBoundaryStep(rate), Math.round((rate / pps) * 2));
   const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
   return base * factor;
 }
@@ -299,7 +300,7 @@ export function chunkIndexAt(chunks: readonly Span[], position: number): number 
 /** キーで端を動かす 1 回分（サンプル）。50 ms から、押し続けると速くなる。 */
 export function chunkEdgeStep(rate: number, repeats: number): number {
   const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
-  return Math.round(rate * 0.05) * factor;
+  return Math.round((rate * CHUNK_EDGE_MS) / 1000) * factor;
 }
 
 /** 動かせる境界を時刻順に並べる（同じ時刻ならチャンク境界が先）。 */
@@ -472,5 +473,5 @@ export function boundaryKeyAction(
 
 /** 細かく動かすときの 1 回分（10 ms）。 */
 export function fineBoundaryStep(rate: number): number {
-  return Math.max(1, Math.round(rate * 0.01));
+  return Math.max(1, Math.round((rate * BOUNDARY_FINE_MS) / 1000));
 }

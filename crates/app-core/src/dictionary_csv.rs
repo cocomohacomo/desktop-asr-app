@@ -16,6 +16,14 @@ use store::Term;
 /// 読み込む CSV の大きさの上限。
 pub const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
 
+/// 大きすぎる CSV を断る文。
+pub(crate) fn too_large() -> String {
+    tr!(
+        "appDictionaryCsv.readPath2",
+        max = MAX_CSV_BYTES / 1024 / 1024
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
     Term,
@@ -56,7 +64,7 @@ pub fn read_path(path: &Path) -> Result<String, String> {
         .map_err(|e| tr!("appDictionaryCsv.readPath", e = e))?
         .len();
     if size > MAX_CSV_BYTES {
-        return Err(tr!("appDictionaryCsv.readPath2").into());
+        return Err(too_large());
     }
     let bytes = std::fs::read(path).map_err(|e| tr!("appDictionaryCsv.readPath3", e = e))?;
     decode(&bytes)

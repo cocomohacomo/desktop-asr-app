@@ -10,7 +10,7 @@ describe("noticeGuide", () => {
     const g = noticeGuide("saveFailed", "error");
     expect(g?.impact).toBeTruthy();
     expect(g?.preserved).toMatch("保存済み");
-    expect(g?.next).toMatch("別名");
+    expect(g?.next).toMatch("名前を付けて保存");
   });
 
   it("未知のエラーは汎用の説明で、データの状態を断言しない", () => {

@@ -116,7 +116,7 @@ export function DictionaryCsvActions({
         aria-label={tr("dictionaryDialogs.dictionaryCsvActionsLabel2", { name: dictionary.name })}
         onClick={onExport}
       >
-        {tr("common.exportOut")}
+        {tr("common.export")}
       </Button>
       <Button aria-label={tr("dictionaryDialogs.dictionaryCsvActionsLabel3", { name: dictionary.name })} onClick={() => input.current?.click()}>
         {tr("dictionaryDialogs.dictionaryCsvActionsText4")}

@@ -123,6 +123,7 @@ export function EditorCommandMenu({
         currentSpeaker={current}
         readOnly={locked}
         playing={playback.playing}
+        loopMode={playback.loopMode}
         showSpeakers={showSpeakers}
         voiceprintBlocker={
           single

@@ -1,4 +1,5 @@
 import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
+import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -43,14 +44,14 @@ export interface ShortcutHint {
 const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
   ["playFromCaret", tr("shortcutContext.playFromCaretSpaceHints")],
   ["togglePlayback", tr("shortcutContext.togglePlaybackSpaceHints")],
-  ["seekBack", tr("shortcutContext.seekBackSpaceHints")],
-  ["seekForward", tr("shortcutContext.seekForwardSpaceHints")],
+  ["seekBack", tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS })],
+  ["seekForward", tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS })],
   ["chunkEndEarlier", tr("shortcutContext.chunkEndEarlierSpaceHints")],
   ["chunkEndLater", tr("shortcutContext.chunkEndLaterSpaceHints")],
   ["chunkStartEarlier", tr("shortcutContext.chunkStartEarlierSpaceHints")],
   ["chunkStartLater", tr("shortcutContext.chunkStartLaterSpaceHints")],
-  ["slower", tr("shortcutContext.slowerSpaceHints")],
-  ["faster", tr("shortcutContext.fasterSpaceHints")],
+  ["slower", tr("shortcutContext.slowerSpaceHints", { step: RATE_STEP })],
+  ["faster", tr("shortcutContext.fasterSpaceHints", { step: RATE_STEP })],
   ["slowPlayback", tr("shortcutContext.slowPlaybackSpaceHints")],
   ["cyclePlaybackMode", tr("shortcutContext.cyclePlaybackModeSpaceHints")],
   ["setLoopA", tr("shortcutContext.setLoopASpaceHints")],
@@ -113,7 +114,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
     case "boundary":
       return [
         ...pair(["boundaryEarlier", "boundaryLater"], tr("shortcutContext.boundaryPair")),
-        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], tr("shortcutContext.boundaryPair2")),
+        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], tr("shortcutContext.boundaryPair2", { ms: BOUNDARY_FINE_MS })),
         ...pair(["boundaryPrev", "boundaryNext"], tr("shortcutContext.boundaryPair3")),
         ...pair(["boundaryPrevChunk", "boundaryNextChunk"], tr("shortcutContext.boundaryPair4")),
         ...k("boundaryCommit", tr("shortcutContext.boundaryBoundaryCommitK")),

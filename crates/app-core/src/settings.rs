@@ -1367,7 +1367,7 @@ impl Core {
             CsvSource::Path { path } => crate::dictionary_csv::read_path(Path::new(path)),
             CsvSource::Text { text } => {
                 if text.len() as u64 > crate::dictionary_csv::MAX_CSV_BYTES {
-                    Err(tr!("appSettings.importDictionaryCsv").into())
+                    Err(crate::dictionary_csv::too_large())
                 } else {
                     Ok(text.clone())
                 }

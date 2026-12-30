@@ -24,9 +24,12 @@ import { IconButton } from "./IconButton.tsx";
 import { commandLabel } from "./menuCommands.ts";
 import { MenuItems, PopoverButton, type MenuItem } from "./PopoverButton.tsx";
 import styles from "./PlayerBar.module.css";
+import { RATE_MAX, RATE_MIN, RATE_STEP, SEEK_SECONDS } from "../app/limits.ts";
 import { tr } from "../i18n.ts";
 
-const RATES = Array.from({ length: 46 }, (_, index) => Number((0.5 + index * 0.1).toFixed(1)));
+const RATES = Array.from({ length: Math.round((RATE_MAX - RATE_MIN) / RATE_STEP) + 1 }, (_, index) =>
+  Number((RATE_MIN + index * RATE_STEP).toFixed(1)),
+);
 
 /** 再生の位置と全体の長さ（毎フレーム変わるのはここだけ）。 */
 function PlaybackTime({ store, total, rate }: { store: StreamStore; total: number; rate: number }) {
@@ -112,7 +115,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekBack") && (
           <IconButton
             icon={RotateCcw}
-            label={commandLabel(tr("playerBar.withKey"), key("seekBack"))}
+            label={commandLabel(tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS }), key("seekBack"))}
             tip={tr("playerBar.tip")}
             disabled={disabled}
             onClick={() => onAction("seekBack")}
@@ -136,7 +139,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekForward") && (
           <IconButton
             icon={RotateCw}
-            label={commandLabel(tr("playerBar.withKey2"), key("seekForward"))}
+            label={commandLabel(tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS }), key("seekForward"))}
             tip={tr("playerBar.tip4")}
             disabled={disabled}
             onClick={() => onAction("seekForward")}

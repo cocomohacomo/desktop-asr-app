@@ -231,7 +231,7 @@ export function handleProjectCommand(
         code: "Locked",
         message:
           bundle.project.readOnly +
-          " 別名で保存すると編集できます。",
+          " 名前を付けて保存すると編集できます。",
       };
     }
     if (!bundle.project.path) {
@@ -391,7 +391,7 @@ export function handleProjectCommand(
       return {
         status: "rejected",
         code: "Locked",
-        message: bundle.project.readOnly + " 編集するには別名で保存してください。",
+        message: bundle.project.readOnly + " 編集するには名前を付けて保存してください。",
       };
     }
     const checked = tidyMetadata(command.metadata);

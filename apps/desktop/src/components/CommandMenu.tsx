@@ -1,4 +1,4 @@
-import type { DocumentView } from "@desktop-asr/contract";
+import type { DocumentView, LoopMode } from "@desktop-asr/contract";
 import { useMemo, useState, type ReactNode } from "react";
 import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import { areAdjacent } from "../app/paragraphJoin.ts";
@@ -6,6 +6,7 @@ import { halfWidthDigits } from "../app/speakerRename.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
+import { LOOP_LABEL } from "../app/playbackMode.ts";
 import { tr } from "../i18n.ts";
 
 export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
@@ -21,6 +22,8 @@ export interface CommandMenuProps {
   currentSpeaker: string | null | "mixed";
   readOnly: boolean;
   playing: boolean;
+  /** 今のくり返しのしかた（「ここから再生」の名前に出す）。 */
+  loopMode: LoopMode;
   showSpeakers: boolean;
   /** 声紋登録できない理由（できるなら null）。 */
   voiceprintBlocker: string | null;
@@ -317,7 +320,10 @@ export function CommandMenu(props: CommandMenuProps) {
     {
       key: "play",
       section: tr("common.segment"),
-      label: props.playing ? tr("commandMenu.playLabel") : tr("commandMenu.playLabel2"),
+      label: props.playing ? tr("commandMenu.playLabel")
+        : props.loopMode === "off"
+          ? tr("commandMenu.playLabel2")
+          : tr("commandMenu.playLoopLabel", { loop: LOOP_LABEL[props.loopMode] }),
       text: tr("commandMenu.playText"),
       hint: props.keys.playback,
       disabled: noAudio || noTarget,

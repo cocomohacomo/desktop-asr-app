@@ -589,7 +589,7 @@ fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件
     });
     assert_eq!(result, CommandResult::Accepted);
     let (records, ..) = history(&mut core, Some(sid(2)));
-    assert_eq!(records[0].label, "発話結合");
+    assert_eq!(records[0].label, "セグメント結合");
     let gone = records[0]
         .segments
         .iter()

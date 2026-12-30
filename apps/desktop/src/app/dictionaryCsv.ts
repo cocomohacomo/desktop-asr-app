@@ -1,4 +1,5 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
+import { CSV_MAX_MB, DICTIONARY_TEXT_MAX } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -9,8 +10,7 @@ import { tr } from "../i18n.ts";
 
 export const CSV_HEADER = [tr("common.term"), tr("dictionaryCsv.csvHeader"), tr("common.aliases"), tr("common.category"), tr("dictionaryCsv.csvHeader2")] as const;
 
-const MAX_CSV_BYTES = 16 * 1024 * 1024;
-const MAX_TEXT_CHARS = 64;
+const MAX_CSV_BYTES = CSV_MAX_MB * 1024 * 1024;
 const MAX_ALIASES = 16;
 const MAX_BOOST = 10;
 const KANA = /^[\u3041-\u3096\u309D-\u309F\u30A1-\u30FA\u30FC-\u30FF]+$/u;
@@ -19,7 +19,7 @@ const KANA = /^[\u3041-\u3096\u309D-\u309F\u30A1-\u30FA\u30FC-\u30FF]+$/u;
 export function dictionaryTermProblem(term: DictionaryTerm): string | null {
   const checkText = (value: string, label: string): string | null => {
     if (!value.trim()) return tr("dictionaryCsv.dictionaryTermProblemCheckText", { label });
-    if (Array.from(value).length > MAX_TEXT_CHARS) return tr("dictionaryCsv.dictionaryTermProblemCheckText2", { label, maxTextChars: MAX_TEXT_CHARS });
+    if (Array.from(value).length > DICTIONARY_TEXT_MAX) return tr("dictionaryCsv.dictionaryTermProblemCheckText2", { label, maxTextChars: DICTIONARY_TEXT_MAX });
     if (/\p{Cc}/u.test(value)) return tr("dictionaryCsv.dictionaryTermProblemCheckText3", { label });
     return null;
   };
@@ -120,7 +120,7 @@ const HEADERS: Record<string, Column> = {
 /** CSV の本文を語にする（コアと同じ規則。Mock・試験用）。規則に合わなければ例外。 */
 export function parseCsvTerms(text: string): DictionaryTerm[] {
   if (new TextEncoder().encode(text).byteLength > MAX_CSV_BYTES) {
-    throw new Error(tr("dictionaryCsv.parseCsvTermsError"));
+    throw new Error(tr("dictionaryCsv.parseCsvTermsError", { max: CSV_MAX_MB }));
   }
   const body = text.replace(/^\ufeff/, "");
   const first = body.split("\n")[0] ?? "";
@@ -202,7 +202,7 @@ export function allCategories(
 
 /** CSV のファイルの中身を文字列にする（UTF-8・BOM 付き UTF-16）。読めなければ例外。 */
 export function decodeCsvBytes(bytes: Uint8Array): string {
-  if (bytes.byteLength > MAX_CSV_BYTES) throw new Error(tr("dictionaryCsv.parseCsvTermsError"));
+  if (bytes.byteLength > MAX_CSV_BYTES) throw new Error(tr("dictionaryCsv.parseCsvTermsError", { max: CSV_MAX_MB }));
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
   try {

@@ -1,4 +1,5 @@
 import type { KeyBinding } from "@desktop-asr/contract";
+import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS, VOLUME_STEP_PERCENT } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -337,13 +338,13 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "seekBack",
-    label: tr("keyboardShortcuts.seekBackLabel"),
+    label: tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS }),
     category: "playback",
     defaults: ["Space+←", "Ctrl+["],
   },
   {
     action: "seekForward",
-    label: tr("keyboardShortcuts.seekForwardLabel"),
+    label: tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS }),
     category: "playback",
     defaults: ["Space+→", "Ctrl+]"],
   },
@@ -403,25 +404,25 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "slower",
-    label: tr("keyboardShortcuts.slowerLabel"),
+    label: tr("keyboardShortcuts.slowerLabel", { step: RATE_STEP }),
     category: "playback",
     defaults: ["Space+,"],
   },
   {
     action: "faster",
-    label: tr("keyboardShortcuts.fasterLabel"),
+    label: tr("keyboardShortcuts.fasterLabel", { step: RATE_STEP }),
     category: "playback",
     defaults: ["Space+."],
   },
   {
     action: "volumeUp",
-    label: tr("keyboardShortcuts.volumeUpLabel"),
+    label: tr("keyboardShortcuts.volumeUpLabel", { step: VOLUME_STEP_PERCENT }),
     category: "playback",
     defaults: ["Space+PageUp"],
   },
   {
     action: "volumeDown",
-    label: tr("keyboardShortcuts.volumeDownLabel"),
+    label: tr("keyboardShortcuts.volumeDownLabel", { step: VOLUME_STEP_PERCENT }),
     category: "playback",
     defaults: ["Space+PageDown"],
   },
@@ -475,8 +476,8 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     [
       ["boundaryEarlier", tr("keyboardShortcuts.boundaryEarlierShortcutActions"), ["↑"]],
       ["boundaryLater", tr("keyboardShortcuts.boundaryLaterShortcutActions"), ["↓"]],
-      ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions"), ["Shift+↑"]],
-      ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions"), ["Shift+↓"]],
+      ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↑"]],
+      ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↓"]],
       ["boundaryPrev", tr("keyboardShortcuts.boundaryPrevShortcutActions"), ["←", "Shift+Tab"]],
       ["boundaryNext", tr("keyboardShortcuts.boundaryNextShortcutActions"), ["→", "Tab"]],
       ["boundaryPrevChunk", tr("keyboardShortcuts.boundaryPrevChunkShortcutActions"), ["Shift+←"]],

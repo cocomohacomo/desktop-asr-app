@@ -95,6 +95,8 @@ jobs:
       - name: Validate portable packaging shell syntax
         run: |
           for f in tools/package/pack-portable-windows.sh tools/package/stage-asr.sh tools/package/stage-asr-windows.sh; do bash -n "$f"; done
+      # 画面の文言がコードに直接書かれず、言語ファイル（locales/ja）と合っていること
+      - run: node tools/check-messages.mjs
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

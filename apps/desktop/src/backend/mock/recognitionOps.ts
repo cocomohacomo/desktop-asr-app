@@ -227,7 +227,7 @@ export function handleRecognitionCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "範囲に発話がありません。",
+        message: "範囲にセグメントがありません。",
       };
     }
     const jobId = id("j", bundle.nextJobSerial);

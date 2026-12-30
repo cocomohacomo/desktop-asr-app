@@ -89,6 +89,7 @@ import { useSpeakerCommands } from "./useSpeakerCommands.ts";
 import { trimCommands } from "./trimCommands.ts";
 import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
+import { SEEK_SECONDS } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 export interface MainEditorProps {
@@ -882,7 +883,7 @@ export function MainEditor({
         return;
       case "seekBack":
       case "seekForward":
-        playback.seekBy(action === "seekBack" ? -3 : 3);
+        playback.seekBy(action === "seekBack" ? -SEEK_SECONDS : SEEK_SECONDS);
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {

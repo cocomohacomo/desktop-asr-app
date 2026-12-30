@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
 import {
+  DEFAULT_UI_PREFS,
   BODY_SIZE_MAX,
   BODY_SIZE_MIN,
   ICON_SIZES,
@@ -76,6 +77,7 @@ import type { SettingsPathKind } from "../app/pathKinds.ts";
 import { exportDisplaySettings } from "../app/displayPrefs.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
+import { AUTOSAVE_MAX_MINUTES, BACKUP_MAX_MINUTES, BACKUP_MIN_MINUTES, MINUTES_STEP } from "../app/limits.ts";
 import { tr } from "../i18n.ts";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -403,7 +405,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label={tr("asrSettingsPane.bodySizeLabel")}
           htmlFor="body-size"
-          desc={tr("asrSettingsPane.bodySizeDesc")}
+          desc={tr("asrSettingsPane.bodySizeDesc", { size: DEFAULT_UI_PREFS.bodySize })}
           control={
             <span className={styles.unitInput}>
               <input
@@ -793,7 +795,7 @@ function FileTransferRow({
               })
             }
           >
-            {tr("common.exportOut")}
+            {tr("common.export")}
           </Button>
           <Button
             disabled={!askPath}
@@ -1882,7 +1884,7 @@ function SaveSettings({
             }}
           >
             <option value="">{tr("asrSettingsPane.autosaveMinutesText")}</option>
-            {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
+            {Array.from({ length: AUTOSAVE_MAX_MINUTES / MINUTES_STEP }, (_, i) => (i + 1) * MINUTES_STEP).map((m) => (
               <option key={m} value={m}>
                 {tr("asrSettingsPane.autosaveMinutesText2", { m })}
               </option>
@@ -1893,15 +1895,20 @@ function SaveSettings({
       <Row
         label={tr("asrSettingsPane.backupMinutesLabel")}
         htmlFor="backup-minutes"
-        desc={tr("asrSettingsPane.backupMinutesDesc")}
+        desc={tr("asrSettingsPane.backupMinutesDesc", {
+          min: BACKUP_MIN_MINUTES,
+          max: BACKUP_MAX_MINUTES,
+          step: MINUTES_STEP,
+        })}
         control={
           <span className={styles.unitInput}>
             <input
               id="backup-minutes"
               className={styles.number}
               type="number"
-              min={10}
-              step={10}
+              min={BACKUP_MIN_MINUTES}
+              max={BACKUP_MAX_MINUTES}
+              step={MINUTES_STEP}
               value={shown}
               onChange={(e) => setIntervalDraft(e.target.value)}
               onBlur={commitInterval}

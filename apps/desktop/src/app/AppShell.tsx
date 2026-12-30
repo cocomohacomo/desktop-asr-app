@@ -49,6 +49,7 @@ import { ReservationDialog } from "../components/ReservationDialog.tsx";
 import { formatWhen, rescueName, saveSettled } from "./reservation.ts";
 import { useReservation } from "./useReservation.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
+import { PASSPHRASE_MIN } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 export interface AppShellProps {
@@ -988,7 +989,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           body={
             prompt.purpose === "restore"
               ? tr("appShell.body5")
-              : tr("appShell.body6")
+              : tr("appShell.body6", { min: PASSPHRASE_MIN })
           }
           label={tr("appShell.label")}
           allowEmpty

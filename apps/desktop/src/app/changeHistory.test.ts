@@ -14,15 +14,15 @@ describe("変更履歴", () => {
       {
         at: "2026-12-18T05:01:00Z",
         author: "鈴木",
-        label: "発話結合",
+        label: "セグメント結合",
         segments: [{ segmentId: "s2", before: "消える" }],
         omitted: 0,
       },
     ]);
-    expect(csv.startsWith("\uFEFF日時,編集者,操作,発話ID,変更前,変更後\r\n")).toBe(true);
+    expect(csv.startsWith("\uFEFF日時,編集者,操作,セグメントID,変更前,変更後\r\n")).toBe(true);
     expect(csv).toContain(',佐藤,本文編集,s1,"あ""い","う,え"\r\n');
-    expect(csv).toContain("（ほか 2 件の発話は省略）");
-    expect(csv).toContain(",鈴木,発話結合,s2,消える,\r\n");
+    expect(csv).toContain("（ほか 2 件のセグメントは省略）");
+    expect(csv).toContain(",鈴木,セグメント結合,s2,消える,\r\n");
   });
 
   it("CSV の編集者名と本文を数式インジェクションから保護する", () => {

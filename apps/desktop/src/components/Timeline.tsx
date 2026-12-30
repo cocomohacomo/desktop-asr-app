@@ -57,6 +57,7 @@ import {
   visibleRange,
 } from "../app/timelineView.ts";
 import { headingLine } from "../app/transcriptExport.ts";
+import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
 import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
@@ -64,6 +65,7 @@ import { IconButton } from "./IconButton.tsx";
 import { MenuItems } from "./PopoverButton.tsx";
 import { TimelineTrim } from "./TimelineTrim.tsx";
 import styles from "./Timeline.module.css";
+import { BOUNDARY_FINE_MS, CHUNK_EDGE_MS } from "../app/limits.ts";
 import { tr } from "../i18n.ts";
 
 /** 時刻の数字の右の幅（px）: 目盛りの印 6 + 帯 12 + 右の余白 7。 */
@@ -712,7 +714,7 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  tr("timeline.buttonTitle3", { label, precise: formatPrecise(at, rate), value: boundaryKeys && tr("timeline.buttonTitle2", { boundaryKeys }), boundaryCommit: bindings.boundaryCommit[0] ?? "Enter" })
+                  tr("timeline.buttonTitle3", { label, precise: formatPrecise(at, rate), value: boundaryKeys && tr("timeline.buttonTitle2", { boundaryKeys }), boundaryCommit: bindings.boundaryCommit[0] ? tr("timeline.buttonTitleCommit", { key: bindings.boundaryCommit[0] }) : "" })
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
                 onFocus={() => setFocused(key)}
@@ -817,8 +819,14 @@ export function Timeline({
             <span className={styles.guideDelta}>{formatDelta(edgeDraft.to - edgeDraft.at, rate)}</span>
           </p>
           <dl className={styles.guideKeys}>
-            <dt>↑ ↓</dt>
-            <dd>{tr("timeline.text4")}</dd>
+            <GuideKeys
+              actions={
+                edgeDraft.edge === "start"
+                  ? ["chunkStartEarlier", "chunkStartLater"]
+                  : ["chunkEndEarlier", "chunkEndLater"]
+              }
+              text={tr("timeline.text4", { ms: CHUNK_EDGE_MS })}
+            />
             <dt>{tr("timeline.text5")}</dt>
             <dd>{tr("timeline.text6")}</dd>
             <dt>Esc</dt>
@@ -982,6 +990,19 @@ function useNarrowWindow(): boolean {
   return narrow;
 }
 
+/** 案内の 1 行。キーは今の割り当てを出す（割り当てが無い操作は行ごと出さない）。 */
+function GuideKeys({ actions, text }: { actions: readonly ShortcutAction[]; text: string }) {
+  const bindings = useContext(ShortcutBindingsContext);
+  const keys = actions.flatMap((action) => bindings[action][0] ?? []);
+  if (keys.length === 0) return null;
+  return (
+    <>
+      <dt>{keys.join(" ")}</dt>
+      <dd>{text}</dd>
+    </>
+  );
+}
+
 /**
  * 境界を選んでいるあいだの案内（本文の上に重ねる）。どの境界か・動かした量・使えるキーを示す。
  */
@@ -1019,12 +1040,20 @@ function BoundaryGuide({
       {(error ?? locked) && <p className={styles.guideError}>{error ?? locked}</p>}
       {boundary && !locked && (
         <dl className={styles.guideKeys}>
-          <dt>↑ ↓</dt>
-          <dd>{tr("timeline.boundaryGuideText")}</dd>
-          <dt>← →</dt>
-          <dd>{tr("timeline.boundaryGuideText2")}</dd>
-          <dt>Enter</dt>
-          <dd>{chunk ? tr("timeline.boundaryGuideText3") : tr("timeline.boundaryGuideText4")}</dd>
+          <GuideKeys actions={["boundaryEarlier", "boundaryLater"]} text={tr("timeline.boundaryGuideText")} />
+          <GuideKeys
+            actions={["boundaryEarlierFine", "boundaryLaterFine"]}
+            text={tr("timeline.boundaryGuideFine", { ms: BOUNDARY_FINE_MS })}
+          />
+          <GuideKeys actions={["boundaryPrev", "boundaryNext"]} text={tr("timeline.boundaryGuideText2")} />
+          <GuideKeys
+            actions={["boundaryPrevChunk", "boundaryNextChunk"]}
+            text={tr("timeline.boundaryGuideChunk")}
+          />
+          <GuideKeys
+            actions={["boundaryCommit"]}
+            text={chunk ? tr("timeline.boundaryGuideText3") : tr("timeline.boundaryGuideText4")}
+          />
           <dt>Esc</dt>
           <dd>{draft ? tr("timeline.boundaryGuideText5") : tr("timeline.boundaryGuideText6")}</dd>
         </dl>

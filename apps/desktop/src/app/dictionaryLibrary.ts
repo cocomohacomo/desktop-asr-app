@@ -1,4 +1,5 @@
 import type { DictionaryView } from "@desktop-asr/contract";
+import { DICTIONARY_TEXT_MAX } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -14,7 +15,7 @@ export function dictionaryNameProblem(
 ): string | null {
   const trimmed = name.trim();
   if (!trimmed) return tr("dictionaryLibrary.dictionaryNameProblem");
-  if (trimmed.length > 64) return tr("dictionaryLibrary.dictionaryNameProblem2");
+  if (trimmed.length > DICTIONARY_TEXT_MAX) return tr("dictionaryLibrary.dictionaryNameProblem2", { max: DICTIONARY_TEXT_MAX });
   const taken = dictionaries.some(
     (d) => d.id !== exceptId && d.name.trim().toLowerCase() === trimmed.toLowerCase(),
   );

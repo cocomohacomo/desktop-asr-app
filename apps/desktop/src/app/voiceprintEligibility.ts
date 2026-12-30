@@ -1,4 +1,5 @@
 import type { SegmentView } from "@desktop-asr/contract";
+import { ENROLL_MAX_SECONDS, ENROLL_MIN_SECONDS, ENROLL_SNR_DB } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 type EnrollSegment = Pick<
@@ -8,7 +9,7 @@ type EnrollSegment = Pick<
 
 /** 声紋登録に使う音声の条件（コアの品質検査と同じ。確認画面に出す）。 */
 export const VOICEPRINT_CONDITIONS =
-  tr("voiceprintEligibility.voiceprintConditions");
+  tr("voiceprintEligibility.voiceprintConditions", { min: ENROLL_MIN_SECONDS, max: ENROLL_MAX_SECONDS, snr: ENROLL_SNR_DB });
 
 /**
  * 選んだ発話から声紋を登録できない理由（登録できるなら `null`）。
@@ -30,8 +31,8 @@ export function voiceprintEnrollBlocker(
     return tr("voiceprintEligibility.voiceprintEnrollBlocker5");
   }
   const seconds = (segment.end - segment.start) / sampleRate;
-  if (seconds < 3) {
-    return tr("voiceprintEligibility.voiceprintEnrollBlocker6", { seconds: seconds.toFixed(1) });
+  if (seconds < ENROLL_MIN_SECONDS) {
+    return tr("voiceprintEligibility.voiceprintEnrollBlocker6", { seconds: seconds.toFixed(1), min: ENROLL_MIN_SECONDS });
   }
   if (new Set(segment.speakerSpans.map((span) => span.speakerId)).size > 1) {
     return tr("voiceprintEligibility.voiceprintEnrollBlocker7");

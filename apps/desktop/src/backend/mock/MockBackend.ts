@@ -236,7 +236,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (current.locked) {
@@ -398,7 +398,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       status: "rejected",
       code: "Locked",
       message:
-        projectBundle.project.readOnly + " 別名で保存すると編集できます。",
+        projectBundle.project.readOnly + " 名前を付けて保存すると編集できます。",
     };
   };
 
@@ -607,7 +607,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
               code: playback.loopMode === "segment" ? "NoTargetSegment" : "InvariantViolation",
               message:
                 playback.loopMode === "segment"
-                  ? "ループする発話がありません。本文にカーソルを置いてください。"
+                  ? "くり返すセグメントがありません。本文にカーソルを置いてください。"
                   : "A-B ループの A と B を両方決めてください。",
             };
           }
@@ -637,7 +637,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             code: command.mode === "segment" ? "NoTargetSegment" : "InvariantViolation",
             message:
               command.mode === "segment"
-                ? "ループする発話がありません。本文にカーソルを置いてください。"
+                ? "くり返すセグメントがありません。本文にカーソルを置いてください。"
                 : "A-B ループの A と B を両方決めてください。",
           };
         }
@@ -691,7 +691,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         const span = segment && loopSpan(command.loopMode);
         if (!segment || !span) {
           playback = before;
-          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+          return { status: "rejected", code: "NoTargetSegment", message: "セグメントが見つかりません。" };
         }
         // 文字ごとの時刻は持たないので、文字の位置で割り振る。
         const { length } = graphemes(segment.text);
@@ -1022,7 +1022,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         const index = document.segments.findIndex((s) => s.id === at.segmentId);
         const segment = document.segments[index];
         if (!segment) {
-          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+          return { status: "rejected", code: "NoTargetSegment", message: "セグメントが見つかりません。" };
         }
         // Mock は文字の時刻を持たないので、等間隔とみなす。
         const length = graphemes(segment.text).length;
@@ -1322,7 +1322,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           level: "warning",
           code: "readOnly",
           message:
-            projectBundle.project.readOnly + " 別名で保存すると編集できます。",
+            projectBundle.project.readOnly + " 名前を付けて保存すると編集できます。",
         });
       }
       emit(openEvents, [handler]);

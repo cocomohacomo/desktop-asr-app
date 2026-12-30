@@ -122,8 +122,8 @@ impl Actor {
                 "audioExported",
                 tr!(
                     "appActorAudioExport.audioExported",
-                    _048_576 = bytes / 1_048_576,
-                    _048_5762 = bytes % 1_048_576 * 10 / 1_048_576,
+                    megabytes = bytes / 1_048_576,
+                    tenths = bytes % 1_048_576 * 10 / 1_048_576,
                     path = done.path.display()
                 ),
             ),

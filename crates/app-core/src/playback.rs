@@ -97,7 +97,7 @@ impl Default for PlaybackState {
 
 type Outcome = (CommandResult, Vec<CoreEvent>, Vec<PlaybackAction>);
 
-fn rejected(code: RejectCode, message: &str) -> Outcome {
+fn rejected(code: RejectCode, message: impl Into<String>) -> Outcome {
     (
         CommandResult::rejected(code, message),
         Vec::new(),
@@ -551,7 +551,11 @@ impl Core {
         if !RATE_RANGE.contains(&rate) {
             return rejected(
                 RejectCode::InvariantViolation,
-                tr!("appPlayback.setPlaybackRate"),
+                tr!(
+                    "appPlayback.setPlaybackRate",
+                    min = format_args!("{:.1}", RATE_RANGE.start()),
+                    max = format_args!("{:.1}", RATE_RANGE.end())
+                ),
             );
         }
         self.playback.rate = rate;

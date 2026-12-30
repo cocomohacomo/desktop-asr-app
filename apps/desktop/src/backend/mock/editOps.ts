@@ -89,7 +89,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "PendingEdit",
-      message: "複数の発話への編集は 1 つの範囲操作で送ってください。",
+      message: "複数のセグメントへの編集は 1 つの範囲操作で送ってください。",
     };
   }
   const from = document.segments.findIndex(
@@ -102,7 +102,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "NoTargetSegment",
-      message: "対象の発話がありません。",
+      message: "対象のセグメントがありません。",
     };
   }
   const targets = document.segments
@@ -371,7 +371,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (segment.locked) {
@@ -398,7 +398,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "SplitAtEdge",
-          message: "発話の端では分割できません。",
+          message: "セグメントの端では分割できません。",
         };
       }
       const split = splitAt(document, segment, offset, mutators);
@@ -422,7 +422,7 @@ export function handleEditCommand(
     );
     commitSegments(
       mutators,
-      breaks ? "改段落" : "発話分割",
+      breaks ? "改段落" : "セグメント分割",
       chunks === document.chunks ? segments : segments.map((s) => withChunkIds(s, chunks)),
       chunks,
     );
@@ -503,7 +503,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "InvariantViolation",
-        message: "結合には 2 件以上の発話が必要です。",
+        message: "結合には 2 件以上のセグメントが必要です。",
       };
     }
     const indices = command.segmentIds.map((sid) =>
@@ -513,7 +513,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     const ordered = [...indices].sort((a, b) => a - b);
@@ -522,7 +522,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "MergeNotAdjacent",
-          message: "隣り合う発話だけ結合できます。",
+          message: "隣り合うセグメントだけ結合できます。",
         };
       }
     }
@@ -570,7 +570,7 @@ export function handleEditCommand(
     );
     const insertAt = ordered[0]!;
     segments.splice(insertAt, 0, merged);
-    mutators.pushHistory("発話結合");
+    mutators.pushHistory("セグメント結合");
     mutators.setDocument({
       ...document,
       segments,
@@ -613,14 +613,14 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "SegmentsNotAdjacent",
-        message: "同じチャンクで続く発話のあいだではないため、境界を動かせません。",
+        message: "同じチャンクで続くセグメントのあいだではないため、境界を動かせません。",
       };
     }
     if (command.to <= boundary.min || command.to >= boundary.max) {
       return {
         status: "rejected",
         code: "NoValidTime",
-        message: "境界は前の発話の始まりと後の発話の終わりの間に置いてください。",
+        message: "境界は前のセグメントの始まりと後のセグメントの終わりの間に置いてください。",
       };
     }
     const index = document.segments.findIndex((s) => s.id === command.segmentId);
@@ -633,7 +633,7 @@ export function handleEditCommand(
     const segments = [...document.segments];
     segments.splice(index, 2, ...moved);
     const baseRevision = document.docRevision;
-    mutators.pushHistory("発話境界の移動");
+    mutators.pushHistory("セグメント境界の移動");
     mutators.setDocument({ ...document, segments, docRevision: baseRevision + 1 });
     mutators.markDirty();
     mutators.emitAll([
@@ -741,7 +741,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     const missing = segmentIds.filter(
@@ -751,7 +751,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (
@@ -808,7 +808,7 @@ export function handleEditCommand(
     const bySegment = new Map<string, typeof command.ops>();
     for (const op of command.ops) {
       if (op.kind === "insert" || op.kind === "paragraphs" || op.range.start.segmentId !== op.range.end.segmentId) {
-        return { status: "rejected", code: "InvariantViolation", message: "置換は発話の中の範囲で指定してください。" };
+        return { status: "rejected", code: "InvariantViolation", message: "置換はセグメントの中の範囲で指定してください。" };
       }
       const list = bySegment.get(op.range.start.segmentId) ?? [];
       list.push(op);
@@ -844,7 +844,7 @@ export function handleEditCommand(
     }
     if (bySegment.size === 0) return { status: "accepted" };
     if ([...bySegment.keys()].some((sid) => !document.segments.some((s) => s.id === sid))) {
-      return { status: "rejected", code: "NoTargetSegment", message: "対象の発話がありません。" };
+      return { status: "rejected", code: "NoTargetSegment", message: "対象のセグメントがありません。" };
     }
     mutators.pushHistory("置換");
     mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
@@ -864,7 +864,7 @@ export function handleEditCommand(
     const ids =
       command.type === "SetSegmentsReviewed" ? command.segmentIds : [command.segmentId];
     if (ids.some((sid) => !document.segments.some((s) => s.id === sid))) {
-      return { status: "rejected", code: "InvariantViolation", message: "発話がありません。" };
+      return { status: "rejected", code: "InvariantViolation", message: "セグメントがありません。" };
     }
     if (document.segments.some((s) => ids.includes(s.id) && s.locked)) {
       return { status: "rejected", code: "Locked", message: "再認識中のため操作できません。" };
@@ -897,8 +897,8 @@ export function handleEditCommand(
       command.type === "SetSegmentNote"
         ? "見出し・メモ"
         : command.reviewed
-          ? "確認済みにする"
-          : "確認済みを外す",
+          ? "校正済みにする"
+          : "校正済みを外す",
     );
     mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
     mutators.markDirty();
