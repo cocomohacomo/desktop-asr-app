@@ -60,6 +60,15 @@ pub enum AudioPayload {
         frames: u64,
         original_name: Option<String>,
     },
+    /// 取り込んだばかりのファイル。動画なら音声だけを取り出して入れ、ほかは [`Self::Original`] と同じ。
+    Imported {
+        source: AudioSource,
+        extension: String,
+        sample_rate: u32,
+        channels: u16,
+        frames: u64,
+        original_name: Option<String>,
+    },
     /// 録音（ジャーナル）を 16 bit の FLAC にして入れる。表せない音なら 32 bit float の WAV にする。
     Recording { source: AudioSource },
     /// 音声の `keep` だけを、録音と同じ形式で入れる（前後の切り取り）。範囲の外の音はどこにも残さない。
@@ -358,10 +367,12 @@ impl AudioPayload {
     /// この音声を書く仕事の大きさ（[`progress`] の単位。調べられなければ 0）。
     pub fn work(&self) -> u64 {
         match self {
-            Self::Original { source, .. } => source.slice.map_or_else(
-                || std::fs::metadata(&source.path).map_or(0, |m| m.len()),
-                |slice| slice.len,
-            ),
+            Self::Original { source, .. } | Self::Imported { source, .. } => {
+                source.slice.map_or_else(
+                    || std::fs::metadata(&source.path).map_or(0, |m| m.len()),
+                    |slice| slice.len,
+                )
+            }
             Self::Recording { source } => audio::open_source(source)
                 .map_or(0, |reader| pcm16_bytes(reader.frames(), reader.channels())),
             Self::Trimmed { source, keep, .. } => audio::open_source(source)
@@ -435,8 +446,68 @@ fn write_wav_within(
     Ok((rate, channels, frames))
 }
 
-/// 原本音声を無圧縮で書く。
-fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> {
+/// 保存先のフォルダに作る、名前の残らない作業用のファイル。強制終了しても OS が片付ける。
+fn scratch_file(target: &Path) -> io::Result<File> {
+    let path = temp_path(target);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let file = options.open(&path)?;
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+/// 動画 `source` の音声だけを作業用のファイルに取り出し、拡張子と一緒に返す（ADR-0003 V-4a）。
+///
+/// 動画でない・取り出せない・小さくならないときは `None`（元のファイルのまま入れる）。
+fn extract_audio(
+    source: &AudioSource,
+    frames: u64,
+    target: &Path,
+) -> VdocResult<Option<(File, &'static str)>> {
+    if !audio::has_video(source).unwrap_or(false) {
+        return Ok(None);
+    }
+    let whole = std::fs::metadata(&source.path).map_or(0, |m| m.len());
+    let failed = io_error(tr!("vdocWrite.extractAudio"));
+    let mut file = scratch_file(target).map_err(&failed)?;
+    let copied = audio::copy_audio(source, frames, &file, &mut progress::advance)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, e.to_string()))?;
+    let extension = if copied {
+        "m4a"
+    } else {
+        // そのまま移せない音声（Vorbis・PCM など）は、復号して録音と同じ形にする。
+        file.set_len(0).map_err(&failed)?;
+        file.seek(SeekFrom::Start(0)).map_err(&failed)?;
+        let mut reader = Clamped(open_reader(source)?);
+        progress::release(whole);
+        progress::reserve(pcm16_bytes(reader.frames(), reader.channels()));
+        let mut out = BufWriter::new(&file);
+        // 壊れていて復号できない動画は、元のまま残す。
+        if !matches!(crate::flac::write(&mut reader, &mut out), Ok(Encoded::Done)) {
+            return Ok(None);
+        }
+        out.flush().map_err(&failed)?;
+        drop(out);
+        "flac"
+    };
+    let size = file.seek(SeekFrom::End(0)).map_err(&failed)?;
+    file.seek(SeekFrom::Start(0)).map_err(&failed)?;
+    if size >= whole {
+        return Ok(None);
+    }
+    progress::reserve(size);
+    Ok(Some((file, extension)))
+}
+
+/// 原本音声を無圧縮で書く。`target` は保存先（作業用のファイルを同じフォルダに作る）。
+fn write_audio(w: &mut Writer, payload: &AudioPayload, target: &Path) -> VdocResult<AudioMeta> {
     Ok(match payload {
         AudioPayload::Original {
             source,
@@ -445,10 +516,25 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
             channels,
             frames,
             original_name,
+        }
+        | AudioPayload::Imported {
+            source,
+            extension,
+            sample_rate,
+            channels,
+            frames,
+            original_name,
         } => {
-            let entry = audio_entry_name(extension);
-            w.put(&entry, Compression::Stored, |out| {
-                copy_original(source, out)
+            let extracted = match payload {
+                AudioPayload::Imported { .. } => extract_audio(source, *frames, target)?,
+                _ => None,
+            };
+            let entry = audio_entry_name(extracted.as_ref().map_or(extension, |(_, e)| e));
+            w.put(&entry, Compression::Stored, |out| match extracted {
+                Some((file, _)) => io::copy(&mut Counted(file), out)
+                    .map(drop)
+                    .map_err(io_error(tr!("vdocWrite.extractAudio"))),
+                None => copy_original(source, out),
             })?;
             AudioMeta {
                 entry,
@@ -613,6 +699,7 @@ fn copy_blobs(
 fn write_container(
     file: File,
     snapshot: &ProjectSnapshot,
+    target: &Path,
 ) -> VdocResult<(File, Manifest, History)> {
     let mut w = Writer {
         zip: ZipWriter::new(BufWriter::new(file)),
@@ -622,7 +709,7 @@ fn write_container(
     let rate = snapshot.document.sample_rate().hertz();
 
     let audio_meta = match &snapshot.audio {
-        Some(payload) => Some(write_audio(&mut w, payload)?),
+        Some(payload) => Some(write_audio(&mut w, payload, target)?),
         None => None,
     };
 
@@ -867,7 +954,7 @@ fn save_with_stage_hook(
         let _ = std::fs::remove_file(&temp);
         e
     };
-    let (file, manifest, history) = write_container(file, snapshot).map_err(|e| {
+    let (file, manifest, history) = write_container(file, snapshot, target).map_err(|e| {
         let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
         cleanup(match crate::storage_error::single_file_limit(written) {
             Some(reason) if e.kind == VdocErrorKind::Io => {

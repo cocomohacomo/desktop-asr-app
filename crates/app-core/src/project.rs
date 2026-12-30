@@ -1404,6 +1404,16 @@ impl Core {
             }
             if is_journal(&source) {
                 AudioPayload::Recording { source }
+            } else if self.project.path.is_none() {
+                // まだ保存していない文書の音声は、取り込んだファイル（動画なら音声だけを入れる）。
+                AudioPayload::Imported {
+                    extension: original_extension(&source),
+                    source,
+                    sample_rate: track.sample_rate,
+                    channels: track.channels,
+                    frames: track.frames,
+                    original_name: self.project.original_name.clone(),
+                }
             } else {
                 AudioPayload::Original {
                     extension: original_extension(&source),

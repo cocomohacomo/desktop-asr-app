@@ -197,7 +197,7 @@ impl MediaSource for Measured {
 }
 
 /// 形式を判別する。長さは、ファイルに書かれているときだけ入る（推定値は入らない）。
-fn probe_format(
+pub(crate) fn probe_format(
     media: Box<dyn MediaSource>,
     extension: Option<&str>,
 ) -> Result<Box<dyn FormatReader>, SymphoniaError> {
@@ -235,7 +235,7 @@ fn probe_format(
     format
 }
 
-fn is_end_of_file(error: &SymphoniaError) -> bool {
+pub(crate) fn is_end_of_file(error: &SymphoniaError) -> bool {
     matches!(error, SymphoniaError::IoError(e) if e.kind() == io::ErrorKind::UnexpectedEof)
 }
 
@@ -515,7 +515,8 @@ impl FileAudio {
                 }
                 Err(e) => return Err(decode_error(tr!("audioReader.decodeNext"), &e)),
             };
-            if packet.track_id != self.track {
+            // 中身の無いパケットは、音声が始まるまでの間を表す（`extract`）。
+            if packet.track_id != self.track || packet.data.is_empty() {
                 continue;
             }
             let at = self.ts_to_frame(packet.pts);
@@ -643,9 +644,11 @@ impl AudioReader for FileAudio {
                     self.note_missing(at, self.frames - at, self.frames - at);
                     self.before = Before::Audio;
                 }
-                if self.counted || self.is_mpeg() {
+                let rounded = at < self.frames && self.frames - at <= u64::from(self.rate) / 50;
+                if self.counted || self.is_mpeg() || rounded {
                     // 数えた長さには、途中で切れた最後のパケットも入る。書かれた長さより早く終わる
-                    // こともある。どちらも無音で長さをそろえる。
+                    // こともある。時刻の刻みの粗い動画から取り出した音声は、丸めの分だけ足りないことがある。
+                    // どれも無音で長さをそろえる。
                     let rest = usize::try_from(self.frames.saturating_sub(at))
                         .unwrap_or(usize::MAX)
                         .min(max - read);
@@ -668,7 +671,7 @@ impl AudioReader for FileAudio {
     }
 }
 
-fn ts_to_frame(ts: Timestamp, time_base: Option<TimeBase>, rate: u32) -> u64 {
+pub(crate) fn ts_to_frame(ts: Timestamp, time_base: Option<TimeBase>, rate: u32) -> u64 {
     let ts = u64::try_from(ts.get()).unwrap_or(0);
     match time_base {
         Some(tb) => {
@@ -830,11 +833,19 @@ impl MediaSource for SliceFile {
 
 /// 読み出し元を開く。
 pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioError> {
-    let Some(slice) = source.slice else {
+    if source.slice.is_none() {
         return open_audio(&source.path);
-    };
+    }
+    open_media(source_media(source)?, source.extension())
+}
+
+/// 読み出し元のバイト列。
+pub(crate) fn source_media(source: &AudioSource) -> Result<Box<dyn MediaSource>, AudioError> {
     let mut file =
         File::open(&source.path).map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?;
+    let Some(slice) = source.slice else {
+        return Ok(Box::new(file));
+    };
     let size = file
         .metadata()
         .map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?
@@ -848,12 +859,11 @@ pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioEr
     }
     file.seek(SeekFrom::Start(slice.offset))
         .map_err(|e| AudioError::io(tr!("audioReader.openSource2"), &e))?;
-    let media = SliceFile {
+    Ok(Box::new(SliceFile {
         file,
         slice,
         position: 0,
-    };
-    open_media(Box::new(media), source.extension())
+    }))
 }
 
 /// 先頭から順に読む（取り込み時の ASR 供給・ハッシュ計算用）。

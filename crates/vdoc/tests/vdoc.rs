@@ -1676,3 +1676,111 @@ fn 数の項目が極端でも異常終了しない() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 取り込んだばかりのファイル `name`（音声の読み取りの試験と同じもの）。
+fn imported(name: &str) -> (AudioSource, AudioPayload) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../audio/tests/fixtures")
+        .join(name);
+    let reader = audio::open_audio(&path).unwrap();
+    let source = AudioSource::file(path);
+    let payload = AudioPayload::Imported {
+        source: source.clone(),
+        extension: source.extension().unwrap().into(),
+        sample_rate: reader.sample_rate(),
+        channels: reader.channels(),
+        frames: reader.frames(),
+        original_name: Some(name.into()),
+    };
+    (source, payload)
+}
+
+fn save_audio(dir: &Path, name: &str, payload: AudioPayload) -> (PathBuf, vdoc::AudioEntry) {
+    let target = dir.join(format!("{name}.vdoc"));
+    let hertz = match &payload {
+        AudioPayload::Imported { sample_rate, .. } | AudioPayload::Original { sample_rate, .. } => {
+            *sample_rate
+        }
+        _ => RATE,
+    };
+    let mut snap = snapshot(Some(payload));
+    snap.document = TranscriptDocument::empty(domain::SampleRate::new(hertz).unwrap());
+    save(&target, &snap).unwrap();
+    let entry = open(&target).unwrap().audio.unwrap();
+    (target, entry)
+}
+
+#[test]
+fn 動画を取り込んだ文書には音声だけが入る() {
+    let dir = dir("video");
+    for (name, extension) in [
+        ("video.mp4", "m4a"),
+        ("video.mkv", "m4a"),
+        ("video-vorbis.webm", "flac"),
+    ] {
+        let (source, payload) = imported(name);
+        let before = std::fs::read(&source.path).unwrap();
+        let (target, entry) = save_audio(&dir, name, payload);
+        assert_eq!(entry.meta.entry, format!("audio/original.{extension}"));
+        assert_eq!(entry.meta.original_name.as_deref(), Some(name));
+        assert!(entry.slice.len * 3 < before.len() as u64 * 2, "{name}");
+        assert_eq!(
+            std::fs::read(&source.path).unwrap(),
+            before,
+            "元の動画はそのまま"
+        );
+
+        let mut video = audio::open_source(&source).unwrap();
+        let mut kept = audio::open_source(&entry.source(&target)).unwrap();
+        assert_eq!(kept.frames(), video.frames());
+        assert_eq!(entry.meta.frames, video.frames());
+        let (a, b) = (
+            audio::read_all(video.as_mut()).unwrap(),
+            audio::read_all(kept.as_mut()).unwrap(),
+        );
+        assert!(
+            a.iter()
+                .zip(&b)
+                .all(|(a, b)| (a - b).abs() <= 1.0 / 32_768.0)
+        );
+    }
+    // 作業用のファイルは残らない。
+    let left = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(left, 3);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 音声だけのファイルと保存済みの動画はバイト列のまま残す() {
+    let dir = dir("video-kept");
+    let (source, payload) = imported("tone.m4a");
+    let (_, entry) = save_audio(&dir, "tone", payload);
+    let sha = |source: &AudioSource| hex(&Sha256::digest(std::fs::read(&source.path).unwrap()));
+    assert_eq!(entry.sha256, sha(&source));
+
+    // 前の版が保存した、動画が丸ごと入った文書。
+    let (source, payload) = imported("video.mp4");
+    let AudioPayload::Imported {
+        source: video,
+        extension,
+        sample_rate,
+        channels,
+        frames,
+        original_name,
+    } = payload
+    else {
+        unreachable!()
+    };
+    let old = AudioPayload::Original {
+        source: video,
+        extension,
+        sample_rate,
+        channels,
+        frames,
+        original_name,
+    };
+    let (_, entry) = save_audio(&dir, "old", old);
+    assert_eq!(entry.meta.entry, "audio/original.mp4");
+    assert_eq!(entry.sha256, sha(&source));
+    std::fs::remove_dir_all(dir).unwrap();
+}
