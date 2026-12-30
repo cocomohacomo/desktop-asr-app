@@ -64,7 +64,8 @@ export type SelectionLoop =
  * - 選択の無い所にカーソルがあり、鳴らしていなければ、セグメントのくり返しに戻す。
  *
  * 同じ選択には 1 度だけ行う（くり返しをやめた後に、描き直しで選択が戻っても入れ直さない）。
- * 返す関数は、Space で鳴らす直前に呼ぶ。選んですぐ押しても、選んだ範囲を鳴らすため。
+ * `settle` は、Space で鳴らす直前に呼ぶ。選んですぐ押しても、選んだ範囲を鳴らすため。
+ * `place` は、タイムライン編集で選んだ区間を A-B にする。
  */
 export function useSelectionLoop({
   backend,
@@ -78,7 +79,10 @@ export function useSelectionLoop({
   enabled: boolean;
   playback: PlaybackView | null;
   run: (command: Command) => Promise<CommandResult>;
-}): () => Promise<SelectionLoop> {
+}): {
+  settle: () => Promise<SelectionLoop>;
+  place: (span: { a: number; b: number }) => Promise<SelectionLoop>;
+} {
   const applied = useRef("");
   /** 選択から置いた A-B。自分で決めた A-B と見分ける。 */
   const placed = useRef<{ a: number; b: number } | null>(null);
@@ -164,8 +168,21 @@ export function useSelectionLoop({
   }, []);
   useEffect(() => schedule.current(), [document, playing]);
 
-  return () => {
-    window.clearTimeout(timer.current);
-    return evaluate.current(true);
+  return {
+    settle: () => {
+      window.clearTimeout(timer.current);
+      return evaluate.current(true);
+    },
+    place: async ({ a, b }) => {
+      const now = latest.current;
+      if (now?.loopMode === "range" && fromSelection() && now.loopA === a && now.loopB === b) return "same";
+      const result = await run({ type: "SetLoopPoints", a, b });
+      if (result.status === "rejected") return "none";
+      placed.current = { a, b };
+      applied.current = "";
+      await run({ type: "SetLoop", mode: "range" });
+      await run({ type: "Seek", position: a });
+      return "placed";
+    },
   };
 }

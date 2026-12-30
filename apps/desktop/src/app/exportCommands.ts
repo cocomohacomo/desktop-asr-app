@@ -138,5 +138,21 @@ export function exportCommands({
     );
   };
 
-  return { exportHistoryCsv, exportTranscript, copyAll, copyWithSpeakers };
+  /** 話者名を付けずに、文字だけをコピーする。 */
+  const copySegments = async (segmentIds: readonly string[]) => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const wanted = new Set(segmentIds);
+    const segments = doc.segments.filter((s) => wanted.has(s.id));
+    copyText(
+      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), doc.audio?.sampleRate ?? 16_000, {
+        speakers: false,
+        timestamps: false,
+        blankLine: getUiPrefs().copy.paragraphGap,
+      }),
+      tr("exportCommands.copySegments"),
+    );
+  };
+
+  return { exportHistoryCsv, exportTranscript, copyAll, copyWithSpeakers, copySegments };
 }

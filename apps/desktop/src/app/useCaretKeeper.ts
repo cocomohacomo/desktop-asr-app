@@ -9,7 +9,7 @@ export const POPUPS =
 /** 押しても文字を打つ所にならない部品。 */
 const CONTROLS =
   'button, label, [role="button"], [role="radio"], [role="switch"], [role="tab"], a, summary';
-const FIELDS = 'input, textarea, select, [contenteditable="true"], [data-boundary-id]';
+const FIELDS = 'input, textarea, select, [contenteditable="true"], [data-timeline-cursor], [data-timeline-edge]';
 
 /**
  * 本文のキャレットを消さない（テキストエディターと同じく、ボタンやメニューを使っても残る）。
@@ -45,6 +45,12 @@ export function useCaretKeeper({
     let timer = 0;
 
     const bring = () => {
+      // タイムライン編集の間は、本文でなくタイムラインのカーソルへ戻す。
+      const cursor = page.querySelector<HTMLElement>("[data-timeline-cursor]");
+      if (cursor) {
+        if (!page.querySelector(POPUPS)) cursor.focus({ preventScroll: true });
+        return;
+      }
       const last = lastSelection.current;
       if (!last || holding.current || page.querySelector(POPUPS)) return;
       const selection = latest.current.carry(last);
@@ -63,7 +69,9 @@ export function useCaretKeeper({
 
     const onMouseDown = (event: MouseEvent) => {
       const { target } = event;
-      if (!(target instanceof Element) || !bodyRef.current?.contains(page.activeElement)) return;
+      if (!(target instanceof Element)) return;
+      const active = page.activeElement;
+      if (!bodyRef.current?.contains(active) && !active?.closest("[data-timeline-cursor]")) return;
       if (target.closest(FIELDS) || target.closest(POPUPS)) return;
       if (target.closest(CONTROLS)) event.preventDefault();
     };

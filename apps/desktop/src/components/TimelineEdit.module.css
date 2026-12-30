@@ -1,0 +1,152 @@
+/* タイムライン編集モード: 選んだ区間と、編集する位置を示すカーソル（本文のカーソルと同じく点滅する）。 */
+.range {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-right: 3px solid var(--accent);
+  background: var(--accent);
+  opacity: 0.16;
+  pointer-events: none;
+}
+
+.gap {
+  background: repeating-linear-gradient(45deg, var(--accent) 0 4px, transparent 4px 8px);
+  opacity: 0.35;
+}
+
+/* 選んだチャンクの端のつまみ（線は出さず、載せたときだけ見せる）。 */
+.edge {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 11px;
+  margin-top: -6px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 3;
+}
+
+.edge:hover::after {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  left: 0;
+  border-top: 2px dashed var(--accent);
+  content: "";
+}
+
+.cursor {
+  --cursor-color: var(--accent);
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  outline: none;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.held {
+  --cursor-color: var(--state-warning);
+}
+
+.line {
+  position: absolute;
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--cursor-color);
+}
+
+.line::before {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  border: 5px solid transparent;
+  border-left: 7px solid var(--cursor-color);
+  content: "";
+}
+
+/* 端をつかんでいる間は太くする。 */
+.held .line {
+  top: -2px;
+  height: 4px;
+}
+
+.cursor:focus .line {
+  animation: blink 1.06s step-end infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor:focus .line {
+    animation: none;
+  }
+}
+
+.time {
+  position: absolute;
+  top: 4px;
+  left: 1px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--cursor-color);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+
+.span {
+  font-family: var(--type-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.delta {
+  font-family: var(--type-mono);
+  color: var(--state-playing);
+}
+
+.keys {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.keys dt {
+  font-family: var(--type-mono);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.keys dd {
+  margin: 0;
+}

@@ -1218,6 +1218,84 @@ pub fn cut_chunk_before(
     document.with_parts(chunks, document.segments().to_vec(), lineage)
 }
 
+/// `at` を鳴らしている所で分ける（ADR-0002 I-27）。
+///
+/// 発話の途中なら、`at` にいちばん近い時刻の文字の前で発話とChunkを分ける（[`split_segment`]）。
+/// 時刻のある文字が無ければ、文字の長さの割合で選び、最後の値を真にする。
+/// 発話の間なら、両側に発話があるChunkだけを `at` で分ける。
+pub fn split_at(
+    document: &TranscriptDocument,
+    at: SamplePosition,
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, bool)> {
+    let segments = document.segments();
+    let covering = segments
+        .iter()
+        .rposition(|s| s.range().start() < at && at < s.range().end());
+    if let Some(index) = covering {
+        let (position, estimated) = nearest_break(document, index, at)?;
+        let split = split_segment(document, position, ids)?;
+        return Ok((split.document, estimated));
+    }
+    let both_sides = |chunk: &Chunk| {
+        let own = |s: &&Arc<Segment>| chunk.range.contains(s.range().start());
+        segments.iter().filter(own).any(|s| s.range().start() < at)
+            && segments.iter().filter(own).any(|s| s.range().start() >= at)
+    };
+    let mut chunks = document.chunks().to_vec();
+    let mut record = LineageRecord {
+        kind: LineageKind::SegmentSplit,
+        source_ids: Vec::new(),
+        result_ids: Vec::new(),
+    };
+    let inside = chunks.iter().any(|c| c.range.contains(at) && both_sides(c));
+    if !inside || !cut_chunk(document, &mut chunks, at, ids, &mut record) {
+        return fail(ErrorKind::SplitAtEdge, tr!("domainStructure.splitAt"));
+    }
+    let mut lineage = document.lineage().to_vec();
+    lineage.push(Arc::new(record));
+    let document = document.with_parts(chunks, segments.to_vec(), lineage)?;
+    Ok((document, false))
+}
+
+/// 発話 `index` の中で、`at` にいちばん近い文字の間。割合で選んだら真も返す。
+fn nearest_break(
+    document: &TranscriptDocument,
+    index: usize,
+    at: SamplePosition,
+) -> DomainResult<(TextPosition, bool)> {
+    let segment = &document.segments()[index];
+    let timed = segment
+        .chars()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(offset, c)| Some((c.alignment?.start.0.abs_diff(at.0), offset)))
+        .min();
+    if let Some((_, offset)) = timed {
+        return Ok((TextPosition::new(segment.id(), offset), false));
+    }
+    // 時刻の無い発話: 分けたときの見積もりの位置（[`estimated_time`]）が `at` に近い所。
+    let range = segment.range();
+    let alike = document.segments().iter().enumerate().filter(|(i, s)| {
+        *i == index
+            || (segment.precision() == TimePrecision::ChunkFallback
+                && s.precision() == TimePrecision::ChunkFallback
+                && s.range() == range)
+    });
+    alike
+        .flat_map(|(i, s)| (1..s.len()).map(move |offset| (i, s.id(), offset)))
+        .filter_map(|(i, id, offset)| {
+            let (time, _) = estimated_time(document, i, offset)?;
+            Some((time.0.abs_diff(at.0), i, offset, id))
+        })
+        .min()
+        .map(|(_, _, offset, id)| (TextPosition::new(id, offset), true))
+        .ok_or_else(|| {
+            crate::error::DomainError::new(ErrorKind::SplitAtEdge, tr!("domainStructure.splitAt"))
+        })
+}
+
 /// 発話の途中の段落の始まり（書記素の位置）を `starts` に差し替える（本文・時刻・話者は変えない）。
 /// 発話の中でない位置は受け付けない。
 pub fn set_paragraph_starts(

@@ -367,7 +367,14 @@ function rerecognition(): Scenario {
 function gaps(): Scenario {
   const base = editing();
   const segments = base.document.segments.filter((_, i) => i !== 1);
-  return { ...base, document: { ...base.document, segments } };
+  // 本物の認識と同じく、チャンクは声のある所だけを覆う。
+  const chunks = base.document.chunks.flatMap((c) => {
+    const inside = segments.filter((s) => c.start <= s.start && s.start < c.end);
+    return inside.length === 0
+      ? []
+      : [{ ...c, start: Math.max(c.start, inside[0]!.start), end: Math.min(c.end, inside.at(-1)!.end) }];
+  });
+  return { ...base, document: { ...base.document, segments, chunks } };
 }
 
 /** APP-17: 残った録音あり。 */

@@ -678,6 +678,20 @@ impl Core {
                 );
                 notice_estimated(outcome, estimated)
             }
+            Command::SplitAt {
+                base_doc_revision,
+                at,
+            } => {
+                let mut estimated = false;
+                let outcome =
+                    self.edit_splitting(*base_doc_revision, tr!("appCore.splitAt"), |doc, ids| {
+                        let (split, guessed) =
+                            structure::split_at(doc, domain::SamplePosition(at.0), ids)?;
+                        estimated = guessed;
+                        Ok(split)
+                    });
+                notice_estimated(outcome, estimated)
+            }
             Command::BreakParagraph {
                 base_doc_revision,
                 at,

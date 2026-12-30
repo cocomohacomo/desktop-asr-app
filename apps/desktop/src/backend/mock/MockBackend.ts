@@ -831,6 +831,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
+        command.type === "SplitAt" ||
         command.type === "BreakParagraph" ||
         command.type === "JoinParagraph" ||
         command.type === "MergeSegments" ||
@@ -1055,6 +1056,17 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      if (command.type === "SplitAt") {
+        // Mock は文字の時刻を持たないので、等間隔とみなす。
+        const segment = document.segments.findLast((s) => s.start < command.at && command.at < s.end);
+        const length = segment ? graphemes(segment.text).length : 0;
+        if (!segment || length < 2) {
+          return { status: "rejected", code: "SplitAtEdge", message: "ここには分けられる文字がありません。" };
+        }
+        const share = (command.at - segment.start) / (segment.end - segment.start);
+        const offset = Math.min(length - 1, Math.max(1, Math.round(share * length)));
+        return this.invoke({ ...command, type: "SplitSegment", at: { segmentId: segment.id, offset } });
+      }
       if (command.type === "LocateText") {
         const { at } = command;
         const index = document.segments.findIndex((s) => s.id === at.segmentId);

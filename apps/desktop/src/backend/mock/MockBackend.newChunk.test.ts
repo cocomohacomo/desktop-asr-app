@@ -90,4 +90,18 @@ describe("録音の開始・終了時刻（Mock）", () => {
     await backend.invoke({ type: "StopRecording" });
     expect(metadata()?.recordedEndAt).toBe("2020-01-01T10:00:00");
   });
+
+  it("再生している位置で分け、文字の無い所では断る", async () => {
+    const { backend, document } = await opened();
+    const before = await document();
+    const first = before.segments[0]!;
+    const at = Math.round((first.start + first.end) / 2);
+    const split = { type: "SplitAt", baseDocRevision: before.docRevision, at } as const;
+    expect(await backend.invoke(split)).toMatchObject({ status: "accepted" });
+    const after = await document();
+    expect(after.segments).toHaveLength(before.segments.length + 1);
+    expect(after.segments[0]!.text + after.segments[1]!.text).toBe(first.text);
+    const empty = { ...split, baseDocRevision: after.docRevision, at: gapsOf(before)[0]!.start + 1 };
+    expect(await backend.invoke(empty)).toMatchObject({ status: "rejected", code: "SplitAtEdge" });
+  });
 });

@@ -1192,6 +1192,7 @@ impl Core {
         let blocked = match command {
             Command::CommitSegmentEdit { .. }
             | Command::SplitSegment { .. }
+            | Command::SplitAt { .. }
             | Command::BreakParagraph { .. }
             | Command::JoinParagraph { .. }
             | Command::MergeSegments { .. }

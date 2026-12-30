@@ -166,6 +166,55 @@ fn 発話に掛かる_短い_空の_古い指定は拒否する() {
     assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
 }
 
+fn split(core: &mut Core, seconds: f64) -> CommandResult {
+    core.execute(&Command::SplitAt {
+        base_doc_revision: core.revision(),
+        at: at(seconds),
+    })
+    .0
+}
+
+#[test]
+fn 鳴らしている位置にいちばん近い文字の間で分ける() {
+    let mut core = core();
+    let before = core.document().clone();
+    // 文字は 0.5 秒ごと。1.3 秒は「え」（1.5 秒）に近い。
+    assert_eq!(split(&mut core, 1.3), CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あいう", "え", "かきくけ"]);
+    let right = core.document().segments()[1].range().start();
+    assert_eq!(right.0, at(1.5).0);
+    assert!(
+        core.document()
+            .chunks()
+            .iter()
+            .any(|c| c.range.start() == right)
+    );
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().segments(), before.segments());
+    assert_eq!(core.document().chunks(), before.chunks());
+    // 発話の始まりのすぐ後でも、空の発話は作らない。
+    assert_eq!(split(&mut core, 0.05), CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あ", "いうえ", "かきくけ"]);
+}
+
+#[test]
+fn 文字の無い所は分けない() {
+    let mut core = core();
+    for seconds in [6.0, 0.0, 19.0] {
+        let rejected = split(&mut core, seconds);
+        assert_eq!(code(&rejected), Some(RejectCode::SplitAtEdge), "{seconds}");
+    }
+    assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
+}
+
+#[test]
+fn 時刻の無い文字は長さの割合で分ける() {
+    let mut core = core();
+    typed(&mut core, 5.0, 7.0, "はくしゅ");
+    assert_eq!(split(&mut core, 6.1), CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あいうえ", "はく", "しゅ", "かきくけ"]);
+}
+
 #[test]
 fn 隣に接する範囲にも作れる() {
     let mut core = core();

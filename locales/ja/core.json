@@ -327,6 +327,7 @@
     "executeCommand5": "校正済みを外す",
     "executeCommand6": "見出し・メモ",
     "executeCommand7": "セグメント分割",
+    "splitAt": "再生している位置で分割",
     "executeCommand8": "セグメント結合",
     "executeCommand9": "セグメント境界の移動",
     "executeCommand10": "チャンク結合",
@@ -1056,6 +1057,7 @@
     "segmentNew4": "書記素クラスタの境界が崩れる文字列は確定できません（結合文字等が隣接文字と結合します）。"
   },
   "domainStructure": {
+    "splitAt": "ここには分けられる文字がありません。文字のある所を再生して選んでください。",
     "splitSegment": "セグメントの先頭・末尾では分割できません（空セグメントを作らない）。",
     "splitSegment2": "このセグメントは音の長さが足りないため、ここでは分けられません。",
     "mergeSegments": "結合には2つ以上のセグメントが必要です。",

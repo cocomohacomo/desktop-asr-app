@@ -5,14 +5,15 @@ import { tr } from "../i18n.ts";
 
 /**
  * ショートカットの表示（画面下, v3.0）で出す、いまフォーカスのある場所でよく使うキー。
- * 場所は `data-shortcut-context`（メニュー・名前欄・検索バー）、境界のつまみ、本文から決める。
+ * 場所は `data-shortcut-context`（メニュー・名前欄・検索バー）、タイムラインのカーソル、本文から決める。
  */
-export type ShortcutContext = "text" | "range" | "name" | "boundary" | "find" | "menu" | "space" | "general";
+export type ShortcutContext = "text" | "range" | "name" | "timeline" | "boundary" | "find" | "menu" | "space" | "general";
 
 export const CONTEXT_LABEL: Record<ShortcutContext, string> = {
   text: tr("common.body"),
   range: tr("shortcutContext.contextLabelRange"),
   name: tr("shortcutContext.contextLabelName"),
+  timeline: tr("shortcutContext.contextLabelTimeline"),
   boundary: tr("shortcutContext.contextLabelBoundary"),
   find: tr("shortcutContext.contextLabelFind"),
   menu: tr("shortcutContext.contextLabelMenu"),
@@ -29,7 +30,8 @@ export function shortcutContextOf(
   const marked = active?.closest<HTMLElement>("[data-shortcut-context]")?.dataset
     .shortcutContext;
   if (marked === "name" || marked === "find" || marked === "menu") return marked;
-  if (active?.closest("[data-boundary-id]")) return "boundary";
+  const cursor = active?.closest<HTMLElement>("[data-timeline-cursor]");
+  if (cursor) return cursor.dataset.timelineCursor === "edge" ? "boundary" : "timeline";
   if (active?.closest("[data-transcript-body]")) {
     return selection && selection.rangeCount > 0 && !selection.isCollapsed ? "range" : "text";
   }
@@ -53,6 +55,13 @@ const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
   ["chunkEndLater", tr("shortcutContext.chunkEndLaterSpaceHints")],
   ["chunkStartEarlier", tr("shortcutContext.chunkStartEarlierSpaceHints")],
   ["chunkStartLater", tr("shortcutContext.chunkStartLaterSpaceHints")],
+  ["toggleEditMode", tr("shortcutContext.toggleEditModeK")],
+  ["splitAtPlayback", tr("shortcutContext.splitAtPlaybackSpaceHints")],
+  ["recognizeAsChunk", tr("shortcutContext.rangeRecognizeAsChunkK")],
+  ["newChunk", tr("keyboardShortcuts.newChunkLabel")],
+  ["focusBoundary", tr("shortcutContext.textFocusBoundaryK")],
+  ["editNote", tr("keyboardShortcuts.editNoteLabel")],
+  ["assignSpeaker1", tr("shortcutContext.assignSpeakerSpaceHints")],
   ["slower", tr("shortcutContext.slowerSpaceHints", { step: RATE_STEP })],
   ["faster", tr("shortcutContext.fasterSpaceHints", { step: RATE_STEP })],
   ["slowPlayback", tr("shortcutContext.slowPlaybackSpaceHints")],
@@ -92,6 +101,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Shift+Space", tr("shortcutContext.textFixed5")),
         ...k("nextReview", tr("common.nextReview")),
         ...k("focusBoundary", tr("shortcutContext.textFocusBoundaryK")),
+        ...k("toggleEditMode", tr("shortcutContext.toggleEditModeK")),
         ...k("findInText", tr("common.findInText")),
         ...k("undo", tr("common.undo")),
       ];
@@ -114,10 +124,27 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed(tr("shortcutContext.nameFixed2"), tr("shortcutContext.nameFixed3")),
         ...fixed("Esc", tr("shortcutContext.nameEscFixed")),
       ];
+    case "timeline":
+      return [
+        ...pair(["timelinePrev", "timelineNext"], tr("shortcutContext.timelineMove")),
+        ...pair(["timelineExtendPrev", "timelineExtendNext"], tr("shortcutContext.timelineExtend")),
+        ...pair(["timelinePrevGap", "timelineNextGap"], tr("shortcutContext.timelineGap")),
+        ...pair(["timelineEdgeStart", "timelineEdgeEnd"], tr("shortcutContext.timelineEdge")),
+        ...k("timelineOpen", tr("shortcutContext.timelineOpen")),
+        ...k("timelineMerge", tr("keyboardShortcuts.timelineMergeLabel")),
+        ...k("timelineClear", tr("keyboardShortcuts.timelineClearLabel")),
+        ...fixed("Ctrl+A / Ctrl+C", tr("shortcutContext.timelineCopy")),
+        ...k("loopFromCaret", tr("shortcutContext.timelineLoop")),
+        ...k("recognizeAsChunk", tr("shortcutContext.rangeRecognizeAsChunkK")),
+        ...speakers(tr("shortcutContext.rangeSpeakers")),
+        ...k("undo", tr("common.undo")),
+        ...fixed("Esc", tr("shortcutContext.timelineEsc")),
+      ];
     case "boundary":
       return [
         ...pair(["boundaryEarlier", "boundaryLater"], tr("shortcutContext.boundaryPair")),
         ...pair(["boundaryEarlierFine", "boundaryLaterFine"], tr("shortcutContext.boundaryPair2", { ms: BOUNDARY_FINE_MS })),
+        ...pair(["timelineEdgeStart", "timelineEdgeEnd"], tr("shortcutContext.timelineEdge")),
         ...pair(["boundaryPrev", "boundaryNext"], tr("shortcutContext.boundaryPair3")),
         ...pair(["boundaryPrevChunk", "boundaryNextChunk"], tr("shortcutContext.boundaryPair4")),
         ...k("boundaryCommit", tr("shortcutContext.boundaryBoundaryCommitK")),

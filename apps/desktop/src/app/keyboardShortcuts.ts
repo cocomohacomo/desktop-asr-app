@@ -112,6 +112,9 @@ export type ShortcutAction =
   | "toggleTimelineClock"
   | "bodyLarger"
   | "bodySmaller"
+  | "toggleEditMode"
+  | "splitAtPlayback"
+  | TimelineAction
   | BoundaryAction;
 
 /** 話者の割り当て。 */
@@ -136,7 +139,23 @@ export type AppAction =
 
 export type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
-/** 境界を選んでいるときだけの操作。 */
+/** タイムライン編集モードで、チャンクや文字の無い所を選んでいるときだけの操作。 */
+export type TimelineAction =
+  | "timelinePrev"
+  | "timelineNext"
+  | "timelineExtendPrev"
+  | "timelineExtendNext"
+  | "timelinePrevGap"
+  | "timelineNextGap"
+  | "timelineFirst"
+  | "timelineLast"
+  | "timelineEdgeStart"
+  | "timelineEdgeEnd"
+  | "timelineOpen"
+  | "timelineMerge"
+  | "timelineClear";
+
+/** 端をつかんでいるときだけの操作。 */
 export type BoundaryAction =
   | "boundaryEarlier"
   | "boundaryLater"
@@ -162,9 +181,10 @@ export const CATEGORY_LABEL: Record<ShortcutCategory, string> = {
 
 /**
  * 操作が効く場所。`app` はどの画面でも、`editor` は編集画面、`text` は本文、`caret` は本文で文字を
- * 選んでいないとき、`range` は選んでいるとき、`boundary` はタイムラインの境界を選んでいるとき。
+ * 選んでいないとき、`range` は選んでいるとき、`timeline` はタイムライン編集モードで区間を選んでいるとき、
+ * `boundary` はその端をつかんでいるとき。
  */
-export type ShortcutWhen = "app" | "editor" | "text" | "caret" | "range" | "boundary";
+export type ShortcutWhen = "app" | "editor" | "text" | "caret" | "range" | "timeline" | "boundary";
 
 export const WHEN_LABEL: Record<ShortcutWhen, string> = {
   app: tr("keyboardShortcuts.whenLabelApp"),
@@ -172,14 +192,18 @@ export const WHEN_LABEL: Record<ShortcutWhen, string> = {
   text: tr("common.body"),
   caret: tr("keyboardShortcuts.whenLabelCaret"),
   range: tr("keyboardShortcuts.whenLabelRange"),
+  timeline: tr("keyboardShortcuts.whenLabelTimeline"),
   boundary: tr("keyboardShortcuts.whenLabelBoundary"),
 };
+
+/** タイムラインの中だけで効くか（文字を打つ所ではないので、文字だけのキーも割り当てられる）。 */
+const onTimeline = (when: ShortcutWhen) => when === "timeline" || when === "boundary";
 
 /** 2 つの場所の操作が、同時に効くことがあるか。 */
 function overlaps(a: ShortcutWhen, b: ShortcutWhen): boolean {
   const wide = (when: ShortcutWhen) => when === "app" || when === "editor";
   if (a === b || wide(a) || wide(b)) return true;
-  return a !== "boundary" && b !== "boundary" && (a === "text" || b === "text");
+  return !onTimeline(a) && !onTimeline(b) && (a === "text" || b === "text");
 }
 
 export interface ShortcutDefinition {
@@ -203,7 +227,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     when: "app",
   },
   { action: "backToEditor", label: tr("common.backToEditor"), category: "file", defaults: [], when: "app" },
-  { action: "saveAs", label: tr("common.saveAs"), category: "file", defaults: [] },
+  { action: "saveAs", label: tr("common.saveAs"), category: "file", defaults: ["F12"] },
   { action: "openProject", label: tr("common.openProject"), category: "file", defaults: [], when: "app" },
   { action: "newProject", label: tr("keyboardShortcuts.newProjectLabel"), category: "file", defaults: [], when: "app" },
   { action: "importAudio", label: tr("keyboardShortcuts.importAudioLabel"), category: "file", defaults: [], when: "app" },
@@ -240,6 +264,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: tr("common.redo"),
     category: "edit",
     defaults: ["Ctrl+Y", "Ctrl+Shift+Z"],
+  },
+  {
+    action: "toggleEditMode",
+    label: tr("keyboardShortcuts.toggleEditModeLabel"),
+    category: "edit",
+    defaults: ["F6", "Space+Tab"],
   },
   {
     action: "commandMenu",
@@ -281,7 +311,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "editNote",
     label: tr("keyboardShortcuts.editNoteLabel"),
     category: "edit",
-    defaults: ["Alt+N"],
+    defaults: ["Alt+N", "Space+N"],
   },
   {
     action: "copyAll",
@@ -305,10 +335,10 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
       action: `assignSpeaker${n}`,
       label: tr("keyboardShortcuts.shortcutActionsLabel", { n }),
       category: "speaker",
-      defaults: [`Alt+${n}`],
+      defaults: [`Alt+${n}`, `Space+${n}`],
     }),
   ),
-  { action: "unassignSpeaker", label: tr("keyboardShortcuts.unassignSpeakerLabel"), category: "speaker", defaults: ["Alt+0"] },
+  { action: "unassignSpeaker", label: tr("keyboardShortcuts.unassignSpeakerLabel"), category: "speaker", defaults: ["Alt+0", "Space+0"] },
   { action: "manageSpeakers", label: tr("keyboardShortcuts.manageSpeakersLabel"), category: "speaker", defaults: [] },
   { action: "toggleSpeakerNames", label: tr("keyboardShortcuts.toggleSpeakerNamesLabel"), category: "speaker", defaults: [] },
   { action: "enrollVoiceprint", label: tr("keyboardShortcuts.enrollVoiceprintLabel"), category: "speaker", defaults: [] },
@@ -431,19 +461,25 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "focusBoundary",
     label: tr("keyboardShortcuts.focusBoundaryLabel"),
     category: "playback",
-    defaults: ["Alt+B"],
+    defaults: ["Alt+B", "Space+B"],
   },
   {
     action: "newChunk",
     label: tr("keyboardShortcuts.newChunkLabel"),
     category: "playback",
-    defaults: ["Alt+C"],
+    defaults: ["Alt+C", "Space+C"],
   },
   {
     action: "recognizeAsChunk",
     label: tr("keyboardShortcuts.recognizeAsChunkLabel"),
     category: "playback",
-    defaults: ["Alt+R"],
+    defaults: ["Alt+R", "Space+R"],
+  },
+  {
+    action: "splitAtPlayback",
+    label: tr("keyboardShortcuts.splitAtPlaybackLabel"),
+    category: "playback",
+    defaults: ["Space+S"],
   },
   {
     action: "reRecognizeSelection",
@@ -481,12 +517,37 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "clearLoopPoints", label: tr("keyboardShortcuts.clearLoopPointsLabel"), category: "playback", defaults: [] },
   ...(
     [
+      ["timelinePrev", tr("keyboardShortcuts.timelinePrevLabel"), ["↑"]],
+      ["timelineNext", tr("keyboardShortcuts.timelineNextLabel"), ["↓"]],
+      ["timelineExtendPrev", tr("keyboardShortcuts.timelineExtendPrevLabel"), ["Shift+↑"]],
+      ["timelineExtendNext", tr("keyboardShortcuts.timelineExtendNextLabel"), ["Shift+↓"]],
+      ["timelinePrevGap", tr("keyboardShortcuts.timelinePrevGapLabel"), ["Ctrl+↑"]],
+      ["timelineNextGap", tr("keyboardShortcuts.timelineNextGapLabel"), ["Ctrl+↓"]],
+      ["timelineFirst", tr("keyboardShortcuts.timelineFirstLabel"), ["Ctrl+Home"]],
+      ["timelineLast", tr("keyboardShortcuts.timelineLastLabel"), ["Ctrl+End"]],
+      ["timelineEdgeStart", tr("keyboardShortcuts.timelineEdgeStartLabel"), ["←"]],
+      ["timelineEdgeEnd", tr("keyboardShortcuts.timelineEdgeEndLabel"), ["→"]],
+      ["timelineOpen", tr("keyboardShortcuts.timelineOpenLabel"), ["Enter"]],
+      ["timelineMerge", tr("keyboardShortcuts.timelineMergeLabel"), ["Shift+Enter"]],
+      ["timelineClear", tr("keyboardShortcuts.timelineClearLabel"), ["Delete", "Backspace"]],
+    ] as const
+  ).map(
+    ([action, label, defaults]): ShortcutDefinition => ({
+      action,
+      label,
+      category: "playback",
+      defaults,
+      when: "timeline",
+    }),
+  ),
+  ...(
+    [
       ["boundaryEarlier", tr("keyboardShortcuts.boundaryEarlierShortcutActions"), ["↑"]],
       ["boundaryLater", tr("keyboardShortcuts.boundaryLaterShortcutActions"), ["↓"]],
       ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↑"]],
       ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↓"]],
-      ["boundaryPrev", tr("keyboardShortcuts.boundaryPrevShortcutActions"), ["←", "Shift+Tab"]],
-      ["boundaryNext", tr("keyboardShortcuts.boundaryNextShortcutActions"), ["→", "Tab"]],
+      ["boundaryPrev", tr("keyboardShortcuts.boundaryPrevShortcutActions"), ["Shift+Tab"]],
+      ["boundaryNext", tr("keyboardShortcuts.boundaryNextShortcutActions"), ["Tab"]],
       ["boundaryPrevChunk", tr("keyboardShortcuts.boundaryPrevChunkShortcutActions"), ["Shift+←"]],
       ["boundaryNextChunk", tr("keyboardShortcuts.boundaryNextChunkShortcutActions"), ["Shift+→"]],
       ["boundaryCommit", tr("keyboardShortcuts.boundaryCommitShortcutActions"), ["Enter"]],
@@ -538,7 +599,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "shortcutList",
     label: tr("keyboardShortcuts.shortcutListLabel"),
     category: "view",
-    defaults: ["Ctrl+/"],
+    defaults: ["Ctrl+/", "F1"],
   },
   {
     action: "toggleTheme",
@@ -551,7 +612,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "focusMode",
     label: tr("keyboardShortcuts.focusModeLabel"),
     category: "view",
-    defaults: ["Ctrl+Shift+M"],
+    defaults: ["Ctrl+Shift+M", "F11"],
   },
   {
     action: "togglePanel",
@@ -773,18 +834,18 @@ export function bindingProblem(
   const inText = when === "text" || when === "caret" || when === "range";
   const usual = DEFINITIONS.get(action)?.defaults.some((k) => norm(k) === key) ?? false;
   const reserved = RESERVED[key];
-  // 改段落・境界の確定は Enter を使える。既定のキーには、いつでも戻せる。
-  if (reserved && !usual && !(key === "enter" && (inText || when === "boundary"))) {
+  // 改段落・端の確定は Enter を使える。既定のキーには、いつでも戻せる。
+  if (reserved && !usual && !(key === "enter" && (inText || onTimeline(when)))) {
     return { message: tr("keyboardShortcuts.bindingProblemMessage", { combo, reserved }) };
   }
   const parts = key.endsWith("++") ? [...key.slice(0, -2).split("+"), "+"] : key.split("+");
   const space = /^(shift\+)?space(\+|$)/.test(key);
-  if (space && (inText || when === "boundary")) {
+  if (space && (inText || onTimeline(when))) {
     return { message: tr("keyboardShortcuts.bindingProblemMessage2") };
   }
   const ctrl = parts.includes("ctrl");
   const base = parts[parts.length - 1] ?? "";
-  if (!usual && when !== "boundary" && !space && !parts.includes("alt")) {
+  if (!usual && !onTimeline(when) && !space && !parts.includes("alt")) {
     if (EDIT_KEYS.has(base) && !(inText && base === "enter") && (!ctrl || CTRL_EDIT_KEYS.has(base))) {
       return { message: tr("keyboardShortcuts.bindingProblemMessage3", { combo }) };
     }
@@ -935,7 +996,7 @@ export function isRedoableTarget(target: EventTarget | null): boolean {
 }
 
 const BROWSER_KEYS = new Set([
-  "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
+  "f1", "f6", "f11", "f12", "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
   "ctrl+shift+g", "ctrl+p", "ctrl+u", "ctrl+j", "f7", "alt+←", "alt+→",
   "ctrl+=", "ctrl+;", "ctrl++", "ctrl+shift++", "ctrl+-", "ctrl+0",
 ]);

@@ -65,6 +65,16 @@ pub enum Command {
         base_doc_revision: u64,
         at: TextPos,
     },
+    /// 鳴らしている位置 `at` で分ける（ADR-0002 I-27）。発話の途中なら、時刻がいちばん近い文字の前で
+    /// `SplitSegment` と同じように発話と Chunk を分ける。発話の間なら Chunk だけを分ける。
+    /// 両側に文字が残らない位置なら `SplitAtEdge`。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    SplitAt {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        at: SamplePos,
+    },
     /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
     /// 発話の先頭（offset 0）なら分割せず、その発話から新しい段落にする。1 つの Undo 単位。
     /// 時刻が無く分割できない位置では、発話を分けずに `SegmentView.paragraphStarts` へ加える。

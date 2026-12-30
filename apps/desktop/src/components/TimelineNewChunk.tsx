@@ -13,8 +13,10 @@ import {
   fineBoundaryStep,
   formatPrecise,
   timelineBoundaryStep,
+  type BoundaryKeyAction,
 } from "../app/timelineView.ts";
 import { draggedSpan, emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "../app/newChunk.ts";
+import { comboFromEvent, shortcutActionOf } from "../app/keyboardShortcuts.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { keptSpan } from "../app/trim.ts";
 import { tr } from "../i18n.ts";
@@ -97,6 +99,12 @@ export function useNewChunk({
     if (lost) setDraft(null);
   }, [lost]);
 
+  const send = async (made: NewChunkDraft, text: string | null) => {
+    setDraft({ ...made, waiting: true, error: undefined });
+    const problem = await onCreate(made.span, text);
+    if (problem) setDraft((d) => d && { ...d, waiting: false, error: problem });
+  };
+
   return {
     draft,
     /** その時刻に作れるか。 */
@@ -116,6 +124,13 @@ export function useNewChunk({
       const next = firstSpan(gap, Math.min(Math.max(at, gap.start), gap.end), rate);
       setDraft({ gap, span: next, typing: false });
       return next;
+    },
+    /** `at` の空いた所を、範囲を直さずに認識する。 */
+    recognizeAt: (at: number) => {
+      if (blocked) return onProblem(blocked);
+      const gap = gapAt(gaps(), at);
+      if (!gap) return onProblem(tr("timelineNewChunk.notEmpty"));
+      void send({ gap, span: firstSpan(gap, at, rate), typing: false }, null);
     },
     /** `from` から `to` までドラッグで引いた。 */
     drag: (from: number, to: number, done: boolean) => {
@@ -139,10 +154,7 @@ export function useNewChunk({
     type: () => setDraft((d) => d && { ...d, typing: true, error: undefined }),
     cancel: () => setDraft(null),
     create: async (text: string | null) => {
-      if (!draft || draft.waiting) return;
-      setDraft({ ...draft, waiting: true, error: undefined });
-      const problem = await onCreate(draft.span, text);
-      if (problem) setDraft((d) => d && { ...d, waiting: false, error: problem });
+      if (draft && !draft.waiting) await send(draft, text);
     },
   };
 }
@@ -240,9 +252,7 @@ export function NewChunkPanel({
   if (!draft || draft.dragging) return null;
   const { span, error, waiting } = draft;
   const keys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
-  const sides = [...bindings.boundaryPrev, ...bindings.boundaryNext]
-    .filter((key) => !key.endsWith("Tab"))
-    .join(" ");
+  const sides = [...bindings.timelineEdgeStart, ...bindings.timelineEdgeEnd].join(" ");
   return (
     <div
       ref={panel}
@@ -336,7 +346,11 @@ export function useNewChunkKeys(
   return (event: KeyboardEvent<HTMLElement>, edge: Edge) => {
     // Tab では、つまみとボタンを順に移る（端の切り替えには使わない）。
     if (event.key === "Tab") return;
-    const action = boundaryKeyAction(event.nativeEvent, bindings);
+    const side = shortcutActionOf(comboFromEvent(event.nativeEvent), bindings, ["timeline"]);
+    const action: BoundaryKeyAction | null =
+      side === "timelineEdgeStart" || side === "timelineEdgeEnd"
+        ? { type: "go", direction: side === "timelineEdgeStart" ? "prev" : "next", chunkOnly: false }
+        : boundaryKeyAction(event.nativeEvent, bindings);
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();

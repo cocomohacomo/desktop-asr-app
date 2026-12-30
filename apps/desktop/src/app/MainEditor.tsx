@@ -33,6 +33,7 @@ import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
+import type { TimelineSelection } from "../components/TimelineEdit.tsx";
 import { StopRecordingDialog } from "../components/StopRecordingDialog.tsx";
 import { TrimBar } from "../components/TrimBar.tsx";
 import { FindBar } from "../components/FindBar.tsx";
@@ -70,6 +71,8 @@ import {
   type AppAction,
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
+import type { EditMode } from "./timelineEdit.ts";
+import { graphemes } from "./textOffsets.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
 import { carriedSegment, useReplacements } from "./carriedCaret.ts";
 import { useSelectionLoop } from "./useSelectionLoop.ts";
@@ -199,6 +202,26 @@ export function MainEditor({
   );
   const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
   const timelineApi = useRef<TimelineApi | null>(null);
+  /** 編集する対象（本文の文字か、タイムラインの区間）。 */
+  const [editMode, setEditMode] = useState<EditMode>("segment");
+  const editModeRef = useRef(editMode);
+  const changeEditMode = (next: EditMode) => {
+    if (editModeRef.current === next) return;
+    if (next === "timeline") leaveText();
+    else setSelectedSegments(new Set());
+    editModeRef.current = next;
+    setEditMode(next);
+  };
+  const changeMode = useRef(changeEditMode);
+  changeMode.current = changeEditMode;
+  // 本文を押した・本文へ移る操作をしたら、セグメント編集に戻す。
+  useEffect(() => {
+    const onFocus = (event: FocusEvent) => {
+      if ((event.target as Element).closest?.("[data-transcript-body]")) changeMode.current("segment");
+    };
+    window.document.addEventListener("focusin", onFocus);
+    return () => window.document.removeEventListener("focusin", onFocus);
+  }, []);
   /** キャレット位置のコマンドメニュー（Ctrl+Space）。 */
   const [caretMenu, setCaretMenu] = useState<{
     x: number;
@@ -309,7 +332,12 @@ export function MainEditor({
   const [editingDraft, setEditingDraft] = useState(false);
   /** 本文の選択・履歴の操作（Transcript が渡す）。 */
   const textApi = useRef<TranscriptApi | null>(null);
-  const runHistory = (direction: HistoryDirection) => textApi.current?.history(direction);
+  const runHistory = (direction: HistoryDirection) => {
+    // タイムライン編集では、本文へカーソルを移さない。
+    if (editModeRef.current === "timeline") {
+      void session.run({ type: direction === "undo" ? "Undo" : "Redo" });
+    } else textApi.current?.history(direction);
+  };
   /** 打っている途中の文字を文書へ入れる。断られたら false。 */
   const commitDrafts = async () => (await commitDraftsRef.current?.()) ?? true;
   /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
@@ -420,8 +448,10 @@ export function MainEditor({
           : "saved";
   const segments = session.document?.segments ?? [];
   // ---- ショートカットの対象と操作（段階 7）----
-  /** 対象の発話: 本文の範囲選択 → 段落名で選んだ発話 → キャレットの発話。 */
+  /** 対象の発話: タイムライン編集で選んだチャンク → 本文の範囲選択 → 段落名で選んだ発話 → キャレットの発話。 */
   const targetSegmentIds = (): string[] => {
+    const inTimeline = timelineApi.current?.selection();
+    if (inTimeline) return inTimeline.segmentIds;
     const selection = window.getSelection();
     if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
       const range = selection.getRangeAt(0);
@@ -460,7 +490,11 @@ export function MainEditor({
   });
   const playback = usePlaybackCommands({
     session,
-    loopSelection,
+    loopSelection: async () => {
+      const span = timelineApi.current?.selection();
+      return span ? loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) }) : loopSelection.settle();
+    },
+    timelineSpan: () => timelineApi.current?.selection() ?? null,
     stream,
     segments,
     activeSegmentId,
@@ -526,6 +560,10 @@ export function MainEditor({
     leftAt.current = textApi.current?.selection() ?? textApi.current?.lastSelection() ?? null;
   };
   const returnToText = (segmentId: string | null) => {
+    if (editModeRef.current === "timeline") {
+      window.setTimeout(() => timelineApi.current?.focusCursor());
+      return;
+    }
     const selection = leftAt.current ?? textApi.current?.lastSelection();
     leftAt.current = null;
     if (selection) {
@@ -539,7 +577,8 @@ export function MainEditor({
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
     savedRange.current = textApi.current?.selection() ?? null;
-    let rect = range?.getBoundingClientRect();
+    const cursor = window.document.querySelector("[data-timeline-cursor]");
+    let rect = (at ? null : cursor)?.getBoundingClientRect() ?? range?.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
       const host = activeSegmentId
         ? window.document.getElementById(`segment-${activeSegmentId}`)
@@ -562,6 +601,10 @@ export function MainEditor({
   const resumeText = () => {
     const range = savedRange.current;
     savedRange.current = null;
+    if (editModeRef.current === "timeline") {
+      window.setTimeout(() => timelineApi.current?.focusCursor());
+      return;
+    }
     queueMicrotask(() => {
       if (range) textApi.current?.select(range, false);
     });
@@ -595,7 +638,59 @@ export function MainEditor({
     });
   };
 
+  // ---- タイムライン編集で選んだ区間への操作 ----
+  const onTimelineText = (command: Extract<Command, { baseDocRevision: number }>) => {
+    if (locked) return session.notify(tr("common.cannotEditNow"));
+    void runOnText(command);
+  };
+  const lengthOf = (segmentId: string) =>
+    graphemes(latestDocument.current?.segments.find((s) => s.id === segmentId)?.text ?? "").length;
+  const clearChunks = ({ segmentIds }: TimelineSelection) =>
+    onTimelineText({
+      type: "CommitSegmentEdit",
+      baseDocRevision: 0,
+      ops: segmentIds.map((segmentId) => ({
+        kind: "delete",
+        range: { start: { segmentId, offset: 0 }, end: { segmentId, offset: lengthOf(segmentId) } },
+      })),
+    });
+  const recognizeChunks = ({ segmentIds }: TimelineSelection) => {
+    const [first, last] = [segmentIds[0], segmentIds.at(-1)];
+    if (!first || !last) return timelineApi.current?.openNewChunk();
+    onTimelineText({
+      type: "ExtractChunk",
+      baseDocRevision: 0,
+      from: { segmentId: first, offset: 0 },
+      to: { segmentId: last, offset: lengthOf(last) },
+    });
+  };
+  /** 鳴らしている間に別の区間を選んだら、少し待ってそこへ移る。 */
+  const following = useRef(0);
+  useEffect(() => () => window.clearTimeout(following.current), []);
+  const onSelectUnit = (selection: TimelineSelection) => {
+    setSelectedSegments(new Set(selection.segmentIds));
+    const first = selection.segmentIds[0];
+    if (first) {
+      setActiveSegmentId(first);
+      window.document.getElementById(`segment-${first}`)?.scrollIntoView({ block: "nearest" });
+    }
+    window.clearTimeout(following.current);
+    if (!playing || session.playback?.loopMode !== "range") return;
+    following.current = window.setTimeout(
+      () => void loopSelection.place({ a: Math.round(selection.start), b: Math.round(selection.end) }),
+      250,
+    );
+  };
+  /** 鳴らしている位置（止めていれば、その位置）で分ける。 */
+  const splitAtPlayback = () => {
+    const at = playing ? stream.get().playbackPosition : session.playback?.cue;
+    if (at === null || at === undefined) return session.notify(tr("mainEditor.splitAtPlaybackNotify"));
+    onTimelineText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) });
+  };
+
   const reRecognizeSelection = (mode: SelectionRecognition) => {
+    const inTimeline = timelineApi.current?.selection();
+    if (inTimeline) return recognizeChunks(inTimeline);
     if (!textApi.current?.reRecognizeSelection(mode)) {
       session.notify(tr("mainEditor.reRecognizeSelectionNotify"));
     }
@@ -678,10 +773,31 @@ export function MainEditor({
         if (caretMenu) closeCaretMenu();
         return;
       }
-      // 本文と、タイムラインの境界がそれぞれ受ける。
+      case "toggleEditMode":
+        if (!hasAudio) session.notify(tr("timelineEdit.nothing"));
+        else if (editMode === "timeline") timelineApi.current?.exit();
+        else timelineApi.current?.enter();
+        return;
+      case "splitAtPlayback":
+        splitAtPlayback();
+        return;
+      // 本文と、タイムラインがそれぞれ受ける。
       case "breakParagraph":
       case "splitSpeaker":
       case "mergeSelection":
+      case "timelinePrev":
+      case "timelineNext":
+      case "timelineExtendPrev":
+      case "timelineExtendNext":
+      case "timelinePrevGap":
+      case "timelineNextGap":
+      case "timelineFirst":
+      case "timelineLast":
+      case "timelineEdgeStart":
+      case "timelineEdgeEnd":
+      case "timelineOpen":
+      case "timelineMerge":
+      case "timelineClear":
       case "boundaryEarlier":
       case "boundaryLater":
       case "boundaryEarlierFine":
@@ -900,6 +1016,14 @@ export function MainEditor({
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {
+        if (editMode === "timeline") {
+          const span = timelineApi.current?.step(action === "prevSegmentPlay" ? -1 : 1);
+          if (!span) return;
+          void loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) }).then(() => {
+            if (!playing) void session.run({ type: "SetPlaybackMode", mode: "playing" });
+          });
+          return;
+        }
         const at = segments.findIndex((s) => s.id === activeSegmentId);
         const step = action === "prevSegmentPlay" ? -1 : 1;
         const next =
@@ -1235,6 +1359,21 @@ export function MainEditor({
               recognizing={asrRunning}
               trimBlocked={trimBlocked}
               onTrim={(keep) => void trimTo(keep)}
+              mode={editMode}
+              onModeChange={changeEditMode}
+              playing={playing}
+              onSelectUnit={onSelectUnit}
+              onExitTimeline={(segmentId) => {
+                changeEditMode("segment");
+                if (segmentId) goTo(segmentId);
+                else if (leftAt.current ?? textApi.current?.lastSelection()) returnToText(null);
+                else if (activeSegmentId) goTo(activeSegmentId);
+              }}
+              onMergeSelection={({ segmentIds }) =>
+                onTimelineText({ type: "JoinIntoChunk", baseDocRevision: 0, segmentIds })
+              }
+              onClearSelection={clearChunks}
+              onCopySelection={({ segmentIds }) => void exporting.copySegments(segmentIds)}
               onEnterBoundary={leaveText}
               onExitBoundary={() => {
                 returnToText(activeSegmentId);
@@ -1395,6 +1534,8 @@ export function MainEditor({
           <EditorStatusItems
             store={stream}
             sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+            editMode={editMode}
+            onToggleMode={hasAudio ? () => runShortcut("toggleEditMode") : undefined}
             reviewCount={proofreading.reviewCount}
             proofread={proofreading.proofread}
             state={{

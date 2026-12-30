@@ -68,6 +68,18 @@
   cursor: default;
 }
 
+/* 編集する対象。タイムライン編集の間は、対象が変わっていることを目立たせる。 */
+.mode {
+  color: var(--text-secondary);
+}
+
+.timelineMode {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
 .position {
   font-family: var(--type-mono);
   font-size: var(--type-mono-size);

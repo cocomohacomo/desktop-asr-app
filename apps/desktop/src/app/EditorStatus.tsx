@@ -3,6 +3,7 @@ import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { editorStateLabel } from "./editorState.ts";
 import { formatClock } from "./format.ts";
 import styles from "./MainEditor.module.css";
+import type { EditMode } from "./timelineEdit.ts";
 import { useShortcutHint, useShortcutKeys } from "./shortcutHints.tsx";
 import { segmentAt } from "./playbackMode.ts";
 import { proofPercent } from "./useProofreading.ts";
@@ -56,6 +57,8 @@ export function StreamStatusBar({
 
 /** ステータスバーの右: 要確認・校正の進み・再生位置・編集の状態。 */
 export function EditorStatusItems({
+  editMode,
+  onToggleMode,
   store,
   sampleRate,
   reviewCount,
@@ -64,6 +67,9 @@ export function EditorStatusItems({
   onNextReview,
   onNextUnproofed,
 }: {
+  editMode: EditMode;
+  /** 編集する対象を切り替える（音声が無ければ渡さない）。 */
+  onToggleMode?: () => void;
   store: StreamStore;
   sampleRate: number;
   reviewCount: number;
@@ -74,9 +80,20 @@ export function EditorStatusItems({
 }) {
   const nextKey = useShortcutKeys("nextUnproofed");
   const markKey = useShortcutKeys("toggleProofread");
+  const modeHint = useShortcutHint(tr("editorStatus.modeHint"), "toggleEditMode");
   const reviewHint = useShortcutHint(tr("editorStatus.reviewHintUseShortcutHint"), "nextReview");
   return (
     <>
+      <button
+        type="button"
+        className={[styles.review, styles.mode, editMode === "timeline" ? styles.timelineMode : ""].filter(Boolean).join(" ")}
+        disabled={!onToggleMode}
+        title={modeHint}
+        data-edit-mode={editMode}
+        onClick={onToggleMode}
+      >
+        {editMode === "timeline" ? tr("editorStatus.modeTimeline") : tr("editorStatus.modeSegment")}
+      </button>
       <button
         type="button"
         className={styles.review}

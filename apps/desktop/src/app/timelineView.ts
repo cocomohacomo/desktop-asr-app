@@ -6,7 +6,6 @@ import {
 } from "./keyboardShortcuts.ts";
 import type {
   ChunkEdge,
-  RecognitionLock,
   SegmentView,
   SpeakerView,
 } from "@desktop-asr/contract";
@@ -351,38 +350,6 @@ export function timelineBoundaries(
   return result.sort((a, b) => a.at - b.at || (a.kind === b.kind ? 0 : a.kind === "chunk" ? -1 : 1));
 }
 
-/** その位置にいちばん近い境界のキー。Alt+B で移る先。 */
-export function nearestBoundary(
-  boundaries: readonly TimelineBoundary[],
-  position: number,
-  kind?: TimelineBoundary["kind"],
-): string | null {
-  // 種類を指定したら、その種類があればその中から選ぶ（無ければ全部から）。
-  const pool =
-    kind && boundaries.some((b) => b.kind === kind)
-      ? boundaries.filter((b) => b.kind === kind)
-      : boundaries;
-  let best: { key: string; distance: number } | null = null;
-  for (const boundary of pool) {
-    const distance = Math.abs(boundary.at - position);
-    if (!best || distance < best.distance) best = { key: boundary.key, distance };
-  }
-  return best?.key ?? null;
-}
-
-/** 境界の前後に再認識中の区間が掛かる（境界を動かせない, §16.23.5）。 */
-export function boundaryLockedBy(
-  boundary: TimelineBoundary,
-  locks: readonly RecognitionLock[],
-): boolean {
-  return locks.some((lock) => {
-    const { before, target, after } = lock.window;
-    return [target, before, after].some(
-      (w) => "start" in w && w.start < boundary.max && w.end > boundary.min,
-    );
-  });
-}
-
 /** 時刻の表示（mm:ss.mmm）。 */
 export function formatPrecise(samples: number, rate: number): string {
   const ms = Math.max(0, Math.round((samples / rate) * 1000));
@@ -397,21 +364,8 @@ export function formatDelta(samples: number, rate: number): string {
   return tr("timelineView.formatDelta", { value: seconds >= 0 ? "+" : "−", abs: Math.abs(seconds).toFixed(3) });
 }
 
-/** 仮境界の次の位置。動かせる範囲に収める（両端から `margin` 以上離す）。 */
-export function nudgeBoundary(
-  boundary: TimelineBoundary,
-  current: number,
-  delta: number,
-  margin: number,
-): number {
-  const min = boundary.min + margin;
-  const max = boundary.max - margin;
-  if (max <= min) return current;
-  return Math.min(max, Math.max(min, Math.round(current + delta)));
-}
-
 /**
- * ←→（Shift ならチャンク境界だけ）で移る境界のキー（時刻順, §16.20.2）。
+ * Tab（Shift+←→ ならチャンク境界だけ）で移る境界のキー（時刻順, §16.20.2）。
  * 今の境界が無ければ、`position`（再生位置）より後（→）・前（←）の最も近い境界。
  * `kind` を指定したら、その種類の境界だけを順にたどる（今の境界が別の種類でも、その時刻から探す）。
  */

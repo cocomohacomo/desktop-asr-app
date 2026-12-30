@@ -12,6 +12,7 @@ import { tr } from "../i18n.ts";
 export function usePlaybackCommands({
   session,
   loopSelection,
+  timelineSpan,
   stream,
   segments,
   activeSegmentId,
@@ -21,6 +22,8 @@ export function usePlaybackCommands({
   session: DocumentSession;
   /** 選んだ範囲があれば、その A-B を鳴らせるようにする。 */
   loopSelection: () => Promise<SelectionLoop>;
+  /** タイムライン編集で選んでいる区間。セグメント編集なら null。 */
+  timelineSpan: () => { start: number; end: number } | null;
   stream: StreamStore;
   segments: readonly SegmentView[];
   activeSegmentId: string | null;
@@ -100,9 +103,19 @@ export function usePlaybackCommands({
     const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
     if (result.status === "rejected") session.notify(result.message);
   };
+  /** `position` から、くり返さずに鳴らす。 */
+  const playOn = async (position: number) => {
+    if (!hasAudio) return;
+    await session.run({ type: "SetLoop", mode: "off" });
+    await session.run({ type: "Seek", position });
+    const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
+    if (result.status === "rejected") session.notify(result.message);
+  };
   /** Space+Enter: カーソル位置から続けて鳴らす / 止める。くり返している間なら、そのまま先へ続ける。 */
   const togglePlayFromCaret = () => {
-    if (!playing) void playFromCaret("off");
+    const span = timelineSpan();
+    if (!playing && span) void playOn(span.start);
+    else if (!playing) void playFromCaret("off");
     else if (session.playback?.loopMode === "off") stopPlayback();
     else void session.run({ type: "SetLoop", mode: "off" });
   };
