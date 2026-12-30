@@ -532,7 +532,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
               </tr>
               <tr>
                 <th scope="row">テキスト・Markdown・Word</th>
-                <td>書き出すときに画面で選ぶ（話者名・時刻）</td>
+                <td>書き出すときに画面で選ぶ（話者名・時刻・文書情報）</td>
               </tr>
               <tr>
                 <th scope="row">字幕（SRT・WebVTT）</th>
@@ -586,11 +586,12 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           />
           <Row
             label="段落のあいだを 1 行空ける"
+            desc="本文を選んだコピーと、話者つきコピーにも使います。"
             control={
               <Toggle
-                checked={prefs.copy.blankLine}
+                checked={prefs.copy.paragraphGap}
                 label="段落のあいだを 1 行空ける"
-                onChange={(blankLine) => updateUiPrefs({ copy: { blankLine } })}
+                onChange={(paragraphGap) => updateUiPrefs({ copy: { paragraphGap } })}
               />
             }
           />

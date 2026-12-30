@@ -118,6 +118,18 @@ export function clock(samples: number, rate: number, msSep?: "," | "."): string 
   return msSep ? `${base}${msSep}${pad(totalMs % 1000, 3)}` : base;
 }
 
+/** 冒頭に付ける文書情報の 1 項目（値は改行を含むことがある）。 */
+export interface InfoRow {
+  label: string;
+  value: string;
+}
+
+/** 文書情報（.txt）。1 行に 1 項目、本文とのあいだを 1 行空ける。 */
+function infoText(info: readonly InfoRow[]): string {
+  if (info.length === 0) return "";
+  return `${info.map((r) => `${r.label}: ${r.value}`).join("\n")}\n\n`;
+}
+
 export interface TextOptions {
   speakers: boolean;
   timestamps: boolean;
@@ -167,7 +179,7 @@ export function clipboardText(
     speakers: prefs.speaker,
     timestamps: prefs.time !== "none",
     range: prefs.time === "range",
-    blankLine: prefs.blankLine,
+    blankLine: prefs.paragraphGap,
     notes: prefs.notes,
   });
 }
@@ -193,9 +205,16 @@ export function toMarkdown(
   blocks: readonly SpeakerBlock[],
   rate: number,
   options: TextOptions = { speakers: true, timestamps: false },
+  info: readonly InfoRow[] = [],
 ): string {
   const notes = options.notes ?? true;
   const parts = [`# ${escapeMarkdown(title)}`];
+  if (info.length > 0) {
+    const item = (r: InfoRow) =>
+      // 値の改行は、同じ項目の中の改行にする。空の行は箇条書きを切るので詰める。
+      `- **${escapeMarkdown(r.label)}**: ${escapeMarkdown(r.value).replace(/\s*\n\s*/g, "  \n  ")}`;
+    parts.push(info.map(item).join("\n"));
+  }
   for (const b of blocks) {
     if (notes && b.heading) parts.push(`## ${escapeMarkdown(b.heading)}`);
     if (b.text.trim() !== "") {
@@ -437,6 +456,7 @@ export function toDocx(
   blocks: readonly SpeakerBlock[],
   rate: number,
   options: TextOptions = { speakers: true, timestamps: true },
+  info: readonly InfoRow[] = [],
 ): Uint8Array {
   const run = (text: string, bold = false, color?: string) =>
     `<w:r><w:rPr>${bold ? "<w:b/>" : ""}${color ? `<w:color w:val="${color}"/>` : ""}<w:rFonts w:eastAsia="Yu Gothic"/></w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r>`;
@@ -463,8 +483,15 @@ export function toDocx(
       return heading + body + memo;
     })
     .join("");
+  const about = info
+    .map((r, i) => {
+      const lines = r.value.split("\n").map((line) => run(line));
+      const after = i === info.length - 1 ? 360 : 40;
+      return `<w:p><w:pPr><w:spacing w:after="${after}"/></w:pPr>${run(`${r.label}: `, true)}${lines.join("<w:r><w:br/></w:r>")}</w:p>`;
+    })
+    .join("");
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${run(title, true)}</w:p>${paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${run(title, true)}</w:p>${about}${paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const enc = new TextEncoder();
   return zipStore([
     {
@@ -521,19 +548,21 @@ export function buildExport(
     names: ReadonlyMap<string, string>;
     rate: number;
     options: TextOptions;
+    /** 冒頭に付ける文書情報（テキスト・Markdown・Word）。 */
+    info?: readonly InfoRow[];
     /** 字幕（SRT・WebVTT）の分け方。無ければ 1 発話 1 字幕。 */
     subtitle?: SubtitlePrefs;
   },
 ): Uint8Array {
-  const { title, segments, names, rate, options, subtitle } = input;
+  const { title, segments, names, rate, options, info = [], subtitle } = input;
   const enc = new TextEncoder();
   switch (format) {
     case "txt":
-      return enc.encode(`${toSpeakerText(speakerBlocks(segments, names), rate, options)}\n`);
+      return enc.encode(`${infoText(info)}${toSpeakerText(speakerBlocks(segments, names), rate, options)}\n`);
     case "md":
-      return enc.encode(toMarkdown(title, speakerBlocks(segments, names), rate, options));
+      return enc.encode(toMarkdown(title, speakerBlocks(segments, names), rate, options, info));
     case "docx":
-      return toDocx(title, speakerBlocks(segments, names), rate, options);
+      return toDocx(title, speakerBlocks(segments, names), rate, options, info);
     case "srt":
       return enc.encode(toSrt(segments, names, rate, subtitle));
     case "vtt":

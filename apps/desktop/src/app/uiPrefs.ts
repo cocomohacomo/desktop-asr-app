@@ -33,8 +33,8 @@ export interface CopyPrefs {
   time: CopyTime;
   /** 同じ話者の続く発話を 1 段落にまとめる。 */
   joinSpeaker: boolean;
-  /** 段落のあいだを 1 行空ける。 */
-  blankLine: boolean;
+  /** 段落のあいだを 1 行空ける（以前の `blankLine` は既定が入だったので、引き継がない）。 */
+  paragraphGap: boolean;
   /** 見出し・メモも入れる。 */
   notes: boolean;
 }
@@ -80,6 +80,8 @@ export interface UiPrefs {
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
+  /** エクスポートの冒頭に文書情報を付ける（最後に選んだもの）。 */
+  exportInfo: boolean;
   /** クイックメニュー（タイトルバー）の割り付け。 */
   quick: QuickLayout;
   quickRev: number;
@@ -103,9 +105,10 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   bodyFont: "noto",
   bodySize: 17,
   buttonSize: "medium",
-  copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
+  copy: { speaker: true, time: "none", joinSpeaker: true, paragraphGap: false, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
+  exportInfo: false,
   quick: DEFAULT_QUICK,
   quickRev: QUICK_REV,
   side: DEFAULT_SIDE,
@@ -192,7 +195,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       speaker: bool(c.speaker, d.copy.speaker),
       time: oneOf(c.time, ["none", "start", "range"], d.copy.time),
       joinSpeaker: bool(c.joinSpeaker, d.copy.joinSpeaker),
-      blankLine: bool(c.blankLine, d.copy.blankLine),
+      paragraphGap: bool(c.paragraphGap, d.copy.paragraphGap),
       notes: bool(c.notes, d.copy.notes),
     },
     assist: {
@@ -205,6 +208,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
+    exportInfo: bool(v.exportInfo, d.exportInfo),
     quick: parseQuickLayout(v.quick, v.quickRev ?? 1),
     quickRev: QUICK_REV,
     side: parseSideItems(v.side),

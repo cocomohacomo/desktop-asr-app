@@ -5,6 +5,7 @@ import type {
   ProjectMetadataView,
   ProjectView,
 } from "@desktop-asr/contract";
+import type { InfoRow } from "./transcriptExport.ts";
 import { formatDateTime, formatDuration } from "./format.ts";
 
 /** 1 行の項目の上限（コアの vdoc::MAX_META_LINE と同じ）。 */
@@ -147,6 +148,21 @@ export function formatRecordedAt(value: string): string {
   if (!m) return value;
   const date = `${m[1]}/${m[2]}/${m[3]}`;
   return m[4] ? `${date} ${m[4]}:${m[5]}` : date;
+}
+
+/** 書き出しの冒頭に付ける文書情報（書いてある項目だけ、画面と同じ名前で）。 */
+export function metadataRows(m: ProjectMetadataView | null | undefined): InfoRow[] {
+  if (!m) return [];
+  return [
+    { label: "題名", value: m.title ?? "" },
+    { label: "録音開始時刻", value: m.recordedAt ? formatRecordedAt(m.recordedAt) : "" },
+    { label: "場所", value: m.location ?? "" },
+    { label: "作成者・担当者", value: m.author ?? "" },
+    { label: "参加者", value: m.participants.join("、") },
+    { label: "タグ", value: m.tags.join("、") },
+    ...m.custom.map((f) => ({ label: f.key, value: f.value })),
+    { label: "説明", value: m.description ?? "" },
+  ].filter((row) => row.value.trim() !== "");
 }
 
 /** 一覧などに出す 1 行の要約（題名以外）。 */

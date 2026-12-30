@@ -19,6 +19,11 @@
   scrollbar-width: none;
 }
 
+/* 「＋」のボタンの外側。 */
+.rail > span {
+  flex-direction: column;
+}
+
 .rail button[aria-label] {
   flex: none;
   width: 100%;

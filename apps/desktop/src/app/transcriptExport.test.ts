@@ -15,6 +15,7 @@ import {
   toSrt,
   toVtt,
 } from "./transcriptExport.ts";
+import { parseUiPrefs } from "./uiPrefs.ts";
 
 const R = 16_000;
 const names = new Map([
@@ -107,7 +108,7 @@ describe("全文コピーと字幕の分け方", () => {
       speaker: true,
       time: "range",
       joinSpeaker: true,
-      blankLine: true,
+      paragraphGap: true,
       notes: true,
     });
     expect(full).toContain("■ 開会");
@@ -117,7 +118,7 @@ describe("全文コピーと字幕の分け方", () => {
       speaker: false,
       time: "none",
       joinSpeaker: true,
-      blankLine: false,
+      paragraphGap: false,
       notes: false,
     });
     expect(plain).not.toContain("佐藤");
@@ -217,4 +218,40 @@ describe("発話の途中から始まる段落", () => {
     expect(toVtt(marked, names, R)).toBe(toVtt(segments, names, R));
     expect(toCsv(marked, names, R)).toBe(toCsv(segments, names, R));
   });
+});
+
+describe("冒頭の文書情報", () => {
+  const info = [
+    { label: "題名", value: "定例 *会議*" },
+    { label: "説明", value: "1 行目\n\n2 行目" },
+  ];
+  const text = (format: "txt" | "md" | "docx" | "csv" | "srt", rows = info) =>
+    new TextDecoder().decode(
+      buildExport(format, {
+        title: "t",
+        segments: segments.slice(1, 2),
+        names,
+        rate: R,
+        options: { speakers: true, timestamps: false },
+        info: rows,
+      }),
+    );
+  it("テキスト・Markdown・Word の本文の前に付ける", () => {
+    expect(text("txt")).toMatch(/^題名: 定例 \*会議\*\n説明: 1 行目\n\n2 行目\n\n\S+: /);
+    expect(text("md")).toContain("# t\n\n- **題名**: 定例 \\*会議\\*\n- **説明**: 1 行目  \n  2 行目\n\n");
+    const word = text("docx");
+    expect(word.indexOf("題名: ")).toBeGreaterThan(0);
+    expect(word).toContain("<w:br/>");
+  });
+  it("付けないとき・字幕・CSV は、今までと同じ", () => {
+    expect(text("txt", [])).not.toContain("題名");
+    for (const f of ["csv", "srt"] as const) expect(text(f)).toBe(text(f, []));
+  });
+});
+
+it("コピーは、はじめの設定では段落の間に空行を入れない", () => {
+  const { copy } = parseUiPrefs(JSON.stringify({ copy: { blankLine: true } }));
+  const out = clipboardText(segments, names, R, copy);
+  expect(out).toContain("\n");
+  expect(out).not.toContain("\n\n");
 });

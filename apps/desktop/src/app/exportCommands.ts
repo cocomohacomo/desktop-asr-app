@@ -4,6 +4,7 @@ import type { Backend } from "../backend/index.ts";
 import type { ExportChoice } from "../components/ExportDialog.tsx";
 import { toChangeCsv } from "./changeHistory.ts";
 import { downloadBytes } from "./download.ts";
+import { metadataRows } from "./projectMetadata.ts";
 import {
   EXPORT_FORMATS,
   buildExport,
@@ -72,7 +73,7 @@ export function exportCommands({
   };
 
   /** 文字起こしを形式に直して書き出す。 */
-  const exportTranscript = async ({ format, options }: ExportChoice) => {
+  const exportTranscript = async ({ format, options, info }: ExportChoice) => {
     const doc = await currentDocument();
     if (!doc) return;
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
@@ -90,6 +91,7 @@ export function exportCommands({
       names: speakerNames(doc),
       rate: doc.audio?.sampleRate ?? 16_000,
       options,
+      info: info ? metadataRows(session.project?.metadata) : [],
       subtitle: getUiPrefs().subtitle,
     });
     await writeOut(meta.label, fileName, data, meta);
@@ -126,7 +128,11 @@ export function exportCommands({
     const segments = doc.segments.filter((s) => wanted.has(s.id));
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
-      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate),
+      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate, {
+        speakers: true,
+        timestamps: false,
+        blankLine: getUiPrefs().copy.paragraphGap,
+      }),
       "話者つきでコピーしました",
     );
   };

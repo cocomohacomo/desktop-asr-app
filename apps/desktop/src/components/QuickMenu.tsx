@@ -1,5 +1,5 @@
 import type { CommandResult } from "@desktop-asr/contract";
-import { ChevronDown, Ellipsis, FilePen, Save } from "lucide-react";
+import { ChevronDown, Ellipsis, FilePen, Plus, Save } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { MENU_COMMANDS, QUICK_PLACES, type MenuCommandId } from "../app/editorCommands.ts";
 import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
@@ -7,6 +7,7 @@ import type { Bindings, ShortcutAction } from "../app/keyboardShortcuts.ts";
 import { dropOrder, fitQuickMenu } from "../app/quickMenuFit.ts";
 import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { useUiPrefs } from "../app/uiPrefs.ts";
+import { QuickAdd } from "./AddCommand.tsx";
 import { FileProgressLabel } from "./FileProgressLabel.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { commandLabel, type MenuCommands } from "./menuCommands.ts";
@@ -72,6 +73,7 @@ export function QuickMenu(props: QuickMenuProps) {
     const order = dropOrder(quick);
     const fit = () => {
       const more = header.querySelector<HTMLElement>("[data-more]");
+      const add = header.querySelector<HTMLElement>("[data-add]");
       const next = fitQuickMenu(order, {
         fits: () => {
           const places = [header, ...header.querySelectorAll("[data-quick-place]")];
@@ -96,6 +98,8 @@ export function QuickMenu(props: QuickMenuProps) {
             el.hidden = ids.includes(el.dataset.quick as MenuCommandId);
           }
           if (more) more.hidden = ids.length === 0;
+          // あふれているときは「＋」も「…」へ移す。
+          if (add) add.hidden = ids.length > 0;
         },
       });
       setMoved((was) => (was.join() === next.join() ? was : next));
@@ -134,6 +138,13 @@ export function QuickMenu(props: QuickMenuProps) {
         return <CommandButton id={id} commands={commands} />;
     }
   };
+  const customize: MenuItem = {
+    key: "customize",
+    icon: Plus,
+    label: "コマンドを追加・並べ替え…",
+    divided: true,
+    onSelect: props.onCustomize,
+  };
   return (
     <header
       ref={ref}
@@ -159,11 +170,16 @@ export function QuickMenu(props: QuickMenuProps) {
                 {item(id)}
               </span>
             ))}
+            {place.id === "left" && (
+              <span data-add="" className={styles.item}>
+                <QuickAdd onArrange={props.onCustomize} />
+              </span>
+            )}
             {place.id === "right" && (
               <>
                 <span data-more="" className={styles.item}>
                   <PopoverButton icon={Ellipsis} label="そのほかの操作">
-                    {(close) => <MenuItems close={close} items={menuItems(moved, commands)} />}
+                    {(close) => <MenuItems close={close} items={[...menuItems(moved, commands), customize]} />}
                   </PopoverButton>
                 </span>
                 {props.reservation}

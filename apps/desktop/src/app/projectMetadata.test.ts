@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createMockBackend } from "../backend/mock/MockBackend.ts";
 import {
   emptyMetadata,
+  metadataRows,
   formatRecordedAt,
   isMetadataEmpty,
   metadataProblem,
@@ -102,4 +103,22 @@ describe("録音開始時刻", () => {
     expect(recordedClock("2026-12-01")).toBeNull();
     expect(recordedClock(null)).toBeNull();
   });
+});
+
+it("書き出しに付けるのは、書いてある項目だけ", () => {
+  expect(metadataRows(null)).toEqual([]);
+  expect(
+    metadataRows({
+      ...emptyMetadata(),
+      title: "定例",
+      recordedAt: "2026-12-30T09:05:00",
+      participants: ["佐藤", "鈴木"],
+      custom: [{ key: "案件", value: "A" }, { key: "空", value: "" }],
+    }),
+  ).toEqual([
+    { label: "題名", value: "定例" },
+    { label: "録音開始時刻", value: "2026/12/30 09:05" },
+    { label: "参加者", value: "佐藤、鈴木" },
+    { label: "案件", value: "A" },
+  ]);
 });

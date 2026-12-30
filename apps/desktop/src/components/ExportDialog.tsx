@@ -1,16 +1,21 @@
 import { useState } from "react";
 import { EXPORT_FORMATS, isAudioFormat, type ExportFormat, type TextOptions } from "../app/transcriptExport.ts";
+import { updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./ExportDialog.module.css";
 
 export interface ExportChoice {
   format: ExportFormat;
   options: TextOptions;
+  /** 冒頭に文書情報を付ける。 */
+  info: boolean;
 }
 
 export interface ExportDialogProps {
   /** 本文の発話の数（0 なら書き出せない）。 */
   segmentCount: number;
+  /** 文書情報に書いてある項目の名前（無ければ付けられない）。 */
+  infoLabels: readonly string[];
   /** 保存先を聞いてから書く（無ければブラウザのダウンロード）。 */
   asksPath: boolean;
   /** 音声を書き出せるか（音声があり、録音中でない）。 */
@@ -24,6 +29,7 @@ export interface ExportDialogProps {
 /** 書き出し: 形式を選ぶ → 保存先（または ダウンロード）。音声はコアが原本から書く。 */
 export function ExportDialog({
   segmentCount,
+  infoLabels,
   asksPath,
   audioAvailable,
   aacAvailable,
@@ -33,6 +39,7 @@ export function ExportDialog({
   const [format, setFormat] = useState<ExportFormat>("txt");
   const [speakers, setSpeakers] = useState(true);
   const [timestamps, setTimestamps] = useState(false);
+  const { exportInfo } = useUiPrefs();
   const audio = isAudioFormat(format);
   const formats = EXPORT_FORMATS.filter((f) => f.format !== "aac" || aacAvailable);
   // 話者名・時刻を選べるのは段落の形式だけ（字幕・CSV は常に時刻つき）。
@@ -47,7 +54,7 @@ export function ExportDialog({
       confirmLabel={asksPath || audio ? "保存先を選ぶ…" : "ダウンロード"}
       confirmDisabled={audio ? !audioAvailable || !asksPath : segmentCount === 0}
       onCancel={onCancel}
-      onConfirm={() => onConfirm({ format, options: { speakers, timestamps } })}
+      onConfirm={() => onConfirm({ format, options: { speakers, timestamps }, info: exportInfo })}
     >
       <div className={styles.formats} role="radiogroup" aria-label="形式">
         {formats.map((f) => {
@@ -100,9 +107,20 @@ export function ExportDialog({
           />
           時刻
         </label>
+        <label className={styles.check}>
+          <input
+            type="checkbox"
+            checked={exportInfo && infoLabels.length > 0}
+            disabled={!paragraphLike || infoLabels.length === 0}
+            onChange={(e) => updateUiPrefs({ exportInfo: e.target.checked })}
+          />
+          冒頭に文書情報
+        </label>
         <span className={styles.optionsNote}>
           {paragraphLike
-            ? "テキスト・Markdown・Word に効きます。"
+            ? infoLabels.length > 0
+              ? `文書情報は、書いてある項目（${infoLabels.join("・")}）を本文の前に付けます。`
+              : "文書情報は、まだ何も書いていないので付けられません。サイドメニューの「文書情報」で書けます。"
             : format === "srt" || format === "vtt"
               ? "字幕の分け方は 設定 › コピーと書き出し › 字幕の分け方 で変えます。"
               : "この形式には選べる設定がありません。"}

@@ -39,6 +39,7 @@ import { bandColor, speakerColorIndex } from "../app/timelineView.ts";
 import { DEFAULT_UI_PREFS, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, useUiPrefs } from "../app/uiPrefs.ts";
 import { useAutoHide, type SidePanel } from "../app/useSidePanel.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
+import { SideAdd } from "./AddCommand.tsx";
 import { ChangeHistoryList } from "./ChangeHistoryDialog.tsx";
 import { CommandCard, CommandCards } from "./CommandCard.tsx";
 import { DictionaryPanel } from "./DictionaryPanel.tsx";
@@ -256,6 +257,7 @@ export function SideMenu(props: SideMenuProps) {
               />
             );
           })}
+          <SideAdd onArrange={props.onCustomize} />
         </div>
       )}
     </aside>

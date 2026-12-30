@@ -71,7 +71,7 @@ import {
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
-import { recordedClock } from "./projectMetadata.ts";
+import { metadataRows, recordedClock } from "./projectMetadata.ts";
 import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
@@ -1324,6 +1324,7 @@ export function MainEditor({
         {exportOpen && (
           <ExportDialog
             segmentCount={session.document?.segments.length ?? 0}
+            infoLabels={metadataRows(session.project?.metadata).map((r) => r.label)}
             asksPath={Boolean(backend.writeFile && askExportPath)}
             audioAvailable={Boolean(session.document?.audio) && !recording}
             aacAvailable={Boolean(backend.aacExport)}

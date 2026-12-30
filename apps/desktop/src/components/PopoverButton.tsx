@@ -9,6 +9,8 @@ export interface MenuItem {
   label: string;
   /** 項目の下に出す短い説明。 */
   note?: string;
+  /** 載せたときの説明。 */
+  tip?: string;
   /** 右に出す値（A・B の時刻など）かキー。 */
   hint?: string;
   icon?: LucideIcon;
@@ -52,9 +54,11 @@ export function PopoverButton({ children, side = "below", onOpen, ...button }: P
     const at = anchor.getBoundingClientRect();
     const left = Math.min(at.left, window.innerWidth - panel.offsetWidth - 8);
     panel.style.left = `${Math.max(8, left)}px`;
-    if (side === "above") {
+    const below = window.innerHeight - at.bottom;
+    // 上に出すときは、タイトルバーの窓のボタンに重ねない。
+    if (side === "above" || (below < 240 && at.top > below)) {
       panel.style.bottom = `${window.innerHeight - at.top + 4}px`;
-      panel.style.maxHeight = `${Math.max(120, at.top - 16)}px`;
+      panel.style.maxHeight = `${Math.max(120, at.top - 64)}px`;
     } else {
       panel.style.top = `${at.bottom + 4}px`;
       panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
@@ -145,6 +149,7 @@ export function MenuItems({ items, close }: { items: readonly MenuItem[]; close:
             aria-checked={item.checked}
             className={`${styles.item} ${item.divided ? styles.divided : ""}`}
             disabled={item.disabled}
+            title={item.tip}
             onClick={() => {
               if (!item.stay) close();
               item.onSelect();

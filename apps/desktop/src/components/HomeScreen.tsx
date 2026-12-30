@@ -12,7 +12,6 @@ import {
   CircleAlert,
   CircleCheck,
   FilePen,
-  FileText,
   FolderOpen,
   Lock,
   RotateCw,
@@ -60,9 +59,6 @@ export interface HomeScreenProps {
   /** 起動の途中（コアの準備中・音声認識の準備中）。済んだら null。 */
   startup?: StartupPhase | null;
 }
-
-/** はじめに出す、最近開いたプロジェクトの数（4 列で 2 段）。 */
-const RECENT_SHOWN = 8;
 
 const STATE_BADGE: Record<
   RecentProjectView["state"],
@@ -115,9 +111,6 @@ export function HomeScreen({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, searchable]);
-  const [showAll, setShowAll] = useState(false);
-  // 探しているときは、見つかったものをすべて出す。
-  const shownRows = showAll || query ? rows : rows.slice(0, RECENT_SHOWN);
   const textHits =
     searchable && projectSearch?.query === query ? projectSearch.results : null;
 
@@ -230,25 +223,100 @@ export function HomeScreen({
                   ? "読み込んでいます…"
                   : "まだありません。開いたり保存したりしたプロジェクトがここに並びます。"}
               </p>
-            ) : rows.length === 0 ? (
-              <p className={styles.empty}>「{query}」に合うプロジェクトはありません。</p>
             ) : (
-              <ul className={`${styles.starts} ${styles.recentCards}`}>
-                {shownRows.map((row) => (
-                  <RecentCard
-                    key={row.path}
-                    row={row}
-                    title={row.path === project?.path ? project.metadata?.title : null}
-                    onOpen={() => onOpenRecent(row.path)}
-                    onCommand={onCommand}
-                  />
-                ))}
-              </ul>
-            )}
-            {rows.length > shownRows.length && (
-              <Button className={styles.more} onClick={() => setShowAll(true)}>
-                残り {rows.length - shownRows.length} 件も表示
-              </Button>
+              <div className={styles.recent}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th scope="col">名前</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colFolder}`}>場所</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colDate}`}>更新日時</th>
+                    <th scope="col" className={styles.colState}>状態</th>
+                    <th scope="col" className={styles.colActions}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const badge = STATE_BADGE[row.state];
+                    const BadgeIcon = badge.icon;
+                    return (
+                      <tr key={row.path}>
+                        <td className={styles.name} title={row.path}>
+                          {row.name}
+                          {row.path === project?.path && project.metadata?.title && (
+                            <span className={styles.rowTitle}>{project.metadata.title}</span>
+                          )}
+                          {/* 幅が狭いときは場所と日時を名前の下にまとめる。 */}
+                          <span className={styles.nameMeta}>
+                            {row.folder} · {formatDateTime(row.modifiedAt ?? row.openedAt)}
+                          </span>
+                        </td>
+                        <td className={`${styles.folder} ${styles.wide}`} title={row.folder}>
+                          {row.folder}
+                        </td>
+                        <td className={`${styles.date} ${styles.wide}`}>
+                          {formatDateTime(row.modifiedAt ?? row.openedAt)}
+                        </td>
+                        <td>
+                          <span
+                            className={`${styles.badge} ${styles[badge.className] ?? ""}`}
+                            title={row.reason}
+                          >
+                            <BadgeIcon size={12} aria-hidden="true" />
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={styles.rowActions}>
+                            {row.state === "available" && (
+                              <Button
+                                variant="primary"
+                                onClick={() => onOpenRecent(row.path)}
+                              >
+                                開く
+                              </Button>
+                            )}
+                            {row.state === "readOnly" && (
+                              <Button onClick={() => onOpenRecent(row.path)}>
+                                閲覧する
+                              </Button>
+                            )}
+                            {row.state === "unavailable" && (
+                              <Button
+                                onClick={() =>
+                                  void onCommand({
+                                    type: "RefreshRecentProjects",
+                                  })
+                                }
+                              >
+                                場所を確認
+                              </Button>
+                            )}
+                            <IconButton
+                              icon={X}
+                              label="一覧から外す（ファイルは消えません）"
+                              onClick={() =>
+                                void onCommand({
+                                  type: "ForgetRecentProject",
+                                  path: row.path,
+                                })
+                              }
+                            />
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {rows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className={styles.empty}>
+                        「{query}」に合うプロジェクトはありません。
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+              </div>
             )}
             <p className={styles.note}>
               アクセスできない項目はファイルを変更しません。ドライブや共有先を確認してから開き直します。
@@ -302,57 +370,6 @@ export function HomeScreen({
             />
           )}
     </WorkspaceShell>
-  );
-}
-
-/** 最近開いたプロジェクト 1 件のカード。 */
-function RecentCard({
-  row,
-  title,
-  onOpen,
-  onCommand,
-}: {
-  row: RecentProjectView;
-  /** 開いているプロジェクトなら、その題名。 */
-  title: string | null | undefined;
-  onOpen: () => void;
-  onCommand: (command: Command) => Promise<CommandResult>;
-}) {
-  const badge = STATE_BADGE[row.state];
-  const BadgeIcon = badge.icon;
-  return (
-    <li className={`${ws.card} ${styles.start} ${styles.recentCard}`} title={row.path}>
-      <div className={styles.startHead}>
-        <h3 className={`${ws.cardTitle} ${styles.recentName}`}>
-          <FileText size={18} aria-hidden="true" />
-          <span>{row.name}</span>
-        </h3>
-        <IconButton
-          icon={X}
-          label="一覧から外す（ファイルは消えません）"
-          onClick={() => void onCommand({ type: "ForgetRecentProject", path: row.path })}
-        />
-      </div>
-      {title && <p className={ws.cardText}>{title}</p>}
-      <p className={`${ws.cardMeta} ${styles.recentMeta}`}>
-        <span>{formatDateTime(row.modifiedAt ?? row.openedAt)}</span>
-        <span className={styles.recentFolder}>{row.folder}</span>
-      </p>
-      <div className={styles.recentFoot}>
-        {row.state !== "available" && (
-          <span className={`${styles.badge} ${styles[badge.className] ?? ""}`} title={row.reason}>
-            <BadgeIcon size={12} aria-hidden="true" />
-            {badge.label}
-          </span>
-        )}
-        <span className={ws.spacer} />
-        {row.state === "unavailable" ? (
-          <Button onClick={() => void onCommand({ type: "RefreshRecentProjects" })}>場所を確認</Button>
-        ) : (
-          <Button onClick={onOpen}>{row.state === "readOnly" ? "閲覧する" : "開く"}</Button>
-        )}
-      </div>
-    </li>
   );
 }
 
