@@ -903,6 +903,9 @@
   "audioPulse": {
     "error": "PC の音を取れません: {e}"
   },
+  "audioExtract": {
+    "write": "動画から取り出した音声を書き込めません"
+  },
   "audioReader": {
     "open": "録音ファイルを開けません",
     "open2": "音声ファイルを開けません",
@@ -1401,6 +1404,7 @@
     "limit": "保存先に 4 GB を超えるファイルを置けません。FAT32 形式の USB メモリなどは 1 つのファイルが 4 GB までです。NTFS か exFAT 形式の保存先を選んでください"
   },
   "vdocWrite": {
+    "extractAudio": "動画から音声を取り出せません",
     "zipError": "書き込めません",
     "zipError2": "書き込めません: {other}",
     "copyOriginal": "音声を開けません",

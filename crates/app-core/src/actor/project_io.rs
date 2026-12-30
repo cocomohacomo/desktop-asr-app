@@ -231,6 +231,14 @@ fn write_project(
         Some(vdoc::AudioPayload::Original { source, .. }) => Some(source),
         _ => None,
     };
+    if let (Some(audio @ vdoc::AudioPayload::Imported { .. }), Ok(outcome), Some(_)) =
+        (&request.snapshot.audio, &result, cache)
+        && let Some(entry) = &outcome.project.audio
+    {
+        // 動画から音声だけを取り出すと、写しは見積もりより小さい。
+        progress::release(audio.work());
+        progress::reserve(entry.slice.len);
+    }
     // 保存した音声の手元の写し（既にあれば中身を確かめるだけ。いま読んだ写しなら読み直さない）。
     let cached = match (&result, cache) {
         (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {

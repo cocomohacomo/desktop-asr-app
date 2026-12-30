@@ -449,6 +449,58 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 動画を取り込んで保存すると、文書にも手元の写しにも音声だけが残り、保存し直しても変わらない。
+#[test]
+fn 動画を取り込むと文書と手元の写しに音声だけが残る() {
+    let dir = dir("video");
+    let video = dir.join("会議.mp4");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures/video.mp4");
+    std::fs::copy(fixture, &video).unwrap();
+    let size = std::fs::metadata(&video).unwrap().len();
+    let data = dir.join("data");
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let accept = |command: Command| assert_eq!(handle.execute(command), CommandResult::Accepted);
+    accept(Command::ImportAudio {
+        path: video.to_str().unwrap().into(),
+    });
+    let mut shas = Vec::new();
+    for name in ["一.vdoc", "二.vdoc"] {
+        let target = dir.join(name);
+        accept(Command::SaveAs {
+            path: target.to_str().unwrap().into(),
+        });
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+        );
+        let audio = vdoc::open(&target).unwrap().audio.unwrap();
+        assert_eq!(audio.extension, "m4a");
+        assert!(audio.slice.len < size);
+        shas.push(audio.sha256);
+        // 1 度保存すれば、元の動画が無くても続けられる。
+        let _ = std::fs::remove_file(&video);
+    }
+    assert_eq!(shas[0], shas[1]);
+    let copies: Vec<_> = std::fs::read_dir(data.join("cache").join("audio"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(copies, [format!("{}.m4a", shas[0])]);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 16.26.4・AT-002: 異常終了で残った録音を起動時に見つけ、最後の永続化境界まで戻して開ける。
 /// 保存して .vdoc に入ったら録音ファイルを片付ける。壊れたものは消すかどうかを利用者が選ぶ。
 #[test]
