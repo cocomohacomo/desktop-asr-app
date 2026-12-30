@@ -91,8 +91,7 @@ export function QuickMenu(props: QuickMenuProps) {
         setText: (shown) => {
           header.toggleAttribute("data-tight", shown === "none");
           header.dataset.commandLabels =
-            shown === "none" || buttonSize === "small" ? "none" : "row";
-          header.toggleAttribute("data-known-icons", shown === "most");
+            shown === "none" || buttonSize === "small" ? "none" : "all";
         },
         setHidden: (ids) => {
           for (const el of header.querySelectorAll<HTMLElement>("[data-quick]")) {

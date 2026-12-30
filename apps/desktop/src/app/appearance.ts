@@ -35,6 +35,7 @@ export function appearanceAttrs(prefs: UiPrefs, dark = systemDark()) {
       "--type-body": font(prefs.bodyFont),
       "--type-body-size": `${prefs.bodySize}px`,
       "--icon-scale": `${ICON_SIZES.find((s) => s.id === prefs.buttonSize)?.scale ?? 1}`,
+      "--quick-label-line": prefs.buttonSize === "small" ? "0px" : "8px",
     } as Record<string, string>,
   };
 }

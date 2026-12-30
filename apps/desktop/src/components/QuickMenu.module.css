@@ -53,7 +53,7 @@
 /* 保存と、保存のしかたの ▾ を 1 つのボタンに見せる。 */
 .split {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   border-radius: 8px;
 }
 
@@ -67,6 +67,13 @@
 
 .split button.more {
   width: calc(18px + var(--icon-grow) / 2);
+  height: auto;
+}
+
+/* 名前の無いボタン（▾・＋・…）も、名前つきのボタンと高さとアイコンの位置をそろえる。 */
+.header[data-command-labels="all"] :is(.more, [data-add] button, [data-more] button) {
+  height: calc(36px + var(--icon-grow));
+  padding-bottom: calc(2px + 1.2 * (10px + var(--icon-grow) / 8));
 }
 
 .project {
@@ -179,11 +186,6 @@
 
 .failed .dot {
   background: var(--state-error);
-}
-
-/* 少し狭い窓: 形で分かる 2 つの名前だけを省く。 */
-.header[data-known-icons] :is([data-quick="undo"], [data-quick="redo"]) [data-command-text] {
-  display: none;
 }
 
 /* 狭い窓: 保存の状態は印だけにする（失敗は文字も残す）。 */

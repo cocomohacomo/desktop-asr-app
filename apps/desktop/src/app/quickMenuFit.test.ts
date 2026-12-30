@@ -8,7 +8,7 @@ describe("狭い窓のクイックメニュー", () => {
     let hidden = 0;
     let text = "";
     const moved = fitQuickMenu(order, {
-      fits: () => (order.length - hidden) * { all: 90, most: 80, none: 40 }[text]! <= width,
+      fits: () => (order.length - hidden) * { all: 80, none: 40 }[text]! <= width,
       setText: (shown) => (text = shown),
       setHidden: (ids: readonly MenuCommandId[]) => (hidden = ids.length),
     });
@@ -22,7 +22,7 @@ describe("狭い窓のクイックメニュー", () => {
   });
   it("名前を消し、足りなければ必要な数だけ移す", () => {
     expect(fit(2000)).toEqual({ moved: [], text: "all" });
-    expect(fit(850)).toEqual({ moved: [], text: "most" });
+    expect(fit(800)).toEqual({ moved: [], text: "all" });
     expect(fit(450)).toEqual({ moved: [], text: "none" });
     expect(fit(360)).toEqual({ moved: ["exportText"], text: "none" });
     expect(fit(0).moved).toEqual(order);

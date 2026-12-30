@@ -56,9 +56,11 @@
   /* アイコンの大きさの倍率（設定 › 表示）。`--icon-grow` は 16px のアイコンが大きくなる分。 */
   --icon-scale: 1;
   --icon-grow: calc(16px * (var(--icon-scale) - 1));
+  /* クイックメニューで、アイコンの下に名前を出す分の高さ（「小」は名前を出さないので 0）。 */
+  --quick-label-line: 0px;
   --layout-header-height: calc(44px + var(--icon-grow));
   /* 編集画面のヘッダー。設定のパネルはこの下に重ねる。 */
-  --layout-editor-header-height: var(--layout-header-height);
+  --layout-editor-header-height: calc(var(--layout-header-height) + var(--quick-label-line));
   --layout-status-height: 28px;
   /* 編集画面の下の、録音と再生のバー。 */
   --layout-player-height: calc(44px + var(--icon-grow));

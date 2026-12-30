@@ -18,8 +18,8 @@ export function dropOrder({ left, center, right }: QuickLayout): MenuCommandId[]
   ];
 }
 
-/** ボタンの名前: すべて出す、見慣れた形の「元に戻す・やり直し」だけ省く、すべて省く。 */
-export type QuickText = "all" | "most" | "none";
+/** ボタンの名前（アイコンの下）: すべて出す、すべて省く。 */
+export type QuickText = "all" | "none";
 
 export interface FitTarget {
   /** 今の見た目が窓に収まっているか。 */
@@ -31,10 +31,8 @@ export interface FitTarget {
 /** 収まるまで、名前を消し、それでも足りなければ順に「…」へ移す。移したものを返す。 */
 export function fitQuickMenu(order: readonly MenuCommandId[], target: FitTarget): MenuCommandId[] {
   target.setHidden([]);
-  for (const text of ["all", "most"] as const) {
-    target.setText(text);
-    if (target.fits()) return [];
-  }
+  target.setText("all");
+  if (target.fits()) return [];
   target.setText("none");
   for (let n = 0; n < order.length; n += 1) {
     if (target.fits()) return order.slice(0, n);
