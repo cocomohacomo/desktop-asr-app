@@ -1,4 +1,5 @@
 import styles from "./HelpPanel.module.css";
+import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { tr } from "../i18n.ts";
 
 /**
@@ -6,6 +7,7 @@ import { tr } from "../i18n.ts";
  * 細かい操作は各画面の説明（i）とキーボードショートカットの一覧にあるので、ここは流れと対処だけ。
  */
 export function HelpPanel() {
+  const nextKey = useShortcutKeys("nextUnproofed");
   return (
     <div className={styles.help}>
       <section>
@@ -18,7 +20,7 @@ export function HelpPanel() {
             {tr("helpPanel.text6")}
           </li>
           <li>
-            {tr("helpPanel.text7")}
+            {tr("helpPanel.text7", { nextKey })}
           </li>
           <li>
             <strong>{tr("helpPanel.text8")}</strong>{tr("helpPanel.text9")}

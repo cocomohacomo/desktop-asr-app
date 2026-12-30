@@ -1,6 +1,7 @@
 import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
+import { boundaryKeyAction, fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
 import { keptSpan, movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
 import styles from "./TimelineTrim.module.css";
 import { tr } from "../i18n.ts";
@@ -22,8 +23,8 @@ export interface TimelineTrimProps {
 const EDGES: readonly TrimEdge[] = ["start", "end"];
 
 /**
- * タイムラインの先頭と末尾のつまみ。ドラッグか ↑↓ で内側へ動かすと、その外側を切り取る。
- * 動かしている間は表示だけで、離すか Enter で決める。切り取る所は斜線で覆う。
+ * タイムラインの先頭と末尾のつまみ。ドラッグか境界を動かすキーで内側へ動かすと、その外側を切り取る。
+ * 動かしている間は表示だけで、離すか、境界を確定するキーで決める。切り取る所は斜線で覆う。
  */
 export function TimelineTrim({
   document,
@@ -34,6 +35,8 @@ export function TimelineTrim({
   onTrim,
   onExit,
 }: TimelineTrimProps) {
+  const bindings = useContext(ShortcutBindingsContext);
+  const moveKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
   const [draft, setDraft] = useState<{ edge: TrimEdge; span: SampleSpan } | null>(null);
   const draftRef = useRef(draft);
   const show = (next: typeof draft) => {
@@ -76,17 +79,16 @@ export function TimelineTrim({
     onTrim(trimTarget(document, moved.span));
   };
   const onKeyDown = (event: KeyboardEvent, edge: TrimEdge) => {
-    const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (direction !== 0) {
+    const action = boundaryKeyAction(event.nativeEvent, bindings);
+    if (action?.type === "move") {
       if (blocked) return;
       repeats.current = event.repeat ? repeats.current + 1 : 0;
-      const step = event.shiftKey
+      const step = action.fine
         ? fineBoundaryStep(rate)
         : timelineBoundaryStep(rate, pps, repeats.current);
-      move(edge, span[edge] + direction * step);
-    } else if (event.key === "Enter") commit();
-    else if (event.key === "Escape") {
+      move(edge, span[edge] + action.direction * step);
+    } else if (action?.type === "commit") commit();
+    else if (action?.type === "cancel") {
       if (draftRef.current) show(null);
       else onExit();
     } else return;
@@ -133,7 +135,7 @@ export function TimelineTrim({
             aria-disabled={blocked !== null}
             title={
               blocked ??
-              tr("timelineTrim.title", { name, time, outside })
+              tr("timelineTrim.title", { name, time, outside, keys: moveKeys && tr("timeline.buttonTitle2", { boundaryKeys: moveKeys }) })
             }
             className={[styles.handle, styles[edge], draft?.edge === edge ? styles.moving : ""]
               .filter(Boolean)

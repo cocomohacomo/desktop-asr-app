@@ -70,7 +70,7 @@ function metaLine(item: RecoveryView): string {
     item.discardedBytes > 0
       ? tr("recoveryBanner.metaLineParts8")
       : null,
-    item.createdAt ? tr("recoveryBanner.metaLineParts9", { createdAt: item.createdAt }) : null,
+    item.createdAt ? tr("recoveryBanner.metaLineParts9", { createdAt: formatDateTime(item.createdAt) }) : null,
   ];
   return parts.filter(Boolean).join(" · ");
 }

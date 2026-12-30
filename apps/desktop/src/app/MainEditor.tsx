@@ -90,6 +90,7 @@ import { trimCommands } from "./trimCommands.ts";
 import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
 import { SEEK_SECONDS } from "./limits.ts";
+import { useChunkEdgeKeys } from "./useChunkEdgeKeys.ts";
 import { tr } from "../i18n.ts";
 
 export interface MainEditorProps {
@@ -646,6 +647,10 @@ export function MainEditor({
   };
   const startRecording =
     onStartRecording ?? (() => void session.run({ type: "StartRecording" }));
+  const edgeMoved = useChunkEdgeKeys({
+    commit: () => timelineApi.current?.commitChunkEdge(),
+    cancel: () => timelineApi.current?.cancelChunkEdge(),
+  });
   const runShortcut = (action: ShortcutAction, repeat = false) => {
     switch (action) {
       case "unassignSpeaker":
@@ -898,10 +903,12 @@ export function MainEditor({
       }
       case "chunkStartEarlier":
       case "chunkStartLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("start", action === "chunkStartEarlier" ? -1 : 1, repeat);
         return;
       case "chunkEndEarlier":
       case "chunkEndLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
         return;
       case "recognizeAsChunk":
@@ -1006,7 +1013,7 @@ export function MainEditor({
       return;
     }
     event.preventDefault();
-    runShortcut(decision.action);
+    runShortcut(decision.action, event.repeat);
   };
 
   const dark = resolvedScheme(uiPrefs) === "dark";

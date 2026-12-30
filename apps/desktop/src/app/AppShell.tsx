@@ -50,6 +50,7 @@ import { formatWhen, rescueName, saveSettled } from "./reservation.ts";
 import { useReservation } from "./useReservation.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
 import { PASSPHRASE_MIN } from "./limits.ts";
+import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import { tr } from "../i18n.ts";
 
 export interface AppShellProps {
@@ -715,6 +716,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   return (
     <WindowFrameContext.Provider value={backend.windowFrame ?? null}>
+    <ShortcutBindingsContext.Provider value={bindings}>
       {screen === "home" && (
         <HomeScreen
           project={session.project}
@@ -1025,6 +1027,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           }}
         />
       )}
+    </ShortcutBindingsContext.Provider>
     </WindowFrameContext.Provider>
   );
 }

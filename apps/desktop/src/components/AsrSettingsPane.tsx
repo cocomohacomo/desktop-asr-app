@@ -78,6 +78,7 @@ import { exportDisplaySettings } from "../app/displayPrefs.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
 import { AUTOSAVE_MAX_MINUTES, BACKUP_MAX_MINUTES, BACKUP_MIN_MINUTES, MINUTES_STEP } from "../app/limits.ts";
+import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { tr } from "../i18n.ts";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -350,6 +351,7 @@ function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChan
 
 /** この PC の表示・操作の好み（テーマ・フォント・聞き直し・コピー・字幕）。 */
 function PrefSections({ displayRows }: { displayRows: ReactNode }) {
+  const slowKeys = useShortcutKeys("slowPlayback");
   const prefs = useUiPrefs();
   return (
     <>
@@ -501,7 +503,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label={tr("asrSettingsPane.assistSlowLabel")}
           htmlFor="assist-slow"
-          desc={tr("asrSettingsPane.assistSlowDesc")}
+          desc={tr("asrSettingsPane.assistSlowDesc", { keys: slowKeys })}
           control={
             <select
               id="assist-slow"
@@ -1066,6 +1068,7 @@ export function AsrSettingsPane({
   askPath,
   page = false,
 }: AsrSettingsPaneProps) {
+  const zoomKeys = useShortcutKeys("zoomIn", "zoomOut");
   const closeHint = tr("asrSettingsPane.closeHint");
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
   const [category, setCategoryState] = useState<Category>(loadCategory);
@@ -1199,7 +1202,7 @@ export function AsrSettingsPane({
         <Row
           label={tr("asrSettingsPane.timelineZoomLabel")}
           htmlFor="timeline-zoom"
-          desc={tr("asrSettingsPane.timelineZoomDesc")}
+          desc={tr("asrSettingsPane.timelineZoomDesc", { keys: zoomKeys })}
           control={
             <select
               id="timeline-zoom"
