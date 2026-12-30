@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { IconButton } from "./IconButton.tsx";
@@ -50,7 +51,7 @@ export function DialogWindow({
       >
         <header className={styles.head}>
           <h2 className={styles.title}>{title}</h2>
-          <IconButton icon={X} label="閉じる（Esc）" onClick={onClose} />
+          <IconButton icon={X} label={t("dialogWindow.label")} onClick={onClose} />
         </header>
         <div className={styles.body}>{children}</div>
         <footer className={styles.foot}>{footer}</footer>

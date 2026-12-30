@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView, SpeakerView } from "@desktop-asr/contract";
 
 /**
@@ -121,6 +122,6 @@ export function speakerCandidates(
 export function newSpeakerName(speakers: readonly Pick<SpeakerView, "name">[]): string {
   const used = new Set(speakers.map((s) => halfWidthDigits(s.name.replace(/\s/g, ""))));
   let n = 1;
-  while (used.has(`話者${n}`)) n += 1;
-  return `話者${n}`;
+  while (used.has(t("speakerRename.newSpeakerName", { n }))) n += 1;
+  return t("speakerRename.newSpeakerName", { n });
 }

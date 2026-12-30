@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { LoopMode, PlaybackView } from "@desktop-asr/contract";
 
 /**
@@ -5,9 +6,9 @@ import type { LoopMode, PlaybackView } from "@desktop-asr/contract";
  * ループの切り替えは「なし」と「くり返し」の 2 つ。くり返すのは、A-B があれば A-B、なければ発話。
  */
 export const LOOP_LABEL: Record<LoopMode, string> = {
-  off: "ループなし",
-  segment: "発話ループ",
-  range: "A-B ループ",
+  off: t("playbackMode.loopLabelOff"),
+  segment: t("playbackMode.loopLabelSegment"),
+  range: t("playbackMode.loopLabelRange"),
 };
 
 /** A-B の点が両方あり、A < B か。 */

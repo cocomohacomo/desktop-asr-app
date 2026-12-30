@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   Command,
   CommandResult,
@@ -110,24 +111,24 @@ export function RecordingSourcePicker({
   }, [metering, selected, kind]);
 
   const loopbackHint = !inputDevices
-    ? "音源を確認しています"
+    ? t("recordingSourcePicker.loopbackChecking")
     : supported
     ? outputs.length === 0
-      ? "出力デバイスが見つかりません"
-      : "スピーカーやヘッドホンに流れている音（会議アプリ・動画など）を取り込みます"
-    : "この PC では PC の音を取れません";
+      ? t("recordingSourcePicker.loopbackMissing")
+      : t("recordingSourcePicker.loopbackReady")
+    : t("recordingSourcePicker.loopbackUnavailable");
   const meetingHint = supported
-    ? "自分のマイクと、PC で鳴っている音（会議の相手の声）を同時に録ります"
+    ? t("recordingSourcePicker.meetingHint")
     : loopbackHint;
   const parts = meetingParts(selected);
   const chosenOutput = outputs.some((d) => d.id === `${LOOPBACK}${parts.output}`);
   const micOptions = (
     <>
-      <option value="">OS の既定{defaultMic ? `（${defaultMic.name}）` : ""}</option>
+      <option value="">{t("recordingSourcePicker.osDefault", { name: defaultMic ? t("recordingSourcePicker.nameInParens", { name: defaultMic.name }) : "" })}</option>
       {mics.map((device) => (
         <option key={device.id} value={device.id}>
           {device.name}
-          {device.isDefault ? "（既定）" : ""}
+          {device.isDefault ? t("recordingSourcePicker.defaultSuffix") : ""}
         </option>
       ))}
     </>
@@ -135,7 +136,7 @@ export function RecordingSourcePicker({
   const refresh = (
     <IconButton
       icon={RefreshCw}
-      label="一覧を更新"
+      label={t("recordingSourcePicker.refreshLabel")}
       outlined
       onClick={() => void onCommand({ type: "RequestInputDevices" })}
     />
@@ -144,7 +145,7 @@ export function RecordingSourcePicker({
   return (
     <div className={styles.picker}>
       <div className={styles.top}>
-      <div className={styles.segmented} role="radiogroup" aria-label="録音の音源">
+      <div className={styles.segmented} role="radiogroup" aria-label={t("recordingSourcePicker.source")}>
         <button
           type="button"
           role="radio"
@@ -155,7 +156,7 @@ export function RecordingSourcePicker({
           onClick={() => switchKind("meeting")}
         >
           <Users size={15} aria-hidden="true" />
-          Web会議
+          {t("recordingSourcePicker.meeting")}
         </button>
         <button
           type="button"
@@ -163,11 +164,11 @@ export function RecordingSourcePicker({
           aria-checked={kind === "mic"}
           className={[styles.segment, kind === "mic" ? styles.segmentOn : ""].join(" ")}
           disabled={disabled}
-          title="マイクの音だけを録ります"
+          title={t("recordingSourcePicker.title")}
           onClick={() => switchKind("mic")}
         >
           <Mic size={15} aria-hidden="true" />
-          マイク
+          {t("common.microphone")}
         </button>
         <button
           type="button"
@@ -179,7 +180,7 @@ export function RecordingSourcePicker({
           onClick={() => switchKind("loopback")}
         >
           <MonitorSpeaker size={15} aria-hidden="true" />
-          PC の音
+          {t("common.computerAudio")}
         </button>
       </div>
       {metering && backend && kind !== "meeting" && (
@@ -193,17 +194,17 @@ export function RecordingSourcePicker({
             <label className={styles.part}>
               <span className={styles.partName}>
                 <Mic size={14} aria-hidden="true" />
-                自分（マイク）
+                {t("recordingSourcePicker.self")}
               </span>
               <select
                 className={styles.select}
-                aria-label="Web会議で使うマイク"
+                aria-label={t("recordingSourcePicker.meetingMic")}
                 value={parts.mic}
                 disabled={disabled}
                 onChange={(e) => choose(meetingId(e.target.value, parts.output))}
               >
                 {parts.mic !== "" && !mics.some((d) => d.id === parts.mic) && (
-                  <option value={parts.mic}>見つからないデバイス（{parts.mic}）</option>
+                  <option value={parts.mic}>{t("recordingSourcePicker.micMissing", { mic: parts.mic })}</option>
                 )}
                 {micOptions}
               </select>
@@ -214,19 +215,19 @@ export function RecordingSourcePicker({
             <label className={styles.part}>
               <span className={styles.partName}>
                 <MonitorSpeaker size={14} aria-hidden="true" />
-                相手（PC の音）
+                {t("recordingSourcePicker.other")}
               </span>
               <select
                 className={styles.select}
-                aria-label="Web会議の音が出ている出力デバイス"
+                aria-label={t("recordingSourcePicker.meetingOutput")}
                 value={parts.output}
                 disabled={disabled}
                 onChange={(e) => choose(meetingId(parts.mic, e.target.value))}
               >
                 {parts.output !== "" && !chosenOutput && (
-                  <option value={parts.output}>見つからない出力（{parts.output}）</option>
+                  <option value={parts.output}>{t("recordingSourcePicker.outputMissing", { output: parts.output })}</option>
                 )}
-                <option value="">OS の既定の出力</option>
+                <option value="">{t("recordingSourcePicker.osDefaultOutput")}</option>
                 {outputs
                   .filter((d) => d.id !== `${LOOPBACK}default`)
                   .map((device) => (
@@ -242,7 +243,7 @@ export function RecordingSourcePicker({
           </div>
           <div className={styles.row}>
             <p className={styles.hint}>
-              {meetingHint}。通知音や動画など、PC で鳴るほかの音も入ります。会議アプリの音の出力先が既定と違うときは、「相手」で同じ出力を選んでください。
+              {t("recordingSourcePicker.meetingNote", { meetingHint })}
             </p>
             {refresh}
           </div>
@@ -252,7 +253,7 @@ export function RecordingSourcePicker({
       <div className={styles.row}>
         <select
           className={styles.select}
-          aria-label={kind === "mic" ? "録音に使うマイク" : "音を取る出力デバイス"}
+          aria-label={kind === "mic" ? t("recordingSourcePicker.mic") : t("recordingSourcePicker.output")}
           value={selected === MIC_DEFAULT ? "" : (selected ?? "")}
           disabled={disabled}
           onChange={(e) => choose(e.target.value === "" ? MIC_DEFAULT : e.target.value)}
@@ -260,14 +261,14 @@ export function RecordingSourcePicker({
           {kind === "mic" ? (
             <>
               {inputDevices?.selectedMissing && selected && (
-                <option value={selected}>見つからないデバイス（{selected}）</option>
+                <option value={selected}>{t("recordingSourcePicker.selectedMicMissing", { selected })}</option>
               )}
               {micOptions}
             </>
           ) : (
             <>
               {inputDevices?.selectedMissing && selected && (
-                <option value={selected}>見つからない出力（{selected}）</option>
+                <option value={selected}>{t("recordingSourcePicker.selectedOutputMissing", { selected })}</option>
               )}
               {outputs.map((device) => (
                 <option key={device.id} value={device.id}>
@@ -282,7 +283,7 @@ export function RecordingSourcePicker({
       )}
 
       {kind === "loopback" && (
-        <p className={styles.hint}>{loopbackHint}。</p>
+        <p className={styles.hint}>{t("recordingSourcePicker.loopbackSentence", { loopbackHint })}</p>
       )}
       {error && !onResult && (
         <p className={styles.error} role="alert">
@@ -294,14 +295,14 @@ export function RecordingSourcePicker({
 }
 
 const SIGNAL_TEXT: Record<SignalState, string> = {
-  waiting: "確認中…",
-  sound: "音声あり",
-  silent: "音声なし",
+  waiting: t("recordingSourcePicker.signalTextWaiting"),
+  sound: t("recordingSourcePicker.signalTextSound"),
+  silent: t("recordingSourcePicker.signalTextSilent"),
 };
 
 const SILENT_HINT: Record<"mic" | "loopback", string> = {
-  mic: "マイクに向かって話してください。ミュートやデバイスの選択も確かめてください。",
-  loopback: "取り込みたい音声を再生してください。録音中の無音は無音のまま記録します。",
+  mic: t("recordingSourcePicker.silentHintMic"),
+  loopback: t("recordingSourcePicker.silentHintLoopback"),
 };
 
 /**
@@ -343,14 +344,14 @@ function SignalIndicator({
   let level = 0;
   for (const value of levels) level = Math.max(level, value);
   const bars = [0.55, 1, 0.75, 0.9, 0.6];
-  const source = kind === "mic" ? "マイク" : "PC の音";
+  const source = kind === "mic" ? t("common.microphone") : t("common.computerAudio");
   const hint = state === "silent" ? SILENT_HINT[kind] : undefined;
   return (
     <div
       className={[styles.signal, styles[`signal-${state}`]].join(" ")}
       role="status"
       aria-live="polite"
-      aria-label={`${source}: ${SIGNAL_TEXT[state]}${hint ? `。${hint}` : ""}`}
+      aria-label={`${source}: ${SIGNAL_TEXT[state]}${hint ? t("recordingSourcePicker.signalIndicatorAriaLabel", { hint }) : ""}`}
       title={hint}
     >
       <span className={styles.bars} aria-hidden="true">

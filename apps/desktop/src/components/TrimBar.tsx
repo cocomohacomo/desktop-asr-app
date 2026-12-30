@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DocumentView } from "@desktop-asr/contract";
 import { useEffect } from "react";
 import { trimSummary } from "../app/trim.ts";
@@ -52,12 +53,12 @@ export function TrimBar({
   const summary = trimSummary(document);
   if (!summary) return null;
   return (
-    <section className={`${styles.bar} ${styles.warn} ${styles.bottom}`} aria-label="音声の前後の切り取り">
+    <section className={`${styles.bar} ${styles.warn} ${styles.bottom}`} aria-label={t("trimBar.ariaLabel")}>
       <p className={styles.text}>
-        {summary}を切り取ります。保存すると、その音声と薄く表示した本文を廃棄します。保存するまでは元に戻せます。
+        {t("trimBar.message", { summary })}
       </p>
       <Button disabled={disabled} onClick={onCancel}>
-        切り取りをやめる
+        {t("trimBar.cancel")}
       </Button>
     </section>
   );

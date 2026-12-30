@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { createContext, useContext } from "react";
 import {
   resolveBindings,
@@ -19,14 +20,14 @@ export function withShortcut(
   action: ShortcutAction,
 ): string {
   const keys = bindings[action];
-  return keys.length === 0 ? text : `${text}（${keys.join(" / ")}）`;
+  return keys.length === 0 ? text : t("shortcutHints.withShortcut", { text, keys: keys.join(" / ") });
 }
 
 /** 今の割り当てで、いくつかの操作のキーを「（キー / キー）」にする。どれにも無ければ空。 */
 export function useShortcutKeys(...actions: ShortcutAction[]): string {
   const bindings = useContext(ShortcutBindingsContext);
   const keys = actions.flatMap((action) => bindings[action][0] ?? []);
-  return keys.length === 0 ? "" : `（${keys.join(" / ")}）`;
+  return keys.length === 0 ? "" : t("shortcutHints.useShortcutKeys", { keys: keys.join(" / ") });
 }
 
 /** 今の割り当てで「文言（キー）」を作る。 */

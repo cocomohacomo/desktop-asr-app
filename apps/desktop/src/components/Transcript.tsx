@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   Command,
   CommandResult,
@@ -495,7 +496,7 @@ export function Transcript({
   };
 
   return (
-    <section className={styles.pane} aria-label="文字起こし">
+    <section className={styles.pane} aria-label={t("transcript.ariaLabel")}>
       <div
         className={[
           styles.body,
@@ -570,7 +571,7 @@ export function Transcript({
           >
             {showSpeakers && (
               <span className={styles.speakerLabel}>
-                <span className={styles.speaker}>認識途中</span>
+                <span className={styles.speaker}>{t("transcript.partial")}</span>
                 <span className={styles.speakerSep} aria-hidden>
                   {" : "}
                 </span>
@@ -592,10 +593,10 @@ export function Transcript({
           <div ref={tailRef} className={styles.listening}>
             <span className={styles.listeningDot} aria-hidden />
             {listening === "preparing"
-              ? "録音しています。文字は音声認識の準備ができてから出ます。"
+              ? t("transcript.recordingPreparing")
               : segments.length === 0
-                ? "聞き取っています。文字は話の区切りごとに出ます。"
-                : "聞き取り中"}
+                ? t("transcript.listeningBySentence")
+                : t("transcript.listening")}
           </div>
         )}
         {document && document.segments.length === 0 && !partial && empty}

@@ -1,4 +1,5 @@
 // 本番実装: Tauri の invoke と Channel でコアと通信する。
+import { t } from "../locales/index.ts";
 import type {
   Command,
   CommandResult,
@@ -26,7 +27,7 @@ export const SUBSCRIPTION_FAILED: CoreEvent = {
   level: "error",
   code: "subscriptionFailed",
   message:
-    "コアからの知らせを受け取れません。表示が古いままの可能性があります。保存してからアプリを再起動してください。",
+    t("tauriBackend.subscriptionFailedMessage"),
 };
 
 export function createTauriBackend(): Backend {

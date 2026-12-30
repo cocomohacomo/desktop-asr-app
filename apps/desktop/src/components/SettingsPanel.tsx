@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { useEffect, useRef, type ReactNode } from "react";
 import { nextTrapIndex } from "../app/focusTrap.ts";
 import styles from "./SettingsPanel.module.css";
@@ -12,7 +13,7 @@ const FOCUSABLE =
  */
 export function SettingsPanel({
   onClose,
-  label = "設定",
+  label = t("common.settings"),
   children,
 }: {
   onClose: () => void;

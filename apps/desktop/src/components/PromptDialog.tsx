@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./ConfirmDialog.module.css";
@@ -59,7 +60,7 @@ export function PromptDialog({
           />
         </label>
         <div className={styles.actions}>
-          <Button onClick={onCancel}>キャンセル</Button>
+          <Button onClick={onCancel}>{t("common.cancel")}</Button>
           <Button
             variant="primary"
             disabled={!canConfirm}

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { X } from "lucide-react";
 import { useState } from "react";
 import styles from "./AliasInput.module.css";
@@ -23,8 +24,8 @@ export function AliasInput({
   value,
   onChange,
   term,
-  label = "表示ゆらぎ",
-  placeholder = "表示ゆらぎ（Enter で追加・複数可）",
+  label = t("aliasInput.label"),
+  placeholder = t("aliasInput.placeholder"),
 }: AliasInputProps) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export function AliasInput({
     const next = [...value];
     for (const part of parts) {
       if (part === term?.trim()) {
-        setProblem(`「${part}」は用語と同じです`);
+        setProblem(t("aliasInput.commit", { part }));
         continue;
       }
       if (!next.includes(part)) next.push(part);
@@ -51,7 +52,7 @@ export function AliasInput({
             <button
               type="button"
               className={styles.remove}
-              aria-label={`${label}「${alias}」を外す`}
+              aria-label={t("aliasInput.ariaLabel", { label, alias })}
               onClick={() => onChange(value.filter((a) => a !== alias))}
             >
               <X size={12} aria-hidden="true" />
@@ -61,7 +62,7 @@ export function AliasInput({
         <input
           className={styles.input}
           aria-label={label}
-          placeholder={value.length === 0 ? placeholder : "さらに追加"}
+          placeholder={value.length === 0 ? placeholder : t("aliasInput.placeholderMore")}
           value={text}
           onChange={(e) => {
             setProblem(null);

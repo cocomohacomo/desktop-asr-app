@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { AudioInspectionView } from "@desktop-asr/contract";
 import { FileAudio, Layers, X } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -79,14 +80,14 @@ export function ImportReview({
     ref.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [first, paths.length]);
   return (
-    <section ref={ref} className={`${ws.panel} ${styles.review}`} aria-label="選んだファイルの確認">
+    <section ref={ref} className={`${ws.panel} ${styles.review}`} aria-label={t("importReview.ariaLabel")}>
       <div className={ws.panelHead}>
         <h3 className={ws.panelTitle}>
           {single ? <FileAudio size={18} aria-hidden="true" /> : <Layers size={18} aria-hidden="true" />}
-          {single ? "ファイルから作成" : `まとめて作成（${paths.length} 件・バッチ処理）`}
+          {single ? t("importReview.titleSingle") : t("importReview.titleBatch", { count: paths.length })}
         </h3>
         <span className={ws.spacer} />
-        <IconButton icon={X} label="選び直す（取り消す）" onClick={onCancel} />
+        <IconButton icon={X} label={t("importReview.reselect")} onClick={onCancel} />
       </div>
 
       {!single && (
@@ -103,7 +104,7 @@ export function ImportReview({
           <div className={styles.fileHead}>
             <strong>{inspection?.fileName ?? baseName(path)}</strong>
             <span className={`${styles.badge} ${verdictClass}`} role="status">
-              {checking ? "検証中 · 内容・デコーダーを確認中" : VERDICT_LABEL[inspection!.verdict]}
+              {checking ? t("importReview.checking") : VERDICT_LABEL[inspection!.verdict]}
             </span>
           </div>
           {inspection?.message && (
@@ -111,26 +112,26 @@ export function ImportReview({
           )}
           {inspection && (
             <dl className={styles.facts}>
-              <Fact label="形式" value={inspection.format ?? "—"} />
+              <Fact label={t("importReview.format")} value={inspection.format ?? "—"} />
               <Fact
-                label="長さ"
+                label={t("importReview.duration")}
                 value={
                   inspection.frames !== null && rate ? formatDuration(inspection.frames, rate) : "—"
                 }
               />
-              <Fact label="サンプルレート" value={rate ? `${rate / 1000} kHz` : "—"} />
+              <Fact label={t("importReview.sampleRate")} value={rate ? `${rate / 1000} kHz` : "—"} />
               <Fact
-                label="チャンネル"
+                label={t("importReview.channels")}
                 value={inspection.channels !== null ? `${inspection.channels} ch` : "—"}
               />
               <Fact
-                label="サイズ"
+                label={t("importReview.size")}
                 value={inspection.sizeBytes !== null ? formatBytes(inspection.sizeBytes) : "—"}
               />
             </dl>
           )}
           <label className={styles.titleField}>
-            <span>題名（任意・文書情報に入ります）</span>
+            <span>{t("importReview.titleField")}</span>
             <input
               value={title}
               placeholder={inspection ? suggestedProjectName(inspection.fileName).replace(/\.vdoc$/i, "") : ""}
@@ -138,7 +139,7 @@ export function ImportReview({
               onChange={(e) => onTitleChange(e.target.value)}
             />
             {titleTooLong && (
-              <span className={styles.error}>{META_LINE_MAX} 文字までです。</span>
+              <span className={styles.error}>{t("importReview.titleTooLong", { metaLineMax: META_LINE_MAX })}</span>
             )}
           </label>
         </div>
@@ -146,38 +147,38 @@ export function ImportReview({
 
       <dl className={`${styles.facts} ${styles.factsWide}`}>
         <Fact
-          label="作成するファイル"
+          label={t("importReview.output")}
           value={
             !single
-              ? `${paths.length} 件（1 ファイルごとに 1 つの .vdoc）`
+              ? t("importReview.value", { count: paths.length })
               : inspection
                 ? suggestedProjectName(inspection.fileName)
                 : "—"
           }
         />
-        <Fact label="保存先" value={savePath ?? "—"} />
+        <Fact label={t("common.destination")} value={savePath ?? "—"} />
       </dl>
       <div className={styles.row}>
-        <Button onClick={onChooseSave}>{single ? "別の保存先を選ぶ" : "別のフォルダを選ぶ"}</Button>
+        <Button onClick={onChooseSave}>{single ? t("importReview.otherDestination") : t("importReview.otherFolder")}</Button>
         {savePath && (saveFallback || inSourceFolder) && (
           <span className={`${styles.badge} ${styles.badgeOk}`}>
-            {saveFallback ? "一時フォルダ" : "ファイルと同じフォルダ"}
+            {saveFallback ? t("importReview.tempFolder") : t("importReview.sameFolder")}
           </span>
         )}
         <span className={ws.spacer} />
-        <Button onClick={onCancel}>取り消す</Button>
+        <Button onClick={onCancel}>{t("importReview.cancel")}</Button>
         <Button
           variant="primary"
           disabled={(single && (!ready || titleTooLong)) || busy}
           onClick={onImport}
         >
-          {single ? "作成して文字起こしを始める" : "バッチ処理に追加"}
+          {single ? t("importReview.createAndTranscribe") : t("importReview.addToBatch")}
         </Button>
       </div>
       <p className={styles.note}>
         {saveFallback
-          ? "元のフォルダに書き込めないため、一時フォルダに保存します。"
-          : "原本は変更せず、新しい .vdoc に保持します。既存ファイルと同名のときは、上書きする前に確認します。"}
+          ? t("importReview.tempFolderHint")
+          : t("importReview.originalHint")}
       </p>
     </section>
   );

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { Plus, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import {
@@ -34,7 +35,7 @@ function choices<T extends MenuCommandId | SideItemId>(
     {
       key: "arrange",
       icon: SlidersHorizontal,
-      label: "並べ替える・外す…",
+      label: t("addCommand.arrangeLabel"),
       divided: true,
       onSelect: onArrange,
     },
@@ -49,13 +50,13 @@ export function QuickAdd({ onArrange }: { onArrange: () => void }) {
   return (
     <PopoverButton
       icon={Plus}
-      label="クイックメニューにコマンドを追加"
-      tip="よく使うコマンドを、この列に出します。"
+      label={t("addCommand.quickAddLabel")}
+      tip={t("addCommand.quickAddTip")}
     >
       {(close) => (
         <>
-          <div className={styles.places} role="group" aria-label="置く場所">
-            <span className={styles.legend}>置く場所</span>
+          <div className={styles.places} role="group" aria-label={t("addCommand.quickAddAriaLabel")}>
+            <span className={styles.legend}>{t("addCommand.quickAddAriaLabel")}</span>
             {QUICK_PLACES.map((p) => (
               <button
                 key={p.id}
@@ -87,14 +88,14 @@ export function SideAdd({ onArrange }: { onArrange: () => void }) {
   const { side } = useUiPrefs();
   const panels = new Set<string>(SIDE_PANELS.map((p) => p.id));
   const unused = SIDE_ITEMS.filter((c) => !side.includes(c.id)).map((c) =>
-    panels.has(c.id) ? { ...c, text: `${c.text}（パネル）` } : c,
+    panels.has(c.id) ? { ...c, text: t("addCommand.unusedText", { text: c.text }) } : c,
   );
   return (
     <PopoverButton
       icon={Plus}
-      text="追加"
-      label="サイドメニューに追加"
-      tip="パネルやコマンドを、この列の終わりに足します。"
+      text={t("addCommand.sideAddText")}
+      label={t("addCommand.sideAddLabel")}
+      tip={t("addCommand.sideAddTip")}
     >
       {(close) => (
         <MenuItems

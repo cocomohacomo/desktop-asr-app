@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView } from "@desktop-asr/contract";
 import { useState } from "react";
 import { formatClock } from "../app/format.ts";
@@ -29,31 +30,31 @@ export function VoiceprintDialog({
   };
   return (
     <ConfirmDialog
-      title="声紋を登録します"
-      body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
+      title={t("voiceprintDialog.title")}
+      body={t("voiceprintDialog.body")}
       details={[
         {
-          label: "音声範囲",
+          label: t("voiceprintDialog.range"),
           text: formatClock(segment.start, sampleRate) + " – " + formatClock(segment.end, sampleRate),
         },
         {
-          label: "長さ",
-          text: ((segment.end - segment.start) / sampleRate).toFixed(2) + " 秒",
+          label: t("voiceprintDialog.length"),
+          text: t("voiceprintDialog.seconds", { seconds: ((segment.end - segment.start) / sampleRate).toFixed(2) }),
         },
         {
-          label: "条件",
-          text: VOICEPRINT_CONDITIONS + "。満たさないときは登録せず、理由をお知らせします。",
+          label: t("voiceprintDialog.condition"),
+          text: t("voiceprintDialog.conditionText", { voiceprintConditions: VOICEPRINT_CONDITIONS }),
         },
-        { label: "保存先", text: "このPCのASRライブラリ暗号化声紋ストア" },
+        { label: t("common.destination"), text: t("voiceprintDialog.storage") },
       ]}
-      cancelLabel="登録しない"
-      confirmLabel="この音声で登録"
+      cancelLabel={t("voiceprintDialog.cancelLabel")}
+      confirmLabel={t("voiceprintDialog.confirmLabel")}
       confirmDisabled={!trimmed}
       onCancel={onCancel}
       onConfirm={confirm}
     >
       <label className={styles.field}>
-        登録名
+        {t("voiceprintDialog.name")}
         <input
           data-autofocus
           value={name}

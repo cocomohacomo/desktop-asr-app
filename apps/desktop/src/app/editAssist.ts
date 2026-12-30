@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView, SpeakerView } from "@desktop-asr/contract";
 
 /** 発話に出てくる話者（話者範囲の順、重複なし）。話者の無い範囲は `null`。 */
@@ -37,7 +38,7 @@ export function speakerGroups(
   }
   const unassigned: SpeakerGroup = {
     id: null,
-    name: "未割当",
+    name: t("common.unassigned"),
     role: null,
     segmentIds: [],
     samples: 0,

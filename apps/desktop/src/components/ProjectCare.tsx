@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   BackupsView,
   Command,
@@ -18,18 +19,17 @@ export interface ProjectCareProps {
 export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
   return (
     <details className={styles.details}>
-      <summary>{project.name} の保存履歴とバックアップ</summary>
-      <section className={styles.panel} aria-label="保存履歴">
-        <h2 className={styles.heading}>保存履歴</h2>
+      <summary>{t("projectCare.title", { name: project.name })}</summary>
+      <section className={styles.panel} aria-label={t("projectCare.ariaLabel")}>
+        <h2 className={styles.heading}>{t("projectCare.ariaLabel")}</h2>
         {(project?.revisions.length ?? 0) === 0 ? (
-          <p className={styles.empty}>履歴はまだありません。</p>
+          <p className={styles.empty}>{t("projectCare.historyEmpty")}</p>
         ) : (
           <ul className={styles.list}>
             {project.revisions.map((rev) => (
               <li key={rev.id} className={styles.row}>
                 <span>
-                  世代 {rev.generation} · {formatDateTime(rev.createdAt)}
-                  {rev.note ? ` · ${rev.note}` : ""}
+                  {t("projectCare.historyRow", { generation: rev.generation, createdAt: formatDateTime(rev.createdAt), note: rev.note ? ` · ${rev.note}` : "" })}
                 </span>
                 <Button
                   onClick={() =>
@@ -39,7 +39,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
                     })
                   }
                 >
-                  復元する
+                  {t("projectCare.restore")}
                 </Button>
               </li>
             ))}
@@ -47,25 +47,24 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
         )}
       </section>
 
-      <section className={styles.panel} aria-label="バックアップ">
+      <section className={styles.panel} aria-label={t("common.backup")}>
         <div className={styles.headingRow}>
-          <h2 className={styles.heading}>プロジェクトのバックアップ</h2>
+          <h2 className={styles.heading}>{t("projectCare.backups")}</h2>
           <Button
             disabled={!project?.path}
             onClick={() => void onCommand({ type: "BackupProject" })}
           >
-            今すぐ作成
+            {t("projectCare.backupNow")}
           </Button>
         </div>
         <p className={styles.meta}>
-          周期 {backups?.intervalMinutes ?? 30} 分
-          {backups?.running ? " · 作成中" : ""}
+          {t("projectCare.interval", { intervalMinutes: backups?.intervalMinutes ?? 30, state: backups?.running ? t("projectCare.creating") : "" })}
         </p>
         <ul className={styles.list}>
           {(backups?.items ?? []).map((item) => (
             <li key={item.id} className={styles.row}>
               <span>
-                {formatDateTime(item.createdAt)} · 世代 {item.generation}
+                {t("projectCare.backupRow", { createdAt: formatDateTime(item.createdAt), generation: item.generation })}
               </span>
               <Button
                 onClick={() =>
@@ -75,13 +74,13 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
                   })
                 }
               >
-                復元する
+                {t("projectCare.restore")}
               </Button>
             </li>
           ))}
         </ul>
         <p className={styles.meta}>
-          自動保存とバックアップの間隔は「設定 › 保存とバックアップ」で変えます。
+          {t("projectCare.intervalHint")}
         </p>
       </section>
     </details>

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { memo, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import type { CaretMove } from "../app/bodyCaret.ts";
@@ -96,7 +97,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
   drafts: DraftCommits;
   actions: TranscriptActions;
 }) {
-  const proofHint = useShortcutHint("校正済み。外す・付ける", "toggleProofread");
+  const proofHint = useShortcutHint(t("transcriptParagraph.transcriptSegmentProofHint"), "toggleProofread");
   const noteKey = useShortcutKeys("editNote");
   const classes = [
     styles.segment,
@@ -139,7 +140,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
         <span
           className={styles.reviewedMark}
           title={proofHint}
-          aria-label="校正済み"
+          aria-label={t("transcriptParagraph.proofread")}
           {...{ [NON_TEXT_ATTR]: "" }}
         >
           ✓
@@ -150,8 +151,8 @@ const TranscriptSegment = memo(function TranscriptSegment({
           type="button"
           className={styles.noteMark}
           tabIndex={-1}
-          title={`メモ: ${segment.note}（押すと直せます）${noteKey}`}
-          aria-label={`メモ: ${segment.note}`}
+          title={t("transcriptParagraph.transcriptSegmentTitle", { note: segment.note, noteKey })}
+          aria-label={t("transcriptParagraph.noteOf", { note: segment.note })}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={() => actions.editNote(segment.id)}
         >
@@ -163,7 +164,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
           className={styles.lockReason}
           {...{ [NON_TEXT_ATTR]: "" }}
         >
-          再認識でロック
+          {t("transcriptParagraph.transcriptSegment")}
         </span>
       )}
     </span>
@@ -280,7 +281,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           type="button"
           className={styles.heading}
           tabIndex={-1}
-          title={`見出し・メモ（押すと直せます）${noteKey}`}
+          title={t("transcriptParagraph.noteTitle", { noteKey })}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={() => actions.editNote(paragraph.segments[0]!.id)}
         >
@@ -316,12 +317,12 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           title={
             readOnly
               ? undefined
-              : `押すと名前を直せます${nameKey}。Ctrl・Shift で発話を選ぶ`
+              : t("transcriptParagraph.speakerNameTitle", { nameKey })
           }
           className={styles.speakerLabel}
           tabIndex={-1}
           aria-pressed={paragraphSelected}
-          aria-label={`${paragraph.label} の段落を選択`}
+          aria-label={t("transcriptParagraph.transcriptParagraphAriaLabel", { label: paragraph.label })}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={(e) => {
             actions.selectParagraph(ids, e);

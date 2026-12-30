@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { ReactNode } from "react";
 import {
@@ -60,36 +61,36 @@ function OrderedList<T extends MenuCommandId | SideItemId>({
               <IconButton
                 icon={ArrowUp}
                 size={14}
-                label={`「${item.text}」を前へ`}
+                label={t("menuEditors.moveUp", { text: item.text })}
                 disabled={index === 0}
                 onClick={() => onMove(id, -1)}
               />
               <IconButton
                 icon={ArrowDown}
                 size={14}
-                label={`「${item.text}」を後ろへ`}
+                label={t("menuEditors.moveDown", { text: item.text })}
                 disabled={index === items.length - 1}
                 onClick={() => onMove(id, 1)}
               />
               <IconButton
                 icon={X}
                 size={14}
-                label={`「${item.text}」を外す`}
+                label={t("menuEditors.remove", { text: item.text })}
                 onClick={() => onRemove(id)}
               />
             </li>
           );
         })}
-        {items.length === 0 && <li className={styles.none}>何も置いていません</li>}
+        {items.length === 0 && <li className={styles.none}>{t("menuEditors.empty")}</li>}
       </ol>
       <select
         className={styles.select}
-        aria-label={`${name}に足すコマンド`}
+        aria-label={t("menuEditors.orderedListAriaLabel", { name })}
         value=""
         disabled={unused.length === 0}
         onChange={(e) => onAdd(e.target.value as T)}
       >
-        <option value="">コマンドを足す…</option>
+        <option value="">{t("menuEditors.addCommand")}</option>
         {unused.map((c) => (
           <option key={c.id} value={c.id}>
             {c.text}
@@ -103,7 +104,7 @@ function OrderedList<T extends MenuCommandId | SideItemId>({
 function Reset({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
   return (
     <button type="button" className={styles.reset} disabled={disabled} onClick={onClick}>
-      はじめの並びに戻す
+      {t("menuEditors.reset")}
     </button>
   );
 }
@@ -123,7 +124,7 @@ export function QuickMenuEditor() {
         <div key={p.id}>
           <h4 className={styles.legend}>{p.text}</h4>
           <OrderedList<MenuCommandId>
-            name={`クイックメニューの${p.text}`}
+            name={t("menuEditors.quickMenuEditorName", { text: p.text })}
             items={quick[p.id]}
             all={MENU_COMMANDS}
             unused={unused}
@@ -133,7 +134,7 @@ export function QuickMenuEditor() {
             extra={(id, text) => (
               <select
                 className={styles.place}
-                aria-label={`「${text}」の置き場所`}
+                aria-label={t("menuEditors.extraAriaLabel", { text })}
                 value={p.id}
                 onChange={(e) => place(id, e.target.value as QuickPlace)}
               >
@@ -163,11 +164,11 @@ export function SideMenuEditor() {
   return (
     <div className={styles.list}>
       <OrderedList<SideItemId>
-        name="サイドメニュー"
+        name={t("common.sideMenu")}
         items={side}
         all={SIDE_ITEMS}
         unused={SIDE_ITEMS.filter((c) => !side.includes(c.id)).map((c) =>
-          panels.has(c.id) ? { ...c, text: `${c.text}（パネル）` } : c,
+          panels.has(c.id) ? { ...c, text: t("menuEditors.unusedText", { text: c.text }) } : c,
         )}
         onMove={(id, by) => save(moveItem(side, id, by))}
         onRemove={(id) => save(side.filter((x) => x !== id))}

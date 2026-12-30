@@ -1,4 +1,5 @@
 // 「保存して終了」: 録音を止め、最後の文字起こしと保存が終わるのを待ってから閉じる。
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
 import { saveFailedSince } from "./trimSave.ts";
 import { recordingActive } from "./windowStatus.ts";
@@ -71,7 +72,7 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
       if (done.save.state === "failed") {
         return {
           ok: false,
-          message: "保存に失敗しました。保存先を確かめてから、もう一度試してください。",
+          message: t("closeFlow.saveThenCloseMessage"),
         };
       }
       // 保存の後に再認識が始まっていたら、それも待って保存し直す。
@@ -132,7 +133,7 @@ export function closeRequestHandler(deps: {
     if (done === null) {
       const waiting = work
         .catch((error: unknown) => {
-          console.error("閉じる前に入力を文書へ入れられません", error);
+          console.error(t("closeFlow.commitWaiting"), error);
         })
         .finally(() => {
           if (late === waiting) late = null;
@@ -150,18 +151,18 @@ export function closeRequestHandler(deps: {
       try {
         committed = await commit();
       } catch (error) {
-        console.error("閉じる前に入力を文書へ入れられません", error);
+        console.error(t("closeFlow.commitWaiting"), error);
       }
       if (!committed && !refused) {
         refused = true;
         deps.warn(
-          "入力中の文字を文書に入れられなかったため、終了をやめました。文字は画面に残っています。もう一度閉じると、入力を捨てて終了するかを確かめます。",
+          t("closeFlow.pendingInputKept"),
         );
         return;
       }
       refused = false;
       const reasons = deps.blockers();
-      if (!committed) reasons.unshift("文書に入れられていない入力があります。終了すると失われます。");
+      if (!committed) reasons.unshift(t("closeFlow.pendingInputLost"));
       if (reasons.length === 0) deps.close();
       else deps.confirm(reasons);
     } finally {

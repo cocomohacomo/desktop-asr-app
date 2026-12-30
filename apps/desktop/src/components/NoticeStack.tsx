@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { Bell } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { noticeTitle, shouldShowNoticeMessage } from "../app/noticeLabels.ts";
@@ -53,22 +54,22 @@ function NoticeCard({
         .filter(Boolean)
         .join(" ")}
       role={notice.level === "error" ? "alert" : "status"}
-      title={`内部コード: ${notice.code}`}
+      title={t("noticeStack.noticeCardTitle", { code: notice.code })}
     >
       <div className={styles.body}>
         <span className={styles.title}>{title}</span>
         {showMessage && <span className={styles.message}>{notice.message}</span>}
         {guide && (
           <dl className={styles.guide}>
-            <dt>影響</dt>
+            <dt>{t("noticeStack.impact")}</dt>
             <dd>{guide.impact}</dd>
             {guide.preserved && (
               <>
-                <dt>データ</dt>
+                <dt>{t("noticeStack.data")}</dt>
                 <dd>{guide.preserved}</dd>
               </>
             )}
-            <dt>次の操作</dt>
+            <dt>{t("noticeStack.next")}</dt>
             <dd>{guide.next}</dd>
           </dl>
         )}
@@ -85,11 +86,11 @@ function NoticeCard({
         )}
         {notice.code === "termSuggested" && notice.term && onAcceptTerm && (
           <button type="button" className={styles.dismiss} onClick={() => onAcceptTerm(notice)}>
-            辞書に追加
+            {t("noticeStack.addToDictionary")}
           </button>
         )}
         <button type="button" className={styles.dismiss} onClick={() => onDismiss(notice.id)}>
-          閉じる
+          {t("common.close")}
         </button>
       </div>
     </div>
@@ -196,23 +197,23 @@ export function NoticeBadge({
         type="button"
         className={[styles.badge, failed ? styles.badgeError : ""].join(" ")}
         aria-expanded={open}
-        title="確認が必要な知らせを開く"
+        title={t("noticeStack.noticeBadgeTitle")}
         onClick={() => setOpen((v) => !v)}
       >
         <Bell size={14} aria-hidden />
-        知らせ <span className={styles.count}>{count}</span>
+        {t("noticeStack.badge")}<span className={styles.count}>{count}</span>
       </button>
       {open && (
-        <div className={styles.panel} role="dialog" aria-label="確認が必要な知らせ">
+        <div className={styles.panel} role="dialog" aria-label={t("noticeStack.noticeBadgeAriaLabel")}>
           <div className={styles.panelHead}>
-            <span className={styles.title}>確認が必要な知らせ</span>
+            <span className={styles.title}>{t("noticeStack.noticeBadgeAriaLabel")}</span>
             {count > 1 && (
               <button
                 type="button"
                 className={styles.dismiss}
                 onClick={() => items.forEach((n) => handlers.onDismiss(n.id))}
               >
-                すべて閉じる
+                {t("noticeStack.closeAll")}
               </button>
             )}
           </div>

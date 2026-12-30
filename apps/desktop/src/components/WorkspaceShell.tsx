@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import {
   BookText,
   FilePen,
@@ -88,7 +89,7 @@ export function WorkspaceShell({
     <div className={styles.shell}>
       <header className={styles.topbar} data-titlebar="">
         <span className={styles.app}>VDoc Studio</span>
-        <span className={styles.crumb}>ワークスペース</span>
+        <span className={styles.crumb}>{t("workspaceShell.title")}</span>
         {progress && (
           <>
             <span className={styles.fileName} title={progress.name}>
@@ -101,51 +102,51 @@ export function WorkspaceShell({
         <WindowControls />
       </header>
       <div className={styles.body}>
-        <nav className={styles.nav} aria-label="ワークスペース">
+        <nav className={styles.nav} aria-label={t("workspaceShell.title")}>
           {nav.onBack && (
             <>
-              <p className={styles.navHeading}>編集中</p>
+              <p className={styles.navHeading}>{t("workspaceShell.editing")}</p>
               <button
                 type="button"
                 className={[styles.navItem, styles.editing].join(" ")}
-                title="編集画面に戻る"
-                aria-label={`編集画面に戻る: ${nav.editingName ?? "無題"}`}
+                title={t("common.backToEditor")}
+                aria-label={t("workspaceShell.ariaLabel", { editingName: nav.editingName ?? t("common.untitled") })}
                 onClick={nav.onBack}
               >
                 <FilePen size={16} aria-hidden="true" />
-                <span className={styles.editingName}>{nav.editingName ?? "無題"}</span>
+                <span className={styles.editingName}>{nav.editingName ?? t("common.untitled")}</span>
               </button>
               <span className={styles.navGap} aria-hidden="true" />
             </>
           )}
-          <p className={styles.navHeading}>ワークスペース</p>
+          <p className={styles.navHeading}>{t("workspaceShell.title")}</p>
           <NavItem
             icon={House}
-            label="ホーム"
+            label={t("common.home")}
             active={active === "home"}
             onClick={nav.onHome}
           />
           <NavItem
             icon={Layers}
-            label="バッチ処理"
+            label={t("common.batch")}
             active={active === "batch"}
             onClick={nav.onBatch}
           />
           <NavItem
             icon={Users}
-            label="話者ライブラリ"
+            label={t("common.speakerLibrary")}
             active={active === "voiceprints"}
             onClick={() => nav.onLibrary("voiceprints")}
           />
           <NavItem
             icon={BookText}
-            label="辞書ライブラリ"
+            label={t("common.dictionaryLibrary")}
             active={active === "dictionaries"}
             onClick={() => nav.onLibrary("dictionaries")}
           />
           <NavItem
             icon={Settings}
-            label="設定"
+            label={t("common.settings")}
             active={active === "settings"}
             onClick={() => nav.onLibrary("settings")}
           />

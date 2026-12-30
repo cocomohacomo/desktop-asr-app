@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView } from "@desktop-asr/contract";
 import {
   useEffect,
@@ -247,7 +248,7 @@ export function SegmentText({
       contentEditable={editable}
       suppressContentEditableWarning
       spellCheck={false}
-      title={segment.locked ? "再認識中のため編集できません" : undefined}
+      title={segment.locked ? t("segmentText.title") : undefined}
       onMouseDown={() => {
         caretGoal.x = null;
       }}

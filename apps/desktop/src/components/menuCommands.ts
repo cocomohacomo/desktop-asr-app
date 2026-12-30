@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { LucideIcon } from "lucide-react";
 import type { MenuCommandId, SideItemId } from "../app/editorCommands.ts";
 
@@ -24,5 +25,5 @@ export interface MenuCommands {
 
 /** 「名前（キー）」。 */
 export function commandLabel(text: string, key: string | undefined): string {
-  return key ? `${text}（${key}）` : text;
+  return key ? t("menuCommands.commandLabel", { text, key }) : text;
 }

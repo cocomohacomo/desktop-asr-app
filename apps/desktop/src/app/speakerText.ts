@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView } from "@desktop-asr/contract";
 import { graphemes } from "./textOffsets.ts";
 
@@ -14,14 +15,14 @@ export function primarySpeakerLabel(
   if (speakerIds.size > 1) {
     const namedSpeakers = [...speakerIds].filter((id) => id !== null).length;
     const includesUnassigned = speakerIds.has(null);
-    if (namedSpeakers === 0) return "未割当";
+    if (namedSpeakers === 0) return t("common.unassigned");
     return includesUnassigned
-      ? "複数（" + namedSpeakers + "人・未割当を含む）"
-      : "複数（" + namedSpeakers + "人）";
+      ? t("speakerText.multipleWithUnassigned", { namedSpeakers })
+      : t("speakerText.multiple", { namedSpeakers });
   }
   const first = segment.speakerSpans[0]?.speakerId;
-  if (!first) return "未割当";
-  return names.get(first) ?? "話者";
+  if (!first) return t("common.unassigned");
+  return names.get(first) ?? t("common.speaker");
 }
 
 /** Project speaker-span grapheme ranges into text fragments without changing text. */
@@ -45,8 +46,8 @@ export function speakerTextParts(
       parts.push({
         text: units.slice(from, to).join(""),
         speaker: span.speakerId
-          ? (names.get(span.speakerId) ?? "話者")
-          : "未割当",
+          ? (names.get(span.speakerId) ?? t("common.speaker"))
+          : t("common.unassigned"),
       });
     }
     cursor = Math.max(cursor, to);

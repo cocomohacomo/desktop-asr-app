@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView, SuggestionView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -5,9 +6,9 @@ import type { SuggestionUi } from "./paintTextRuns.ts";
 import styles from "./Transcript.module.css";
 
 const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
-  normalized: "正文化",
-  correction: "補正",
-  homophone: "同音異義",
+  normalized: t("common.textNormalization"),
+  correction: t("suggestionPopover.suggestionKindCorrection"),
+  homophone: t("suggestionPopover.suggestionKindHomophone"),
 };
 
 export interface SuggestionPopoverState {
@@ -100,10 +101,10 @@ export function SuggestionRows({
         type="button"
         className={styles.suggestionDismiss}
         disabled={disabled}
-        aria-label={`${SUGGESTION_KIND[suggestion.kind]}を取り下げ`}
+        aria-label={t("suggestionPopover.suggestionRowsAriaLabel", { suggestionKind: SUGGESTION_KIND[suggestion.kind] })}
         onClick={() => onDismiss(suggestion.id)}
       >
-        取り下げ
+        {t("suggestionPopover.suggestionRows")}
       </button>
     </span>
   ));
@@ -133,7 +134,7 @@ export function SuggestionPopover({
     <div
       className={styles.suggestionPopover}
       role="group"
-      aria-label="候補"
+      aria-label={t("suggestionPopover.ariaLabel")}
       style={{ top: popover.open.top, left: popover.open.left }}
       onMouseEnter={() => popover.cancelHide()}
       onMouseLeave={() => popover.hide()}
@@ -142,9 +143,9 @@ export function SuggestionPopover({
         suggestions={suggestions}
         disabledReason={
           readOnly
-            ? "いまは編集できません"
+            ? t("common.notEditableNow")
             : segment.locked
-              ? "再認識中のため編集できません"
+              ? t("suggestionPopover.disabledReason")
               : undefined
         }
         onApply={(id) => onApply(segment.id, id)}

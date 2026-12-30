@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   CommandResult,
   RejectCode,
@@ -44,35 +45,35 @@ export function recordingLabel(status: StatusView, stalled: boolean): string {
   if (status.recording.state === "stopping" && stalled) {
     // 停止の要求を受けただけで「停止した」とは見せない。保全できているかで文を分ける。
     return status.recording.persistence === "failed"
-      ? "録音の停止を待っています（音声の書き込みに失敗しています。保存先を確かめてください）"
-      : "録音の停止を待っています（ここまでの音声はディスクに書き込み済み。終了しても次の起動で復旧できます）";
+      ? t("statusBar.stopWaitingFailed")
+      : t("statusBar.stopWaiting");
   }
   switch (status.recording.state) {
     case "recording":
-      return "録音中";
+      return t("common.recording");
     case "paused":
       if (status.recording.autoResume === "waitingForDevice") {
-        return "マイクが変わったため一時停止中（入力デバイスを開き直しています）";
+        return t("statusBar.pausedReopening");
       }
       if (status.recording.autoResume === "waitingForSound") {
-        return "マイクが変わったため一時停止中（音を検出したら自動で再開します）";
+        return t("statusBar.pausedAutoResume");
       }
-      return "録音を一時停止中（再開すると続けて録ります）";
+      return t("statusBar.paused");
     case "starting":
-      return "録音を開始しています";
+      return t("statusBar.recordingLabelStarting");
     case "stopping":
-      return "録音を止めています";
+      return t("statusBar.recordingLabelStopping");
     default:
-      return "録音停止";
+      return t("statusBar.recordingStopped");
   }
 }
 
 function asrLabel(status: StatusView): string {
-  if (status.engines.live === "preparing") return "認識の準備中";
-  if (status.engines.live === "error") return "認識を使えません";
-  if (status.asr.state === "running") return status.asr.stage ?? "認識中";
-  if (status.asr.state === "cancelling") return "認識を中止しています";
-  return "認識停止";
+  if (status.engines.live === "preparing") return t("statusBar.asrPreparing");
+  if (status.engines.live === "error") return t("statusBar.asrUnavailable");
+  if (status.asr.state === "running") return status.asr.stage ?? t("statusBar.asrRunning");
+  if (status.asr.state === "cancelling") return t("statusBar.asrStopping");
+  return t("statusBar.asrStopped");
 }
 
 function offlineEngineLabel(status: StatusView): string | null {
@@ -80,11 +81,11 @@ function offlineEngineLabel(status: StatusView): string | null {
     case "released":
       return null;
     case "loading":
-      return "再認識エンジン読み込み中";
+      return t("statusBar.offlineEngineLabelLoading");
     case "ready":
-      return "再認識エンジン待機中";
+      return t("statusBar.offlineEngineLabelReady");
     case "busy":
-      return "再認識エンジン使用中";
+      return t("statusBar.offlineEngineLabelBusy");
   }
 }
 
@@ -93,21 +94,21 @@ function memoryLimitedFeatureLabel(
 ): string {
   switch (key) {
     case "normalization":
-      return "正文化";
+      return t("common.textNormalization");
     case "contextCorrection":
-      return "文脈補正";
+      return t("statusBar.memoryLimitedFeatureLabelContextCorrection");
     case "diarization":
-      return "話者識別";
+      return t("common.speakerIdentification");
     case "voiceprint":
-      return "声紋";
+      return t("statusBar.memoryLimitedFeatureLabelVoiceprint");
     case "englishModel":
-      return "英語モデル";
+      return t("common.englishModel");
     case "arrayMode":
-      return "音源分離";
+      return t("statusBar.memoryLimitedFeatureLabelArrayMode");
     case "hotwordsLive":
-      return "ホットワード即時反映";
+      return t("statusBar.memoryLimitedFeatureLabelHotwordsLive");
     case "dictionaryLive":
-      return "辞書即時反映";
+      return t("statusBar.memoryLimitedFeatureLabelDictionaryLive");
   }
 }
 
@@ -140,7 +141,7 @@ export function StatusBar({
     );
   const recording = status.recording.state === "recording";
   const device = status.recording.device
-    ? `マイク：${status.recording.device}${status.recording.channels ? ` · ${status.recording.channels} ch` : ""}`
+    ? t("statusBar.device", { device: status.recording.device, channels: status.recording.channels ? ` · ${status.recording.channels} ch` : "" })
     : null;
   const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
   // 問題は重いものから 1 つ（残りは件数）。
@@ -151,7 +152,7 @@ export function StatusBar({
   const offlineEngine = offlineEngineLabel(status);
   const batch =
     status.batch.running > 0 || status.batch.queued > 0
-      ? `バッチ 実行 ${status.batch.running} · 待機 ${status.batch.queued}`
+      ? t("statusBar.batch", { running: status.batch.running, queued: status.batch.queued })
       : null;
   return (
     <div className={styles.bar} role="status">
@@ -170,7 +171,7 @@ export function StatusBar({
         {recordingNote ?? recordingLabel(status, stalled)}
       </span>
       {recording && (
-        <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>
+        <span className={styles.level} aria-label={t("statusBar.ariaLabel", { levelPct })}>
           <span
             className={styles.levelFill}
             style={{ transform: `scaleX(${levelPct / 100})` }}
@@ -187,7 +188,7 @@ export function StatusBar({
       {persistFailed && (
         <span className={[styles.item, styles.errorText].join(" ")}>
           <CircleAlert size={14} aria-hidden />
-          音声の保全に失敗しました
+          {t("statusBar.audioWriteFailed")}
         </span>
       )}
       {lastResult?.status === "rejected" ? (
@@ -224,17 +225,16 @@ export function StatusBar({
           >
             <TriangleAlert size={14} aria-hidden />
             {issues[0].message}
-            {issues.length > 1 && `（ほか ${issues.length - 1} 件）`}
+            {issues.length > 1 && t("statusBar.moreCount", { count: issues.length - 1 })}
           </span>
         )
       )}
       {status.limitedByMemory.length > 0 && (
         <span
           className={[styles.item, styles.warningText].join(" ")}
-          title="メモリが足りないため止めています。ほかのアプリを閉じてメモリを空けると、次の認識の開始時に使えるようになります（詳細は認識設定の「エンジンの状態」）。"
+          title={t("statusBar.title")}
         >
-          メモリ制限:{" "}
-          {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
+          {t("statusBar.memoryLimit", { limitedByMemory: status.limitedByMemory.map(memoryLimitedFeatureLabel).join(t("common.listSeparator")) })}
         </span>
       )}
       {children}

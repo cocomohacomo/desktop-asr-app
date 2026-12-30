@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { StatusView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button.tsx";
@@ -74,7 +75,7 @@ export function SaveBannerView({
             : SAVE_BANNER_TEXT.savedTitle}
         </span>
         <span className={styles.bannerSpacer} />
-        <Button onClick={onClose}>閉じる</Button>
+        <Button onClick={onClose}>{t("common.close")}</Button>
       </span>
       <span>
         {failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}

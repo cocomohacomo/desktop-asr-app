@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { useEffect } from "react";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { editorStateLabel } from "./editorState.ts";
@@ -73,7 +74,7 @@ export function EditorStatusItems({
 }) {
   const nextKey = useShortcutKeys("nextUnproofed");
   const markKey = useShortcutKeys("toggleProofread");
-  const reviewHint = useShortcutHint("次の要確認箇所へ（提案・自動置換・未割当・ロック）", "nextReview");
+  const reviewHint = useShortcutHint(t("editorStatus.editorStatusItemsReviewHint"), "nextReview");
   return (
     <>
       <button
@@ -83,16 +84,16 @@ export function EditorStatusItems({
         title={reviewHint}
         onClick={onNextReview}
       >
-        要確認 {reviewCount}
+        {t("editorStatus.needsReview", { reviewCount })}
       </button>
       {proofread.total > 0 && (
         <button
           type="button"
           className={styles.review}
-          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ${nextKey}。校正済みにする${markKey}`}
+          title={t("editorStatus.editorStatusItemsTitle", { done: proofread.done, total: proofread.total, nextKey, markKey })}
           onClick={onNextUnproofed}
         >
-          校正 {proofPercent(proofread.done, proofread.total)}%
+          {t("editorStatus.proofreadPercent", { done: proofPercent(proofread.done, proofread.total) })}
         </button>
       )}
       <span className={styles.position}>

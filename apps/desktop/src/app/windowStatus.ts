@@ -1,4 +1,5 @@
 // 録音のミニウィンドウ・タスクバーの状態表示・バッチ完了の通知で使う、画面に依らない計算。
+import { t } from "../locales/index.ts";
 import type {
   BatchJobState,
   BatchView,
@@ -32,12 +33,12 @@ export function recordingActive(state: RecordingState): boolean {
 }
 
 const RECORDING_WORDS: Record<RecordingState, string> = {
-  idle: "待機中",
-  starting: "録音を準備中",
-  recording: "録音中",
-  paused: "一時停止中",
-  stopping: "録音を停止中",
-  error: "録音エラー",
+  idle: t("windowStatus.recordingWordsIdle"),
+  starting: t("windowStatus.recordingWordsStarting"),
+  recording: t("common.recording"),
+  paused: t("windowStatus.recordingWordsPaused"),
+  stopping: t("windowStatus.recordingWordsStopping"),
+  error: t("windowStatus.recordingWordsError"),
 };
 
 export function recordingWord(state: RecordingState): string {
@@ -60,19 +61,19 @@ function minimizedLabel(
   // 録音の印（● ⏸）は、題の頭ではないので外す。
   if (busy) return busy.replace(/^[●⏸] /u, "");
   const asr = status?.asr;
-  if (asr?.state === "loadingModel") return "文字起こしを準備中";
+  if (asr?.state === "loadingModel") return t("windowStatus.asrPreparing");
   if (asr?.state === "running") {
     const { progress } = asr;
     return progress.kind === "determinate" && progress.total > 0
-      ? `文字起こし中 ${Math.min(99, Math.floor((progress.done / progress.total) * 100))}%`
-      : "文字起こし中";
+      ? t("windowStatus.asrPercent", { min: Math.min(99, Math.floor((progress.done / progress.total) * 100)) })
+      : t("windowStatus.asrRunning");
   }
-  if (asr?.state === "cancelling") return "文字起こしを停止中";
+  if (asr?.state === "cancelling") return t("windowStatus.asrStopping");
   const save = status?.save.state;
-  if (save === "saving") return "保存中";
-  if (save === "failed") return "保存できませんでした";
-  if (playing) return "再生中";
-  return save === "dirty" ? "未保存" : "待機中";
+  if (save === "saving") return t("windowStatus.saving");
+  if (save === "failed") return t("windowStatus.saveFailed");
+  if (playing) return t("windowStatus.playing");
+  return save === "dirty" ? t("windowStatus.unsaved") : t("windowStatus.recordingWordsIdle");
 }
 
 /**
@@ -99,13 +100,13 @@ function busyStatus(
   const recording = status?.recording.state ?? "idle";
   if (recording === "recording") {
     return {
-      label: `● 録音中 ${formatShort(capturedUntil, rate)}`,
+      label: t("windowStatus.recording", { capturedUntil: formatShort(capturedUntil, rate) }),
       progress: "recording",
     };
   }
   if (recording === "paused") {
     return {
-      label: `⏸ 一時停止 ${formatShort(capturedUntil, rate)}`,
+      label: t("windowStatus.paused", { capturedUntil: formatShort(capturedUntil, rate) }),
       progress: "paused",
       value: 100,
     };
@@ -114,13 +115,13 @@ function busyStatus(
     return { label: recordingWord(recording), progress: "indeterminate" };
   }
   if (recording === "error") {
-    return { label: "録音エラー", progress: "paused", value: 100 };
+    return { label: t("windowStatus.recordingWordsError"), progress: "paused", value: 100 };
   }
   const active = batch?.jobs.some((job) => batchActiveState(job.state)) ?? false;
   if (batch && active) {
     const done = batch.completed;
     const total = Math.max(batch.total, done);
-    const label = `${batch.paused ? "バッチ一時停止" : "バッチ処理中"} ${done}/${total}`;
+    const label = `${batch.paused ? t("windowStatus.batchPaused") : t("windowStatus.batchRunning")} ${done}/${total}`;
     if (batch.paused) {
       return {
         label,
@@ -182,16 +183,16 @@ export function batchFinishMessage(finish: BatchFinish): {
 } {
   if (finish.failed === 0) {
     return {
-      title: "バッチ文字起こしが完了しました",
+      title: t("windowStatus.batchDoneTitle"),
       body:
-        `${finish.completed} 件の文字起こしが終わりました。` +
-        (finish.output ? `\n出力先: ${finish.output}` : ""),
+        t("windowStatus.batchDoneBody", { completed: finish.completed }) +
+        (finish.output ? t("windowStatus.batchOutput", { output: finish.output }) : ""),
       level: "info",
     };
   }
   return {
-    title: "バッチ文字起こしが終わりました（失敗あり）",
-    body: `完了 ${finish.completed} 件・失敗 ${finish.failed} 件。失敗した仕事はバッチの画面からやり直せます。`,
+    title: t("windowStatus.batchFailedTitle"),
+    body: t("windowStatus.batchFailedBody", { completed: finish.completed, failed: finish.failed }),
     level: "warning",
   };
 }
@@ -208,20 +209,20 @@ export function closeBlockers(
 ): string[] {
   const reasons: string[] = [];
   if (reserved) {
-    reasons.push(`${reserved} に録音を予約しています。アプリを閉じている間は始まりません。`);
+    reasons.push(t("windowStatus.closeReserved", { reserved }));
   }
   if (status && recordingActive(status.recording.state)) {
-    reasons.push("録音中です。終了すると録音を止めます。");
+    reasons.push(t("windowStatus.closeRecording"));
   }
   const save = status?.save.state;
   if (save === "dirty" || save === "failed") {
-    reasons.push("保存していない変更があります。");
+    reasons.push(t("windowStatus.closeUnsaved"));
   } else if (save === "saving") {
-    reasons.push("保存中です。");
+    reasons.push(t("windowStatus.closeSaving"));
   }
   const active = batch?.jobs.filter((job) => batchActiveState(job.state)).length ?? 0;
   if (active > 0) {
-    reasons.push(`バッチ処理が ${active} 件残っています。終了すると中断します。`);
+    reasons.push(t("windowStatus.closeBatch", { active }));
   }
   return reasons;
 }

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, KeyBinding } from "@desktop-asr/contract";
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -51,16 +52,16 @@ export function ShortcutBar({ bindings, overrides, onCommand, onClose }: Shortcu
 
   const hints = shortcutHints(context, bindings);
   return (
-    <section className={styles.bar} data-shortcut-bar="" aria-label="キー操作">
+    <section className={styles.bar} data-shortcut-bar="" aria-label={t("shortcutBar.ariaLabel")}>
       <div className={styles.head}>
         <span className={styles.title}>
-          キー操作 <span className={styles.context}>· {all ? "すべて" : CONTEXT_LABEL[context]}</span>
+          {t("shortcutBar.title")}<span className={styles.context}>· {all ? t("shortcutBar.all") : CONTEXT_LABEL[context]}</span>
         </span>
         <span className={styles.actions}>
           <Button onClick={() => setAll((v) => !v)}>
-            {all ? "よく使うキーに戻る" : "すべてのキー・変更…"}
+            {all ? t("shortcutBar.backToCommon") : t("shortcutBar.allKeys")}
           </Button>
-          <IconButton icon={X} label="キー操作の表示を閉じる" onClick={onClose} />
+          <IconButton icon={X} label={t("shortcutBar.label")} onClick={onClose} />
         </span>
       </div>
       {all ? (

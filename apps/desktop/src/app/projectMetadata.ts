@@ -1,4 +1,5 @@
 // プロジェクトのメタ情報（.vdoc の project.json）の画面側の整え方・検査・入力候補。
+import { t } from "../locales/index.ts";
 import type {
   AudioInfo,
   MetadataFieldView,
@@ -48,41 +49,41 @@ const chars = (text: string) => [...text].length;
 /** 入力の問題（無ければ null）。コアの検査と同じ規則を先に画面で示す。 */
 export function metadataProblem(m: ProjectMetadataView): string | null {
   const lines: [string, string | null][] = [
-    ["題名", m.title],
-    ["作成者", m.author],
-    ["録音開始時刻", m.recordedAt],
-    ["場所", m.location],
+    [t("projectMetadata.fieldTitle"), m.title],
+    [t("projectMetadata.fieldAuthorShort"), m.author],
+    [t("projectMetadata.fieldRecordedAt"), m.recordedAt],
+    [t("projectMetadata.fieldLocation"), m.location],
   ];
   for (const [label, value] of lines) {
     if (value && (chars(value) > META_LINE_MAX || /[\r\n]/.test(value))) {
-      return `${label}は改行を含めず ${META_LINE_MAX} 文字以内にしてください。`;
+      return t("projectMetadata.lineTooLong", { label, metaLineMax: META_LINE_MAX });
     }
   }
   if (m.description && chars(m.description) > META_TEXT_MAX) {
-    return `説明は ${META_TEXT_MAX} 文字以内にしてください。`;
+    return t("projectMetadata.descriptionTooLong", { metaTextMax: META_TEXT_MAX });
   }
   for (const [label, items] of [
-    ["参加者", m.participants],
-    ["タグ", m.tags],
+    [t("projectMetadata.fieldParticipants"), m.participants],
+    [t("projectMetadata.fieldTags"), m.tags],
   ] as const) {
-    if (items.length > META_ITEMS_MAX) return `${label}は ${META_ITEMS_MAX} 件までです。`;
+    if (items.length > META_ITEMS_MAX) return t("projectMetadata.tooManyEntries", { label, metaItemsMax: META_ITEMS_MAX });
     if (items.some((i) => chars(i) > META_LINE_MAX)) {
-      return `${label}は 1 件 ${META_LINE_MAX} 文字までです。`;
+      return t("projectMetadata.entryTooLong", { label, metaLineMax: META_LINE_MAX });
     }
     const dup = items.find((v, i) => items.indexOf(v) !== i);
-    if (dup !== undefined) return `${label}「${dup}」が 2 回あります。`;
+    if (dup !== undefined) return t("projectMetadata.entryDuplicate", { label, dup });
   }
   const fields = m.custom.filter((f) => f.key.trim() || f.value.trim());
-  if (fields.length > META_ITEMS_MAX) return `項目は ${META_ITEMS_MAX} 件までです。`;
+  if (fields.length > META_ITEMS_MAX) return t("projectMetadata.tooManyItems", { metaItemsMax: META_ITEMS_MAX });
   const seen = new Set<string>();
   for (const field of fields) {
     const key = field.key.trim();
-    if (!key) return "値のある項目には項目名を入れてください。";
-    if (chars(key) > META_LINE_MAX) return `項目名は ${META_LINE_MAX} 文字までです。`;
+    if (!key) return t("projectMetadata.itemNameMissing");
+    if (chars(key) > META_LINE_MAX) return t("projectMetadata.itemNameTooLong", { metaLineMax: META_LINE_MAX });
     if (chars(field.value) > META_TEXT_MAX) {
-      return `項目「${key}」の値は ${META_TEXT_MAX} 文字以内にしてください。`;
+      return t("projectMetadata.itemValueTooLong", { key, metaTextMax: META_TEXT_MAX });
     }
-    if (seen.has(key)) return `項目名「${key}」が 2 回あります。`;
+    if (seen.has(key)) return t("projectMetadata.itemNameDuplicate", { key });
     seen.add(key);
   }
   return null;
@@ -154,14 +155,14 @@ export function formatRecordedAt(value: string): string {
 export function metadataRows(m: ProjectMetadataView | null | undefined): InfoRow[] {
   if (!m) return [];
   return [
-    { label: "題名", value: m.title ?? "" },
-    { label: "録音開始時刻", value: m.recordedAt ? formatRecordedAt(m.recordedAt) : "" },
-    { label: "場所", value: m.location ?? "" },
-    { label: "作成者・担当者", value: m.author ?? "" },
-    { label: "参加者", value: m.participants.join("、") },
-    { label: "タグ", value: m.tags.join("、") },
+    { label: t("projectMetadata.fieldTitle"), value: m.title ?? "" },
+    { label: t("projectMetadata.fieldRecordedAt"), value: m.recordedAt ? formatRecordedAt(m.recordedAt) : "" },
+    { label: t("projectMetadata.fieldLocation"), value: m.location ?? "" },
+    { label: t("projectMetadata.fieldAuthor"), value: m.author ?? "" },
+    { label: t("projectMetadata.fieldParticipants"), value: m.participants.join(t("common.listSeparator")) },
+    { label: t("projectMetadata.fieldTags"), value: m.tags.join(t("common.listSeparator")) },
     ...m.custom.map((f) => ({ label: f.key, value: f.value })),
-    { label: "説明", value: m.description ?? "" },
+    { label: t("projectMetadata.fieldDescription"), value: m.description ?? "" },
   ].filter((row) => row.value.trim() !== "");
 }
 
@@ -171,7 +172,7 @@ export function metadataSummary(m: ProjectMetadataView): string {
     m.recordedAt ? formatRecordedAt(m.recordedAt) : null,
     m.location,
     m.author,
-    m.participants.length > 0 ? `参加 ${m.participants.length} 人` : null,
+    m.participants.length > 0 ? t("projectMetadata.metadataSummary", { count: m.participants.length }) : null,
     ...m.tags.map((t) => `#${t}`),
   ]
     .filter(Boolean)
@@ -223,22 +224,22 @@ export function projectFacts(
 ): { label: string; value: string }[] {
   if (!project) return [];
   const facts = [
-    { label: "ファイル", value: project.path ?? "まだ保存していません" },
+    { label: t("projectMetadata.factFile"), value: project.path ?? t("projectMetadata.factFileUnsaved") },
     project.info?.createdAt
-      ? { label: "作成日時", value: formatDateTime(project.info.createdAt) }
+      ? { label: t("projectMetadata.factCreated"), value: formatDateTime(project.info.createdAt) }
       : null,
     project.info?.updatedAt
-      ? { label: "最終保存", value: formatDateTime(project.info.updatedAt) }
+      ? { label: t("projectMetadata.factSaved"), value: formatDateTime(project.info.updatedAt) }
       : null,
-    project.info?.createdBy ? { label: "作成したアプリ", value: project.info.createdBy } : null,
+    project.info?.createdBy ? { label: t("projectMetadata.factApp"), value: project.info.createdBy } : null,
     audio
       ? {
-          label: "音声",
+          label: t("projectMetadata.factAudio"),
           value: `${formatDuration(Number(audio.totalSamples), audio.sampleRate)} · ${audio.sampleRate / 1000} kHz · ${audio.channels} ch`,
         }
       : null,
-    { label: "発話", value: `${segmentCount} 件` },
-    { label: "保存履歴", value: `${project.revisions.length} 件` },
+    { label: t("projectMetadata.factSegments"), value: t("projectMetadata.segmentCount", { segmentCount }) },
+    { label: t("projectMetadata.factHistory"), value: t("projectMetadata.historyCount", { count: project.revisions.length }) },
   ];
   return facts.filter((f): f is { label: string; value: string } => f !== null);
 }

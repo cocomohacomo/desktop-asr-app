@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { matchRange, type FindBarProps } from "../components/FindBar.tsx";
@@ -206,7 +207,7 @@ export function useFindReplace({
     const skipped = matches.length - usable.length;
     const ops = replaceOps(doc.segments, usable, replace.text);
     if (ops.length === 0) {
-      if (skipped > 0) session.notify("再認識中か、本文が空になる発話は置換できません", "warning");
+      if (skipped > 0) session.notify(t("useFindReplace.cannotReplace"), "warning");
       return false;
     }
     await registerReplacement();
@@ -222,7 +223,7 @@ export function useFindReplace({
     for (let i = 0; i < 50 && latestDocument.current?.docRevision === sent; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");
+    if (skipped > 0) session.notify(t("useFindReplace.someNotReplaced", { skipped }), "warning");
     return true;
   };
   const replacing = useRef(false);
@@ -249,7 +250,7 @@ export function useFindReplace({
     const count = findMatchesList.length;
     if (count === 0) return;
     if (await commitReplace(findMatchesList)) {
-      session.notify(`${count} 件を置換しました（元に戻す 1 回で戻せます）`);
+      session.notify(t("useFindReplace.replaceAll", { count }));
       setFind((f) => ({ ...f, index: -1 }));
     }
   };

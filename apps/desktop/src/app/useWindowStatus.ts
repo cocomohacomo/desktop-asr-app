@@ -1,4 +1,5 @@
 // 主のウィンドウ: タスクバーの状態表示（録音中・バッチの進み具合）と、バッチ完了の通知。
+import { t } from "../locales/index.ts";
 import type { BatchView, StatusView } from "@desktop-asr/contract";
 import { useEffect, useRef } from "react";
 import type { Backend } from "../backend/index.ts";
@@ -42,7 +43,7 @@ export function useWindowStatus(
   // 閉じるときは題と進み具合を戻す。
   useEffect(
     () => () => {
-      void backend.setTaskbarStatus?.({ label: null, minimizedLabel: "待機中", progress: "none" }).catch(() => {});
+      void backend.setTaskbarStatus?.({ label: null, minimizedLabel: t("useWindowStatus.minimizedLabel"), progress: "none" }).catch(() => {});
     },
     [backend],
   );
@@ -62,7 +63,7 @@ export function useWindowStatus(
     previousBatch.current = batch;
     if (!finish) return;
     const message = batchFinishMessage(finish);
-    notify(`${message.title}。${message.body.replace(/\n/g, " ")}`, message.level);
+    notify(t("useWindowStatus.titleWithDetail", { title: message.title, replace: message.body.replace(/\n/g, " ") }), message.level);
     void backend.notify?.(message.title, message.body).catch(() => {});
   }, [backend, batch, notify]);
 }

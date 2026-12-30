@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import {
   applyPatch,
   type AudioInspectionView,
@@ -295,7 +296,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
               id,
               level: "info",
               code: "termSuggested",
-              message: `「${wrong}」→「${term}」を辞書に追加しますか？`,
+              message: t("useDocumentSession.termSuggestedMessage", { wrong, term }),
               term,
               wrong,
             }),
@@ -349,11 +350,11 @@ export function useDocumentSession(backend: Backend): DocumentSession {
       // コアへ届かなかった（通信の失敗など）ときも、断られたのと同じに扱う。呼び出し側は例外を
       // 受けないので、入力の復元や後片付けが飛ばない。
       const result = await backend.invoke(command).catch((error: unknown): CommandResult => {
-        console.error(`${command.type} を送れません`, error);
+        console.error(t("useDocumentSession.runResult", { type: command.type }), error);
         return {
           status: "rejected",
           code: "FeatureUnavailable",
-          message: "操作をアプリの本体へ伝えられませんでした。もう一度試してください。",
+          message: t("useDocumentSession.featureUnavailableMessage"),
         };
       });
       setLastResult(result);

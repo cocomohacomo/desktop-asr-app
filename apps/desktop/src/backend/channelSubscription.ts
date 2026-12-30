@@ -1,3 +1,5 @@
+import { t } from "../locales/index.ts";
+
 // コアのイベント購読の寿命（S2-003 / S3-002）。登録・解除・失敗・再試行をここに集める。
 //
 // - 状態は pending → ready、失敗したら少し待って作り直す（retries 回まで）。尽きたら failed。
@@ -65,7 +67,7 @@ export function channelSubscription<T, C extends ChannelLike<T>>(
       .catch((error: unknown) => {
         if (closed || mine !== generation) return;
         if (tries >= retries) {
-          console.error("イベントの購読を始められません", error);
+          console.error(t("channelSubscription.attempt"), error);
           options.onState?.("failed", error);
           return;
         }

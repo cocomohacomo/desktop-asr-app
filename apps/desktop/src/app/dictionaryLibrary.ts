@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DictionaryView } from "@desktop-asr/contract";
 
 /**
@@ -12,12 +13,12 @@ export function dictionaryNameProblem(
   exceptId?: string,
 ): string | null {
   const trimmed = name.trim();
-  if (!trimmed) return "辞書名を入れてください";
-  if (trimmed.length > 64) return "辞書名は 64 文字までです";
+  if (!trimmed) return t("dictionaryLibrary.nameEmpty");
+  if (trimmed.length > 64) return t("dictionaryLibrary.nameTooLong");
   const taken = dictionaries.some(
     (d) => d.id !== exceptId && d.name.trim().toLowerCase() === trimmed.toLowerCase(),
   );
-  return taken ? "同じ名前の辞書があります" : null;
+  return taken ? t("dictionaryLibrary.nameTaken") : null;
 }
 
 /** 有効にする追加辞書の id（一覧の並び順。共通辞書は含めない）。 */

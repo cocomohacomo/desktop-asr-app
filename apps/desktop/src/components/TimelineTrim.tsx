@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
@@ -111,8 +112,8 @@ export function TimelineTrim({
         <div className={styles.cut} style={{ top: toY(span.end), bottom: 0 }} aria-hidden="true" />
       )}
       {EDGES.map((edge) => {
-        const name = edge === "start" ? "残す範囲の先頭" : "残す範囲の末尾";
-        const outside = edge === "start" ? "前" : "後ろ";
+        const name = edge === "start" ? t("timelineTrim.handleHead") : t("timelineTrim.handleTail");
+        const outside = edge === "start" ? t("timelineTrim.outsideBefore") : t("timelineTrim.outsideAfter");
         const time = formatPrecise(span[edge], rate);
         return (
           <div
@@ -132,7 +133,7 @@ export function TimelineTrim({
             aria-disabled={blocked !== null}
             title={
               blocked ??
-              `${name} ${time}。ドラッグか ↑↓ で動かすと、ここより${outside}の音声を切り取ります（保存するまで元に戻せます）`
+              t("timelineTrim.title", { name, time, outside })
             }
             className={[styles.handle, styles[edge], draft?.edge === edge ? styles.moving : ""]
               .filter(Boolean)

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { ArrowUp, File, FileAudio, FileText, FileVideo, Folder, HardDrive } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend, DirEntry } from "../backend/Backend.ts";
@@ -121,7 +122,7 @@ export function FilePickerDialog({
     setDir(path);
     setEntries(found);
     setSelected(new Set());
-    if (mode === "save") setValue(join(path, baseOf(value) || "無題"));
+    if (mode === "save") setValue(join(path, baseOf(value) || t("common.untitled")));
     else if (mode === "folder") setValue(path);
   };
 
@@ -187,11 +188,11 @@ export function FilePickerDialog({
 
   const hint =
     mode === "openMany"
-      ? "Ctrl・Shift を押しながら選ぶと複数選べます。"
+      ? t("filePickerDialog.hintMultiple")
       : mode === "save"
-        ? "フォルダを選んでから、ファイル名を直せます。"
+        ? t("filePickerDialog.hintSave")
         : mode === "folder"
-          ? "フォルダを選ぶか、開いて中に入ってから決めます。"
+          ? t("filePickerDialog.hintFolder")
           : "";
 
   return (
@@ -213,12 +214,12 @@ export function FilePickerDialog({
         </h2>
         <label className={styles.location}>
           <span className={styles.locationLabel}>
-            {mode === "folder" ? "フォルダ" : mode === "save" ? "保存先" : "ファイル"}
+            {mode === "folder" ? t("filePickerDialog.folder") : mode === "save" ? t("common.destination") : t("filePickerDialog.file")}
           </span>
           <input
             ref={inputRef}
             className={styles.input}
-            aria-label="パス"
+            aria-label={t("filePickerDialog.path")}
             value={value}
             autoFocus
             spellCheck={false}
@@ -233,7 +234,7 @@ export function FilePickerDialog({
         </label>
         {browsable && (
           <div className={styles.body}>
-            <nav className={styles.places} aria-label="よく使う場所">
+            <nav className={styles.places} aria-label={t("filePickerDialog.places")}>
               {roots.map((root) => (
                 <button
                   key={root.path}
@@ -243,7 +244,7 @@ export function FilePickerDialog({
                     .join(" ")}
                   onClick={() => void go(root.path)}
                 >
-                  {root.label === "ホーム" ? <HardDrive size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
+                  {roots.every((r) => r.path.startsWith(root.path)) ? <HardDrive size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
                   {root.label}
                 </button>
               ))}
@@ -252,11 +253,11 @@ export function FilePickerDialog({
               <div className={styles.crumbs}>
                 <IconButton
                   icon={ArrowUp}
-                  label="ひとつ上のフォルダ"
+                  label={t("filePickerDialog.label")}
                   disabled={!dir || crumbs.length <= 1}
                   onClick={() => dir && void go(dirOf(dir))}
                 />
-                <ol className={styles.crumbList} aria-label="いまのフォルダ">
+                <ol className={styles.crumbList} aria-label={t("filePickerDialog.currentFolder")}>
                   {crumbs.map((c, i) => (
                     <li key={c.path}>
                       <button
@@ -272,11 +273,11 @@ export function FilePickerDialog({
                 </ol>
               </div>
               <div className={styles.listHead} aria-hidden="true">
-                <span>名前</span>
-                <span>更新日時</span>
-                <span className={styles.num}>サイズ</span>
+                <span>{t("filePickerDialog.columnName")}</span>
+                <span>{t("filePickerDialog.columnModified")}</span>
+                <span className={styles.num}>{t("filePickerDialog.columnSize")}</span>
               </div>
-              <ul className={styles.list} role="listbox" aria-label="フォルダの中身" aria-multiselectable={mode === "openMany"}>
+              <ul className={styles.list} role="listbox" aria-label={t("filePickerDialog.folderContents")} aria-multiselectable={mode === "openMany"}>
                 {shown.map((entry) => {
                   const path = dir ? join(dir, entry.name) : entry.name;
                   const Icon = iconOf(entry);
@@ -302,7 +303,7 @@ export function FilePickerDialog({
                 })}
                 {entries && shown.length === 0 && (
                   <li className={styles.empty}>
-                    {mode === "folder" ? "フォルダはありません" : "選べるファイルはありません"}
+                    {mode === "folder" ? t("filePickerDialog.noFolders") : t("filePickerDialog.noFiles")}
                   </li>
                 )}
               </ul>
@@ -311,11 +312,11 @@ export function FilePickerDialog({
         )}
         <div className={styles.footer}>
           <span className={styles.filter}>
-            {filter ? `種類: ${filter.label}（${filter.extensions.map((e) => `.${e}`).join(" ")}）` : ""}
+            {filter ? t("filePickerDialog.fileKind", { label: filter.label, extensions: filter.extensions.map((e) => `.${e}`).join(" ") }) : ""}
             {hint && <span className={styles.hint}>{hint}</span>}
           </span>
           <span className={styles.actions}>
-            <Button onClick={onCancel}>キャンセル</Button>
+            <Button onClick={onCancel}>{t("common.cancel")}</Button>
             <Button variant="primary" disabled={paths(value).length === 0} onClick={() => submit()}>
               {confirmLabel}
             </Button>

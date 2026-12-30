@@ -1,3 +1,4 @@
+import { t } from "./locales/index.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppShell } from "./app/AppShell.tsx";
@@ -10,7 +11,7 @@ import { ScenarioSwitcher } from "./preview/ScenarioSwitcher.tsx";
 import "./styles/tokens.css";
 
 const root = document.getElementById("root");
-if (!root) throw new Error("#root がありません");
+if (!root) throw new Error(t("main.rootMissing"));
 
 removeRetiredPrefs();
 startAppearance();

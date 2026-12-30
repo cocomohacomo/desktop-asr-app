@@ -1,5 +1,8 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
 
+/** 1 つの欄に並べた値の区切り。読み直すときの区切りでもあるので、言語ファイルに置かない。 */
+export const LIST_SEPARATOR = "、";
+
 /** カテゴリの絞り込み（`all` はすべて、`none` は未分類）。 */
 export type TermCategoryFilter = "all" | "none" | { category: string };
 

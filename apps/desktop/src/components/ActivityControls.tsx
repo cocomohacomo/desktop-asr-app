@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
 import { Captions, CircleStop, Pause, Play, Square } from "lucide-react";
 import { useContext } from "react";
@@ -41,22 +42,22 @@ export function ActivityControls(props: ActivityControlsProps) {
   return (
     <>
       {recording && (
-        <div className={styles.recording} role="group" aria-label="録音">
+        <div className={styles.recording} role="group" aria-label={t("activityControls.ariaLabel")}>
           <span className={styles.state} data-paused={paused || undefined}>
             <span className={styles.dot} aria-hidden="true" />
-            <span className={styles.label}>{paused ? "休止中" : "録音中"}</span>
+            <span className={styles.label}>{paused ? t("activityControls.paused") : t("common.recording")}</span>
             <span className={styles.time}>
               <RecordedTime store={props.store} rate={props.sampleRate} />
             </span>
           </span>
           <IconButton
             icon={paused ? Play : Pause}
-            text={paused ? "再開" : "休止"}
-            label={withShortcut(paused ? "録音を再開する" : "録音を一時停止する", bindings, "pauseRecording")}
+            text={paused ? t("activityControls.resume") : t("activityControls.pause")}
+            label={withShortcut(paused ? t("activityControls.resumeLabel") : t("activityControls.pauseLabel"), bindings, "pauseRecording")}
             tip={
               paused
-                ? "同じ文書に、続きから録音します。"
-                : "録音を休みます。再開すると、同じ文書に続けて録れます。"
+                ? t("activityControls.resumeTip")
+                : t("activityControls.pauseTip")
             }
             tone="recording"
             disabled={paused && props.waitingDevice}
@@ -64,10 +65,10 @@ export function ActivityControls(props: ActivityControlsProps) {
           />
           <IconButton
             icon={Square}
-            text="停止"
+            text={t("activityControls.stop")}
             className={styles.stop}
-            label={withShortcut("録音を止める", bindings, "toggleRecording")}
-            tip="録音を終えるかを確かめます。次の録音は新しい文書になるので、続けて録るときは「休止」を使います。"
+            label={withShortcut(t("activityControls.stopLabel"), bindings, "toggleRecording")}
+            tip={t("activityControls.stopTip")}
             tone="recording"
             onClick={() => onAction("toggleRecording")}
           />
@@ -76,14 +77,14 @@ export function ActivityControls(props: ActivityControlsProps) {
       {jobId && (
         <IconButton
           icon={CircleStop}
-          text="文字起こしを停止"
+          text={t("activityControls.asrStop")}
           className={styles.job}
           label={
             stopping
-              ? "文字起こしを停止しています"
-              : withShortcut("文字起こしを停止する", bindings, "stopRecognition")
+              ? t("activityControls.asrStoppingLabel")
+              : withShortcut(t("activityControls.asrStopLabel"), bindings, "stopRecognition")
           }
-          tip="ここまでの文字は残ります。後で続きから始められます。"
+          tip={t("activityControls.asrStopTip")}
           disabled={stopping}
           onClick={() => void run({ type: "CancelJob", jobId })}
         />
@@ -91,14 +92,14 @@ export function ActivityControls(props: ActivityControlsProps) {
       {props.start && !recording && !jobId && (
         <IconButton
           icon={Captions}
-          text={props.start === "resume" ? "続きから文字起こし" : "文字起こし"}
+          text={props.start === "resume" ? t("activityControls.asrContinue") : t("activityControls.asrStart")}
           className={styles.job}
           label={withShortcut(
-            props.start === "resume" ? "続きから文字起こしする" : "文字起こしを始める",
+            props.start === "resume" ? t("activityControls.asrContinueLabel") : t("activityControls.asrStartLabel"),
             bindings,
             "startRecognition",
           )}
-          tip="この音声を聞き取り、話した内容を文字にします。"
+          tip={t("activityControls.asrStartTip")}
           onClick={() => onAction("startRecognition")}
         />
       )}

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { CalendarClock } from "lucide-react";
 import { describeReservation, formatWhen, type Reservation } from "../app/reservation.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -10,9 +11,9 @@ export function ReservationChip({ reservation, onOpen }: { reservation: Reservat
     <span data-command-labels="row" className={styles.reserved}>
       <IconButton
         icon={CalendarClock}
-        text={`${formatWhen(reservation.startAt, now)} 録音予約`}
-        label={`録音の予約: ${describeReservation(reservation, now)}します`}
-        tip="押すと、予約を変えるか取り消せます。"
+        text={t("reservationChip.chip", { startAt: formatWhen(reservation.startAt, now) })}
+        label={t("reservationChip.label", { reservation: describeReservation(reservation, now) })}
+        tip={t("reservationChip.tip")}
         onClick={onOpen}
       />
     </span>

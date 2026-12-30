@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import type { exportCommands } from "./exportCommands.ts";
 import { areAdjacent } from "./paragraphJoin.ts";
@@ -24,24 +25,24 @@ export function segmentCommands({
 }) {
   const ids = new Set(segmentIds);
   const targets = document.segments.filter((s) => ids.has(s.id));
-  const noTarget = targets.length === 0 ? "本文にキャレットを置いてください" : null;
-  const editBlock = readOnly ? "いまは編集できません" : noTarget;
+  const noTarget = targets.length === 0 ? t("segmentCommands.noTarget") : null;
+  const editBlock = readOnly ? t("common.notEditableNow") : noTarget;
   /** 再認識できない理由。 */
   const recognizeBlock =
     editBlock ??
     (!document.audio
-      ? "音声がありません"
+      ? t("common.noAudio")
       : targets.some((s) => s.locked)
-        ? "再認識中の発話が含まれています"
+        ? t("segmentCommands.recognizeBlock")
         : null);
   /** 結合できない理由。 */
   const mergeBlock =
     editBlock ??
     (targets.length < 2
-      ? "結合する発話を 2 つ以上選んでください"
+      ? t("segmentCommands.mergeNeedTwo")
       : areAdjacent(document.segments, ids)
         ? null
-        : "続いている発話だけ結合できます");
+        : t("segmentCommands.mergeNeedAdjacent"));
   const lock = session.recognitionLocks.find((l) =>
     targets.some((t) => l.lockedSegmentIds.includes(t.id)),
   );

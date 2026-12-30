@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { ChangeRecordView, Command, CommandResult, DocumentView, ProjectView } from "@desktop-asr/contract";
 import {
   BookOpenCheck,
@@ -95,11 +96,11 @@ function WidthHandle({ width, onDrag, onDone }: {
       className={styles.handle}
       role="separator"
       aria-orientation="vertical"
-      aria-label="サイドメニューの幅"
+      aria-label={t("sideMenu.widthHandleAriaLabel")}
       aria-valuemin={SIDE_WIDTH_MIN}
       aria-valuemax={SIDE_WIDTH_MAX}
       aria-valuenow={width}
-      title="ドラッグで幅を変えます。ダブルクリックで元の幅に戻ります。"
+      title={t("sideMenu.widthHandleTitle")}
       tabIndex={0}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -137,7 +138,7 @@ export function SideMenu(props: SideMenuProps) {
   const { panel, session, commands } = props;
   const { open, overlay, tab, show: onShow, close: onClose } = panel;
   const { side, buttonSize } = useUiPrefs();
-  const toggleHint = useShortcutHint("パネルを閉じる", "togglePanel");
+  const toggleHint = useShortcutHint(t("sideMenu.toggleHint"), "togglePanel");
   const ref = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<number | null>(null);
   useAutoHide(ref, panel, open || side.length > 0);
@@ -145,7 +146,7 @@ export function SideMenu(props: SideMenuProps) {
   const doc = session.document;
   if (!open && side.length === 0) return null;
   return (
-    <aside ref={ref} className={styles.side} aria-label="サイドメニュー" data-focus-hide="">
+    <aside ref={ref} className={styles.side} aria-label={t("common.sideMenu")} data-focus-hide="">
       {open && (
         <section
           className={`${styles.panel} ${overlay ? styles.overlay : ""}`}
@@ -161,11 +162,11 @@ export function SideMenu(props: SideMenuProps) {
                 <IconButton
                   icon={panel.pinned ? PinOff : Pin}
                   className={styles.close}
-                  label={panel.pinned ? "ピン留めを外す" : "ピン留めする"}
+                  label={panel.pinned ? t("sideMenu.unpin") : t("sideMenu.pin")}
                   tip={
                     panel.pinned
-                      ? "マウスやフォーカスが外れると隠れ、右端にマウスを載せると出るようにします。"
-                      : "開いたままにします。本文は、パネルの分だけ狭くなります。"
+                      ? t("sideMenu.unpinTip")
+                      : t("sideMenu.pinTip")
                   }
                   pressed={panel.pinned}
                   onClick={() => panel.setPinned(!panel.pinned)}
@@ -176,7 +177,7 @@ export function SideMenu(props: SideMenuProps) {
           </div>
           <div className={styles.body}>
             {!doc ? (
-              <p className={styles.empty}>文書を開くと、ここに出ます。</p>
+              <p className={styles.empty}>{t("sideMenu.openDocumentHint")}</p>
             ) : tab === "projectInfo" ? (
               session.project && <InfoPanel {...props} project={session.project} document={doc} />
             ) : tab === "segment" ? (
@@ -215,7 +216,7 @@ export function SideMenu(props: SideMenuProps) {
         <div
           className={styles.rail}
           role="group"
-          aria-label="サイドメニューの項目"
+          aria-label={t("sideMenu.ariaLabel")}
           data-command-labels={buttonSize === "small" ? "none" : "all"}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -247,7 +248,7 @@ export function SideMenu(props: SideMenuProps) {
                 key={id}
                 icon={now.icon}
                 // 幅に入らなければ「セグメント」の後ろで折り返す。
-                text={item.text.replace("セグメント", "セグメント\u200b")}
+                text={item.text.replace(t("sideMenu.segmentWord"), t("sideMenu.segmentWordBreak"))}
                 label={item.text}
                 tip={item.tip}
                 pressed={shown}
@@ -297,16 +298,16 @@ function InfoPanel({
       <CommandCards>
         <CommandCard
           icon={FilePen}
-          text="名前を変える"
-          tip="ファイル名（まだ保存していなければ、保存するときの名前）を変えます。"
+          text={t("sideMenu.renameFile")}
+          tip={t("sideMenu.renameFileTip")}
           disabled={Boolean(project.readOnly)}
           onClick={() => onAction("renameProject")}
         />
         <CommandCard
           icon={Save}
-          text="別名で保存"
-          label="名前を付けて保存"
-          tip="別の名前や場所に、新しいファイルとして保存します。"
+          text={t("sideMenu.saveAs")}
+          label={t("common.saveAs")}
+          tip={t("sideMenu.saveAsTip")}
           onClick={() => onAction("saveAs")}
         />
         <MenuCard id="exportText" commands={commands} />
@@ -385,43 +386,43 @@ function SegmentPanel({
             <span className={styles.dot} style={{ background: bandColor(segment, colors) }} aria-hidden="true" />
             <strong>{primarySpeakerLabel(segment, names)}</strong>
             <span className={styles.when}>
-              {formatShort(segment.start, rate)} から {formatTalkTime(segment.end - segment.start, rate)}
+              {t("sideMenu.segmentTime", { start: formatShort(segment.start, rate), formatTalkTime: formatTalkTime(segment.end - segment.start, rate) })}
             </span>
           </p>
           <CommandCards>
             <CommandCard
               icon={Volume2}
-              text="聞く"
-              label="この発話を始めから聞く"
+              text={t("sideMenu.segmentPanelText")}
+              label={t("sideMenu.segmentPanelLabel")}
               disabled={!document.audio}
               onClick={() => onPlay(segment.id)}
             />
-            {action("renameSpeaker", UserRoundPen, "話者を変える", "本文の話者名の欄を開きます。", locked)}
-            {action("reRecognizeSegments", RefreshCw, "再認識", "この発話の音声を、もう一度聞き取って文字にします。", locked || !document.audio || segment.locked)}
-            {action("editNote", NotebookPen, "メモ", "見出しやメモを付けます。", locked)}
+            {action("renameSpeaker", UserRoundPen, t("sideMenu.changeSpeaker"), t("sideMenu.changeSpeakerTip"), locked)}
+            {action("reRecognizeSegments", RefreshCw, t("sideMenu.reRecognize"), t("sideMenu.reRecognizeTip"), locked || !document.audio || segment.locked)}
+            {action("editNote", NotebookPen, t("sideMenu.note"), t("sideMenu.noteTip"), locked)}
             {action(
               "toggleProofread",
               BookOpenCheck,
-              "校正済み",
+              t("sideMenu.proofread"),
               segment.reviewed
-                ? "校正済みの印を外します。"
-                : "校正済みの印を付けて、次の未校正の発話へ移ります。",
+                ? t("sideMenu.proofreadOffTip")
+                : t("sideMenu.proofreadOnTip"),
               locked,
               Boolean(segment.reviewed),
             )}
-            {action("changeHistory", History, "発話の履歴", "この発話をこれまでに直した所を見ます。", false)}
+            {action("changeHistory", History, t("sideMenu.segmentHistory"), t("sideMenu.segmentHistoryTip"), false)}
           </CommandCards>
           {(segment.heading || segment.note) && (
             <dl className={styles.note}>
               {segment.heading && (
                 <>
-                  <dt>見出し</dt>
+                  <dt>{t("sideMenu.heading")}</dt>
                   <dd>{segment.heading}</dd>
                 </>
               )}
               {segment.note && (
                 <>
-                  <dt>メモ</dt>
+                  <dt>{t("sideMenu.note")}</dt>
                   <dd>{segment.note}</dd>
                 </>
               )}
@@ -429,11 +430,11 @@ function SegmentPanel({
           )}
         </>
       ) : (
-        <p className={styles.empty}>本文の発話を押すと、話者・時刻と、直すためのカードがここに出ます。</p>
+        <p className={styles.empty}>{t("sideMenu.segmentEmpty")}</p>
       )}
       {document.speakers.length > 0 && (
         <>
-          <h3 className={styles.sub}>話者ごとの発言</h3>
+          <h3 className={styles.sub}>{t("sideMenu.speakerShare")}</h3>
           <ul className={styles.speakers}>
             {document.speakers.map((s) => (
               <li key={s.id}>
@@ -444,7 +445,7 @@ function SegmentPanel({
                 />
                 <span className={styles.name}>{s.name}</span>
                 <span className={styles.when}>
-                  {usage.get(s.id) ?? 0} 発話・{total > 0 ? Math.round(((talk.get(s.id) ?? 0) / total) * 100) : 0}%
+                  {t("sideMenu.speakerSegments", { usage: usage.get(s.id) ?? 0 })}{total > 0 ? Math.round(((talk.get(s.id) ?? 0) / total) * 100) : 0}%
                 </span>
               </li>
             ))}

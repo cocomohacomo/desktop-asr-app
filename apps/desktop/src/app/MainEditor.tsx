@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { ExportDialog } from "../components/ExportDialog.tsx";
 import type {
   Command,
@@ -130,18 +131,18 @@ export interface MainEditorProps {
 const PENDING_EDIT: CommandResult = {
   status: "rejected",
   code: "PendingEdit",
-  message: "入力を文書に入れられませんでした",
+  message: t("mainEditor.pendingEditMessage"),
 };
 const TRIM_KEPT: CommandResult = {
   status: "rejected",
   code: "UnsavedChanges",
-  message: "切り取った音声を保存していません",
+  message: t("mainEditor.unsavedChangesMessage"),
 };
 /** 録音するもの（カードの説明）。 */
 const SOURCE_TEXT = {
-  meeting: "マイクと PC の音（Web会議の相手の声）の両方",
-  mic: "マイクの音",
-  loopback: "PC で鳴っている音",
+  meeting: t("mainEditor.sourceTextMeeting"),
+  mic: t("mainEditor.sourceTextMic"),
+  loopback: t("mainEditor.sourceTextLoopback"),
 } as const;
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -344,7 +345,7 @@ export function MainEditor({
   const engineUnavailable = session.status?.engines.live === "error";
   const engineUnavailableReason =
     session.status?.issues.find((i) => i.code === "asrUnavailable")?.message ??
-    "認識エンジンが使えません";
+    t("mainEditor.engineUnavailableReason");
   const readOnly = Boolean(session.project?.readOnly);
   const startClock = recordedClock(session.project?.metadata?.recordedAt);
   /** タイムラインの目盛りを、録音時間と録音時刻とで切り替える。 */
@@ -353,13 +354,13 @@ export function MainEditor({
     updateUiPrefs({ timelineClock: next });
     if (!next || startClock !== null || !session.document) return;
     if (readOnly) {
-      session.notify("録音開始時刻が分からないため、録音時間で表示しています（読み取り専用です）");
+      session.notify(t("mainEditor.clockUnknownReadOnly"));
       return;
     }
-    session.notify("録音開始時刻が分かりません。文書情報の「録音開始時刻」を入れると、録音時刻で表示します。", "warning");
+    session.notify(t("mainEditor.clockUnknown"), "warning");
     askStartTime();
   };
-  const projectName = session.project?.name ?? "無題";
+  const projectName = session.project?.name ?? t("common.untitled");
   const hasAudio = Boolean(session.document?.audio);
 
   // ウィンドウのショートカット（v3.0 §5）。処理は描画ごとに最新へ差し替える（commandsRef）。
@@ -371,17 +372,17 @@ export function MainEditor({
   }, []);
 
   const recognitionDisabledReason = readOnly
-    ? (session.project?.readOnly ?? "読み取り専用です")
+    ? (session.project?.readOnly ?? t("common.readOnlyReason"))
     : engineUnavailable
       ? engineUnavailableReason
       : asrRunning
-        ? "認識中です"
+        ? t("mainEditor.busyRecognizing")
         : recording
-          ? "録音中です"
+          ? t("mainEditor.busyRecording")
           : saving
-            ? "保存中です"
+            ? t("mainEditor.busySaving")
             : !hasAudio
-              ? "音声がありません（先に取り込むか録音してください）"
+              ? t("mainEditor.needAudio")
               : undefined;
 
   // 再生バーの中に出す、録音・文字起こしの操作。
@@ -472,7 +473,7 @@ export function MainEditor({
     latestDocument,
     activeSegmentId,
     textApi,
-    replaceBlocked: readOnly ? "読み取り専用です" : saving ? "保存中です" : null,
+    replaceBlocked: readOnly ? t("common.readOnlyReason") : saving ? t("mainEditor.busySaving") : null,
   });
   const exporting = exportCommands({
     backend,
@@ -482,16 +483,16 @@ export function MainEditor({
     commitDrafts,
   });
   const trimBlocked = readOnly
-    ? "読み取り専用です"
+    ? t("common.readOnlyReason")
     : recording
-      ? "録音中は切り取れません"
+      ? t("mainEditor.trimWhileRecording")
       : asrRunning
-        ? "認識中は切り取れません"
+        ? t("mainEditor.trimWhileRecognizing")
         : saving
-          ? "保存中です"
+          ? t("mainEditor.busySaving")
           : hasAudio
             ? null
-            : "音声がありません";
+            : t("common.noAudio");
   const { trimTo, runTrim } = trimCommands({
     backend,
     session,
@@ -572,7 +573,7 @@ export function MainEditor({
         (value) => {
           if (value) textApi.current?.paste(value);
         },
-        () => session.notify("クリップボードを読めません。Ctrl+V で貼り付けてください。", "warning"),
+        () => session.notify(t("mainEditor.editFromMenu"), "warning"),
       );
       return;
     }
@@ -586,7 +587,7 @@ export function MainEditor({
 
   const reRecognizeSelection = (mode: SelectionRecognition) => {
     if (!textApi.current?.reRecognizeSelection(mode)) {
-      session.notify("再認識したい文字を本文で選んでください");
+      session.notify(t("mainEditor.reRecognizeSelection"));
     }
   };
 
@@ -632,8 +633,8 @@ export function MainEditor({
     const at = textApi.current?.selection()?.focus;
     const segment = session.document?.segments.find((s) => s.id === (at?.segmentId ?? activeSegmentId));
     const suggestion = segment && nearestSuggestion(segment, at?.codeUnit ?? 0);
-    if (!segment || !suggestion) return session.notify("この発話に提案はありません");
-    if (locked || segment.locked) return session.notify("いまは編集できません");
+    if (!segment || !suggestion) return session.notify(t("mainEditor.resolveSuggestion"));
+    if (locked || segment.locked) return session.notify(t("common.notEditableNow"));
     const target = { segmentId: segment.id, suggestionId: suggestion.id };
     if (apply) void runOnText({ type: "ApplySuggestion", baseDocRevision: 0, ...target });
     else void session.run({ type: "DismissSuggestion", ...target });
@@ -712,11 +713,11 @@ export function MainEditor({
         return onSegments((c) => c.recognizeBlock ?? c.reRecognizeChunks());
       case "cancelReRecognition":
         return onSegments((c) =>
-          c.cancelReRecognition ? c.cancelReRecognition() : "この発話は再認識中ではありません",
+          c.cancelReRecognition ? c.cancelReRecognition() : t("mainEditor.runShortcutCancelReRecognition"),
         );
       case "enrollVoiceprint":
         return onSegments(({ targets: [segment, ...rest] }) => {
-          if (!segment || rest.length > 0) return "発話を 1 件だけ選んでください";
+          if (!segment || rest.length > 0) return t("mainEditor.runShortcutEnrollVoiceprint");
           const rate = session.document?.audio?.sampleRate ?? 16_000;
           const reason = voiceprintEnrollBlocker(segment, rate, hasAudio, locked);
           if (reason) return reason;
@@ -724,7 +725,7 @@ export function MainEditor({
           const name = primarySpeakerLabel(segment, names);
           setPendingVoiceprint({
             segmentId: segment.id,
-            displayName: name === "未割当" ? "新規話者" : name,
+            displayName: name === t("common.unassigned") ? t("mainEditor.enrollVoiceprintDisplayName") : name,
           });
         });
       case "applySuggestion":
@@ -773,7 +774,7 @@ export function MainEditor({
       case "loopRange":
         if (!hasAudio) return;
         if (action === "loopRange" && !hasLoopPoints(session.playback)) {
-          session.notify("A と B を置くと選べます");
+          session.notify(t("mainEditor.runShortcutLoopRange"));
           return;
         }
         void session.run({
@@ -1013,12 +1014,12 @@ export function MainEditor({
       case "undo":
         return {
           disabled: !(session.canUndo || editingDraft) || locked,
-          ...(session.undoLabel ? { tip: `直前の操作（${session.undoLabel}）を取り消します。` } : {}),
+          ...(session.undoLabel ? { tip: t("mainEditor.undoTip", { undoLabel: session.undoLabel }) } : {}),
         };
       case "redo":
         return {
           disabled: !session.canRedo || locked,
-          ...(session.redoLabel ? { tip: `取り消した操作（${session.redoLabel}）を、もう一度行います。` } : {}),
+          ...(session.redoLabel ? { tip: t("mainEditor.redoTip", { redoLabel: session.redoLabel }) } : {}),
         };
       case "save":
         return { disabled: locked };
@@ -1053,7 +1054,7 @@ export function MainEditor({
       case "toggleTimelineClock":
         return { pressed: uiPrefs.timelineClock };
       case "toggleTheme":
-        return { text: dark ? "ライトの画面にする" : "ダークの画面にする" };
+        return { text: dark ? t("mainEditor.useLightTheme") : t("mainEditor.useDarkTheme") };
       default:
         return {};
     }
@@ -1184,12 +1185,12 @@ export function MainEditor({
                 );
                 if (result.status === "rejected") caret?.forget();
                 return result.status === "rejected"
-                  ? result.message || "境界を動かせません"
+                  ? result.message || t("mainEditor.onMoveBoundary")
                   : null;
               }}
               onMoveSegmentBoundary={async (segmentId, to) => {
                 const doc = latestDocument.current ?? session.document;
-                if (!doc) return "文書がありません";
+                if (!doc) return t("mainEditor.onMoveSegmentBoundary");
                 const result = await runOnText({
                   type: "MoveSegmentBoundary",
                   baseDocRevision: doc.docRevision,
@@ -1197,7 +1198,7 @@ export function MainEditor({
                   to: Math.round(to),
                 });
                 return result.status === "rejected"
-                  ? result.message || "境界を動かせません"
+                  ? result.message || t("mainEditor.onMoveBoundary")
                   : null;
               }}
               trimBlocked={trimBlocked}
@@ -1248,7 +1249,7 @@ export function MainEditor({
                   <EmptyTranscript
                     hasAudio={hasAudio}
                     startBlocked={
-                      saving ? "保存中です" : asrRunning ? "認識中です" : undefined
+                      saving ? t("mainEditor.busySaving") : asrRunning ? t("mainEditor.busyRecognizing") : undefined
                     }
                     recognitionDisabledReason={recognitionDisabledReason}
                     source={SOURCE_TEXT[activeSource(session.inputDevices).kind]}
@@ -1471,12 +1472,11 @@ export function MainEditor({
         )}
         {confirmMerge && (
           <ConfirmDialog
-            title="選択した発話を結合します"
+            title={t("mainEditor.mergeTitle")}
             body={
-              `${confirmMerge.length} 件を 1 つの発話に結合します。\n` +
-              "元に戻すで戻せます。再認識中の発話は結合できません。"
+              t("mainEditor.mergeBody", { count: confirmMerge.length })
             }
-            confirmLabel="結合する"
+            confirmLabel={t("mainEditor.mergeConfirm")}
             onCancel={() => {
               setConfirmMerge(null);
               resumeText();
@@ -1527,18 +1527,15 @@ export function MainEditor({
         })()}
         {pendingRename && (
           <ConfirmDialog
-            title="話者を変更します"
+            title={t("mainEditor.renameTitle")}
             body={
-              `話者分離で「${pendingRename.plan.from}」と判定したほかの発話（${pendingRename.plan.others} 件）も、` +
-              `まとめて「${pendingRename.plan.to}」に変えますか？\n` +
-              (pendingRename.plan.all.type === "merge"
-                ? `すべてを選ぶと「${pendingRename.plan.from}」は「${pendingRename.plan.to}」に統合されます。`
-                : `すべてを選ぶと話者「${pendingRename.plan.from}」の名前を「${pendingRename.plan.to}」に変えます。`) +
-              "元に戻すで戻せます。"
+              pendingRename.plan.all.type === "merge"
+                ? t("mainEditor.renameMergeBody", { from: pendingRename.plan.from, others: pendingRename.plan.others, to: pendingRename.plan.to, from2: pendingRename.plan.from, to2: pendingRename.plan.to })
+                : t("mainEditor.renameSpeakerBody", { from: pendingRename.plan.from, others: pendingRename.plan.others, to: pendingRename.plan.to, from2: pendingRename.plan.from, to2: pendingRename.plan.to })
             }
-            cancelLabel="取消"
-            secondaryLabel={`すべて（ほか ${pendingRename.plan.others} 件も）`}
-            confirmLabel="この段落だけ"
+            cancelLabel={t("common.undoCancel")}
+            secondaryLabel={t("mainEditor.secondaryLabel", { others: pendingRename.plan.others })}
+            confirmLabel={t("mainEditor.renameOnlyThis")}
             onCancel={() => {
               closeRename();
               backToText(pendingRename.segmentIds[0]);

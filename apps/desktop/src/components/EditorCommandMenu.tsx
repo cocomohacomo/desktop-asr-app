@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, DocumentView, SegmentView } from "@desktop-asr/contract";
 import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import type { exportCommands } from "../app/exportCommands.ts";
@@ -101,18 +102,18 @@ export function EditorCommandMenu({
   const current = currentSpeakerOf(targets);
   const currentName =
     current === "mixed"
-      ? "複数の話者"
+      ? t("editorCommandMenu.currentName")
       : current === null
-        ? "未割当"
-        : (names.get(current) ?? "未割当");
+        ? t("common.unassigned")
+        : (names.get(current) ?? t("common.unassigned"));
   return (
     <CaretMenu
       x={at.x}
       y={at.y}
       label={
         targets.length === 0
-          ? "コマンド"
-          : `${targets.length > 1 ? `発話 ${targets.length} 件` : "この発話"} · ${currentName}`
+          ? t("editorCommandMenu.title")
+          : `${targets.length > 1 ? t("editorCommandMenu.segments", { count: targets.length }) : t("editorCommandMenu.thisSegment")} · ${currentName}`
       }
       onClose={onClose}
     >
@@ -126,7 +127,7 @@ export function EditorCommandMenu({
         voiceprintBlocker={
           single
             ? voiceprintEnrollBlocker(single, rate, Boolean(document.audio), locked)
-            : "発話を 1 件だけ選んでください"
+            : t("editorCommandMenu.voiceprintBlocker")
         }
         keys={{
           playback: bindings.togglePlayback[0] ?? "",
@@ -201,7 +202,7 @@ export function EditorCommandMenu({
           if (!single) return;
           const name = primarySpeakerLabel(single, names);
           onLeave();
-          onVoiceprint(single.id, name === "未割当" ? "新規話者" : name);
+          onVoiceprint(single.id, name === t("common.unassigned") ? t("editorCommandMenu.onVoiceprint") : name);
         }}
         onMerge={() => {
           onLeave();

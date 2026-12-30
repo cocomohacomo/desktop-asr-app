@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { CommandResult } from "@desktop-asr/contract";
 import { ChevronDown, Ellipsis, FilePen, Plus, Save } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -19,10 +20,10 @@ import styles from "./QuickMenu.module.css";
 export type HeaderSaveState = "saved" | "dirty" | "saving" | "failed";
 
 const SAVE_LABEL: Record<HeaderSaveState, string> = {
-  saved: "保存済み",
-  dirty: "未保存",
-  saving: "保存中",
-  failed: "保存に失敗",
+  saved: t("quickMenu.saveLabelSaved"),
+  dirty: t("quickMenu.saveLabelDirty"),
+  saving: t("quickMenu.saveLabelSaving"),
+  failed: t("quickMenu.saveLabelFailed"),
 };
 
 /** ボタンの名前を出したままにするとき、文書名に残す幅（px）。 */
@@ -141,7 +142,7 @@ export function QuickMenu(props: QuickMenuProps) {
   const customize: MenuItem = {
     key: "customize",
     icon: Plus,
-    label: "コマンドを追加・並べ替え…",
+    label: t("quickMenu.customizeLabel"),
     divided: true,
     onSelect: props.onCustomize,
   };
@@ -150,7 +151,7 @@ export function QuickMenu(props: QuickMenuProps) {
       ref={ref}
       data-titlebar=""
       className={styles.header}
-      aria-label="クイックメニュー"
+      aria-label={t("quickMenu.ariaLabel")}
       onContextMenu={(event) => {
         const target = event.target as Element;
         // 開いた一覧（この外に描く）と名前の欄では、ふつうの右クリックのまま。
@@ -178,7 +179,7 @@ export function QuickMenu(props: QuickMenuProps) {
             {place.id === "right" && (
               <>
                 <span data-more="" className={styles.item}>
-                  <PopoverButton icon={Ellipsis} label="そのほかの操作">
+                  <PopoverButton icon={Ellipsis} label={t("quickMenu.label")}>
                     {(close) => <MenuItems close={close} items={[...menuItems(moved, commands), customize]} />}
                   </PopoverButton>
                 </span>
@@ -233,15 +234,15 @@ function CommandButton({ id, commands }: { id: MenuCommandId; commands: MenuComm
 /** 保存と、保存のしかたの ▾ を 1 つのボタンに見せる。 */
 function SaveButton({ saving = false, readOnly = false, commands }: QuickMenuProps) {
   return (
-    <span className={styles.split} role="group" aria-label="保存">
+    <span className={styles.split} role="group" aria-label={t("common.save")}>
       <IconButton
         icon={Save}
-        text="保存"
-        label={saving ? "保存中…" : commandLabel("上書き保存", commands.keyOf("save"))}
+        text={t("common.save")}
+        label={saving ? t("quickMenu.saving") : commandLabel(t("quickMenu.overwrite"), commands.keyOf("save"))}
         tip={
           readOnly
-            ? "この文書は読み取り専用なので、上書きできません。右の ▾ の「名前を付けて保存」なら保存できます。"
-            : "音声と文字起こしを、1 つのファイル（.vdoc）に保存します。"
+            ? t("quickMenu.overwriteReadOnlyTip")
+            : t("quickMenu.overwriteTip")
         }
         disabled={saving || readOnly}
         onClick={() => commands.run("save")}
@@ -250,7 +251,7 @@ function SaveButton({ saving = false, readOnly = false, commands }: QuickMenuPro
         icon={ChevronDown}
         size={12}
         className={styles.more}
-        label="保存のしかたを選ぶ"
+        label={t("quickMenu.saveMenu")}
         disabled={saving}
       >
         {(close) => (
@@ -260,8 +261,8 @@ function SaveButton({ saving = false, readOnly = false, commands }: QuickMenuPro
               {
                 key: "save",
                 icon: Save,
-                label: "上書き保存",
-                note: readOnly ? "読み取り専用なので、上書きできません" : "今のファイルに保存します",
+                label: t("quickMenu.overwrite"),
+                note: readOnly ? t("quickMenu.overwriteReadOnlyNote") : t("quickMenu.overwriteNote"),
                 hint: commands.keyOf("save"),
                 disabled: readOnly,
                 onSelect: () => commands.run("save"),
@@ -269,8 +270,8 @@ function SaveButton({ saving = false, readOnly = false, commands }: QuickMenuPro
               {
                 key: "saveAs",
                 icon: FilePen,
-                label: "名前を付けて保存…",
-                note: "別の名前や場所に、新しいファイルとして保存します",
+                label: t("quickMenu.saveAsLabel"),
+                note: t("quickMenu.saveAsNote"),
                 hint: commands.keyOf("saveAs"),
                 onSelect: () => commands.run("saveAs"),
               },
@@ -292,7 +293,7 @@ function DocumentName({
   onRenameDone,
 }: QuickMenuProps) {
   const keys = useShortcutKeys("renameProject");
-  const fullName = projectTitle ? `${projectTitle}（${projectName}）` : projectName;
+  const fullName = projectTitle ? t("quickMenu.documentNameFullName", { projectTitle, projectName }) : projectName;
   return (
     <h1 className={styles.project}>
       {onRename ? (
@@ -300,7 +301,7 @@ function DocumentName({
           name={projectName}
           unsaved={unsaved}
           hint={`${fullName}\n${
-            unsaved ? "押すと、保存するときの名前を付けられます。" : "押すと、ファイル名を変えられます。"
+            unsaved ? t("quickMenu.nameBeforeSave") : t("quickMenu.nameChange")
           }${keys}`}
           request={renameRequest}
           onRename={onRename}

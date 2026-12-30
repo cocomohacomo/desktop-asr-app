@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { CommandResult, DocumentView, SampleSpan } from "@desktop-asr/contract";
 import type { RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
@@ -34,7 +35,7 @@ export function trimCommands({
     if (blocked) return session.notify(blocked);
     if (action === "cancelTrim") {
       if (latestDocument.current?.trim) await trimTo(null);
-      else session.notify("切り取った音声はありません");
+      else session.notify(t("trimCommands.nothingTrimmed"));
       return;
     }
     if (!(await commitDrafts())) return;
@@ -42,7 +43,7 @@ export function trimCommands({
     const at = caret ? await locateText(backend, caret) : null;
     const document = latestDocument.current;
     if (!document || at === null) {
-      session.notify("切り取る位置が分かりません。本文にカーソルを置いてください");
+      session.notify(t("trimCommands.noPosition"));
       return;
     }
     const span = movedSpan(document, action === "trimBefore" ? "start" : "end", at);

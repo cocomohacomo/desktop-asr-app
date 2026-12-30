@@ -1,3 +1,5 @@
+import { t } from "../locales/index.ts";
+import { LIST_SEPARATOR } from "./dictionaryTerms.ts";
 import type { DictionaryTerm } from "@desktop-asr/contract";
 import { dictionaryTermProblem } from "./dictionaryCsv.ts";
 
@@ -26,14 +28,14 @@ export function blankRow(): GridRow {
 
 export function rowsFromTerms(terms: readonly DictionaryTerm[]): GridRow[] {
   return [
-    ...terms.map((t) => {
+    ...terms.map((term) => {
       serial += 1;
       return {
         key: serial,
-        term: t.term,
-        reading: t.reading ?? "",
-        category: t.category ?? "",
-        aliases: t.aliases.join("、"),
+        term: term.term,
+        reading: term.reading ?? "",
+        category: term.category ?? "",
+        aliases: term.aliases.join(LIST_SEPARATOR),
       };
     }),
     blankRow(),
@@ -95,7 +97,7 @@ export function rowProblems(rows: readonly GridRow[]): Map<number, string> {
     if (isBlank(row)) return;
     const term = row.term.trim();
     if (!term) {
-      problems.set(i, "用語が空です");
+      problems.set(i, t("dictionaryGrid.termEmpty"));
       return;
     }
     const validationProblem = dictionaryTermProblem({
@@ -110,9 +112,9 @@ export function rowProblems(rows: readonly GridRow[]): Map<number, string> {
       return;
     }
     const seen = first.get(term);
-    if (seen !== undefined) problems.set(i, `${seen + 1} 行目と同じ用語です`);
+    if (seen !== undefined) problems.set(i, t("dictionaryGrid.sameTermAsRow", { row: seen + 1 }));
     else first.set(term, i);
-    if (splitAliases(row.aliases).includes(term)) problems.set(i, "表示ゆらぎに用語と同じ表記があります");
+    if (splitAliases(row.aliases).includes(term)) problems.set(i, t("dictionaryGrid.aliasSameAsTerm"));
   });
   return problems;
 }

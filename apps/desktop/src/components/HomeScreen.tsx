@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   CommandResult,
   BackupsView,
@@ -64,10 +65,10 @@ const STATE_BADGE: Record<
   RecentProjectView["state"],
   { label: string; icon: LucideIcon; className: string }
 > = {
-  available: { label: "利用可能", icon: CircleCheck, className: "badgeOk" },
-  readOnly: { label: "読み取り専用", icon: Lock, className: "badgeWarn" },
+  available: { label: t("homeScreen.availableLabel"), icon: CircleCheck, className: "badgeOk" },
+  readOnly: { label: t("homeScreen.readOnlyLabel"), icon: Lock, className: "badgeWarn" },
   unavailable: {
-    label: "アクセス不可",
+    label: t("homeScreen.unavailableLabel"),
     icon: CircleAlert,
     className: "badgeError",
   },
@@ -121,8 +122,8 @@ export function HomeScreen({
     <WorkspaceShell
       active="home"
       nav={nav}
-      title="ホーム"
-      description="新しいプロジェクトを始めるか、続きから開きます。"
+      title={t("common.home")}
+      description={t("homeScreen.description")}
       actions={<StartupStatus phase={startup} />}
     >
       <HomeNewProject {...newProject} onCommand={onCommand} />
@@ -130,57 +131,57 @@ export function HomeScreen({
       <section className={styles.group} aria-labelledby="home-open">
         <div className={styles.groupHead}>
           <h2 id="home-open" className={styles.groupTitle}>
-            プロジェクトを開く
+            {t("homeScreen.openProject")}
           </h2>
         </div>
 
         <div className={`${styles.starts} ${styles.opens}`}>
           {editing && (
-            <section className={`${ws.card} ${styles.start}`} aria-label="編集中のプロジェクト">
+            <section className={`${ws.card} ${styles.start}`} aria-label={t("homeScreen.openedProject")}>
               <h3 className={ws.cardTitle}>
                 <FilePen size={18} aria-hidden="true" />
-                編集の続き
+                {t("homeScreen.continueEditing")}
               </h3>
               <div className={styles.cardName}>
                 {project?.metadata?.title ?? editing.name}
                 <span className={`${styles.badge} ${editing.dirty ? styles.badgeWarn : styles.badgeOk}`}>
-                  {editing.dirty ? "未保存の変更あり" : "保存済み"}
+                  {editing.dirty ? t("homeScreen.unsaved") : t("homeScreen.saved")}
                 </span>
               </div>
               <p className={ws.cardMeta}>
                 {[
                   project?.metadata?.title ? editing.name : null,
-                  project?.path ?? "まだ保存していません",
+                  project?.path ?? t("homeScreen.neverSaved"),
                   project?.metadata ? metadataSummary(project.metadata) : null,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
               </p>
               <Button className={ws.cardAction} variant="primary" onClick={onResumeEditing}>
-                編集に戻る
+                {t("homeScreen.backToEditor")}
               </Button>
             </section>
           )}
-          <section className={`${ws.card} ${styles.start}`} aria-label="ファイルを開く">
+          <section className={`${ws.card} ${styles.start}`} aria-label={t("homeScreen.openFile")}>
             <h3 className={ws.cardTitle}>
               <FolderOpen size={18} aria-hidden="true" />
-              ファイルを開く
+              {t("homeScreen.openFile")}
             </h3>
-            <p className={ws.cardText}>保存した .vdoc を選んで開く。</p>
+            <p className={ws.cardText}>{t("homeScreen.openLead")}</p>
             <Button
               className={ws.cardAction}
               variant={editing ? undefined : "primary"}
               onClick={onOpenProject}
             >
-              ファイルを選ぶ
+              {t("homeScreen.chooseFile")}
             </Button>
           </section>
         </div>
 
         {(recoveries.length > 0 || leftovers.length > 0) && (
-        <section className={ws.panel} aria-label="復旧できるプロジェクト">
+        <section className={ws.panel} aria-label={t("homeScreen.recoverable")}>
           <div className={ws.panelHead}>
-            <h3 className={ws.panelTitle}>復旧できるプロジェクト</h3>
+            <h3 className={ws.panelTitle}>{t("homeScreen.recoverable")}</h3>
             <span className={styles.count}>{recoveries.length + leftovers.length}</span>
           </div>
           <div className={styles.notices}>
@@ -195,23 +196,23 @@ export function HomeScreen({
         </section>
         )}
 
-          <section className={ws.panel} aria-label="最近開いたプロジェクト">
+          <section className={ws.panel} aria-label={t("homeScreen.recent")}>
             <div className={ws.panelHead}>
-              <h2 className={ws.panelTitle}>最近開いたプロジェクト</h2>
+              <h2 className={ws.panelTitle}>{t("homeScreen.recent")}</h2>
               <span className={ws.spacer} />
               <label className={styles.filter}>
                 <Search size={14} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder="名前・本文の語で探す"
-                  aria-label="プロジェクト名と本文から探す（本文は 2 文字以上）"
+                  placeholder={t("homeScreen.placeholder")}
+                  aria-label={t("homeScreen.search")}
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 />
               </label>
               <IconButton
                 icon={RotateCw}
-                label="状態を調べ直す"
+                label={t("homeScreen.recheck")}
                 onClick={() =>
                   void onCommand({ type: "RefreshRecentProjects" })
                 }
@@ -220,19 +221,19 @@ export function HomeScreen({
             {recentProjects.length === 0 ? (
               <p className={styles.empty}>
                 {loading
-                  ? "読み込んでいます…"
-                  : "まだありません。開いたり保存したりしたプロジェクトがここに並びます。"}
+                  ? t("homeScreen.loading")
+                  : t("homeScreen.empty")}
               </p>
             ) : (
               <div className={styles.recent}>
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th scope="col">名前</th>
-                    <th scope="col" className={`${styles.wide} ${styles.colFolder}`}>場所</th>
-                    <th scope="col" className={`${styles.wide} ${styles.colDate}`}>更新日時</th>
-                    <th scope="col" className={styles.colState}>状態</th>
-                    <th scope="col" className={styles.colActions}>操作</th>
+                    <th scope="col">{t("homeScreen.columnName")}</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colFolder}`}>{t("homeScreen.columnLocation")}</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colDate}`}>{t("homeScreen.columnModified")}</th>
+                    <th scope="col" className={styles.colState}>{t("homeScreen.columnState")}</th>
+                    <th scope="col" className={styles.colActions}>{t("homeScreen.columnActions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -273,12 +274,12 @@ export function HomeScreen({
                                 variant="primary"
                                 onClick={() => onOpenRecent(row.path)}
                               >
-                                開く
+                                {t("homeScreen.open")}
                               </Button>
                             )}
                             {row.state === "readOnly" && (
                               <Button onClick={() => onOpenRecent(row.path)}>
-                                閲覧する
+                                {t("homeScreen.view")}
                               </Button>
                             )}
                             {row.state === "unavailable" && (
@@ -289,12 +290,12 @@ export function HomeScreen({
                                   })
                                 }
                               >
-                                場所を確認
+                                {t("homeScreen.checkLocation")}
                               </Button>
                             )}
                             <IconButton
                               icon={X}
-                              label="一覧から外す（ファイルは消えません）"
+                              label={t("homeScreen.removeFromList")}
                               onClick={() =>
                                 void onCommand({
                                   type: "ForgetRecentProject",
@@ -310,7 +311,7 @@ export function HomeScreen({
                   {rows.length === 0 && (
                     <tr>
                       <td colSpan={5} className={styles.empty}>
-                        「{query}」に合うプロジェクトはありません。
+                        {t("homeScreen.noMatch", { query })}
                       </td>
                     </tr>
                   )}
@@ -319,19 +320,19 @@ export function HomeScreen({
               </div>
             )}
             <p className={styles.note}>
-              アクセスできない項目はファイルを変更しません。ドライブや共有先を確認してから開き直します。
+              {t("homeScreen.inaccessibleHint")}
             </p>
           </section>
 
           {searchable && (
-            <section className={ws.panel} aria-label="本文の検索結果" aria-live="polite">
+            <section className={ws.panel} aria-label={t("homeScreen.searchResults")} aria-live="polite">
               <div className={ws.panelHead}>
-                <h2 className={ws.panelTitle}>本文に「{query}」を含むプロジェクト</h2>
+                <h2 className={ws.panelTitle}>{t("homeScreen.matchesTitle", { query })}</h2>
               </div>
               {textHits === null ? (
-                <p className={styles.empty}>探しています…</p>
+                <p className={styles.empty}>{t("homeScreen.searching")}</p>
               ) : textHits.length === 0 ? (
-                <p className={styles.empty}>最近開いたプロジェクトの本文には見つかりません。</p>
+                <p className={styles.empty}>{t("homeScreen.matchesEmpty")}</p>
               ) : (
                 <ul className={styles.hits}>
                   {textHits.map((result) => (
@@ -343,7 +344,7 @@ export function HomeScreen({
                         onClick={() => onOpenRecent(result.path)}
                       >
                         <b>{result.name}</b>
-                        <span className={styles.hitCount}>{result.total} 件</span>
+                        <span className={styles.hitCount}>{t("homeScreen.matchCount", { total: result.total })}</span>
                       </button>
                       <ul className={styles.hitLines}>
                         {result.hits.slice(0, 3).map((hit) => (

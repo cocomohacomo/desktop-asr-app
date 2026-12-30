@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { SegmentView } from "@desktop-asr/contract";
 
 type EnrollSegment = Pick<
@@ -7,7 +8,7 @@ type EnrollSegment = Pick<
 
 /** 声紋登録に使う音声の条件（コアの品質検査と同じ。確認画面に出す）。 */
 export const VOICEPRINT_CONDITIONS =
-  "無音を除いて 3 秒以上（120 秒まで）の声・雑音が少ない（声と雑音の差 10 dB 以上）・音が割れていない・ひとりの声だけ";
+  t("voiceprintEligibility.voiceprintConditions");
 
 /**
  * 選んだ発話から声紋を登録できない理由（登録できるなら `null`）。
@@ -19,21 +20,21 @@ export function voiceprintEnrollBlocker(
   hasAudio: boolean,
   readOnly: boolean,
 ): string | null {
-  if (!hasAudio) return "この文書には音声がありません";
-  if (readOnly) return "読み取り専用では登録できません";
-  if (segment.locked) return "再認識中の発話は登録できません";
+  if (!hasAudio) return t("voiceprintEligibility.noAudio");
+  if (readOnly) return t("voiceprintEligibility.readOnly");
+  if (segment.locked) return t("voiceprintEligibility.reRecognizing");
   if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-    return "音声のサンプルレートがわかりません";
+    return t("voiceprintEligibility.noSampleRate");
   }
   if (segment.timePrecision !== "segment" || segment.end <= segment.start) {
-    return "時刻が確かな発話を選んでください";
+    return t("voiceprintEligibility.uncertainTime");
   }
   const seconds = (segment.end - segment.start) / sampleRate;
   if (seconds < 3) {
-    return `短すぎます（${seconds.toFixed(1)} 秒。3 秒以上の発話が必要）`;
+    return t("voiceprintEligibility.tooShort", { seconds: seconds.toFixed(1) });
   }
   if (new Set(segment.speakerSpans.map((span) => span.speakerId)).size > 1) {
-    return "複数の話者が含まれています（ひとりの声だけの発話を選んでください）";
+    return t("voiceprintEligibility.multipleSpeakers");
   }
   return null;
 }

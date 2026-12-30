@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 /** 録音を終える前の確認。確認している間も録音は続く（音は欠けない）。 */
@@ -14,16 +15,15 @@ export function StopRecordingDialog({
 }) {
   return (
     <ConfirmDialog
-      title="録音を終了しますか？"
+      title={t("stopRecordingDialog.title")}
       body={
-        "終了すると、この文書に続きを録音できません（次の録音は新しい文書になります）。\n" +
-        (paused
-          ? "録音は今、休止しています。続きを録るなら「休止のまま戻る」を選んでください。"
-          : "あとで続きを録るなら「休止する」を選んでください。確認している間も録音は続いています。")
+        paused
+          ? t("stopRecordingDialog.bodyPaused")
+          : t("stopRecordingDialog.bodyRecording")
       }
-      confirmLabel="終了する"
-      secondaryLabel={paused ? undefined : "休止する"}
-      cancelLabel={paused ? "休止のまま戻る" : "録音を続ける"}
+      confirmLabel={t("stopRecordingDialog.confirmLabel")}
+      secondaryLabel={paused ? undefined : t("stopRecordingDialog.secondaryLabel")}
+      cancelLabel={paused ? t("stopRecordingDialog.backPaused") : t("stopRecordingDialog.continue")}
       onConfirm={onStop}
       onSecondary={onPause}
       onCancel={onCancel}

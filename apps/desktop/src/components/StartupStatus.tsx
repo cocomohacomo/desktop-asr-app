@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { useEffect, useState } from "react";
 import type { StartupPhase } from "../app/startupPhase.ts";
 import styles from "./StartupStatus.module.css";
@@ -7,12 +8,12 @@ const SLOW_MS = 60_000;
 
 const TEXT: Record<StartupPhase, { now: string; slow: string }> = {
   core: {
-    now: "起動しています…",
-    slow: "起動に時間がかかっています。続くときはアプリを開き直してください。",
+    now: t("startupStatus.coreNow"),
+    slow: t("startupStatus.coreSlow"),
   },
   engine: {
-    now: "音声認識を準備しています（録音・編集はできます）",
-    slow: "音声認識の準備に時間がかかっています（録音・編集はできます）",
+    now: t("startupStatus.engineNow"),
+    slow: t("startupStatus.engineSlow"),
   },
 };
 

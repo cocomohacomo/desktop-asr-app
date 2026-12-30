@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import {
   comboFromEvent,
   shortcutActionOf,
@@ -392,7 +393,7 @@ export function formatPrecise(samples: number, rate: number): string {
 /** 動かした量の表示（+0.120 秒）。 */
 export function formatDelta(samples: number, rate: number): string {
   const seconds = samples / rate;
-  return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
+  return t("timelineView.formatDelta", { sign: seconds >= 0 ? "+" : "−", seconds: Math.abs(seconds).toFixed(3) });
 }
 
 /** 仮境界の次の位置。動かせる範囲に収める（両端から `margin` 以上離す）。 */

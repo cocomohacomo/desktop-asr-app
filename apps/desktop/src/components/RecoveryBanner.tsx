@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, RecoveryView } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
 import { useState } from "react";
@@ -26,25 +27,22 @@ function isLinked(recovery: RecoveryView): boolean {
 function deleteText(recovery: RecoveryView): { title: string; body: string } {
   if (isLinked(recovery)) {
     return {
-      title: "残った録音と文字を削除します",
+      title: t("recoveryBanner.deleteLinkedTitle"),
       body:
-        "録音した音声と文字起こしの両方を消します。元に戻せません。\n" +
-        "必要な場合は先に「復旧して開く」を選んでください。",
+        t("recoveryBanner.deleteLinkedBody"),
     };
   }
   if (isEdits(recovery)) {
     return {
-      title: "未保存の編集を削除します",
+      title: t("recoveryBanner.deleteEditsTitle"),
       body:
-        "この編集の記録は元に戻せません。\n" +
-        "必要な場合は先に「編集を戻す」を選んでください。",
+        t("recoveryBanner.deleteEditsBody"),
     };
   }
   return {
-    title: "残った録音を削除します",
+    title: t("recoveryBanner.deleteRecordingTitle"),
     body:
-      "この録音ファイルは元に戻せません。\n" +
-      "必要な場合は先に「復旧して開く」を選んでください。",
+      t("recoveryBanner.deleteRecordingBody"),
   };
 }
 
@@ -56,23 +54,23 @@ function durationLabel(recovery: RecoveryView): string {
 }
 
 function metaLine(item: RecoveryView): string {
-  if (item.problem) return `復旧不可 · ${item.problem}`;
+  if (item.problem) return t("recoveryBanner.metaLine", { problem: item.problem });
   if (isEdits(item)) {
     const parts = [
-      "未保存の編集",
-      item.title ? `題名 ${item.title}` : null,
-      item.projectPath ? `元 ${item.projectPath}` : "新規相当（保存先なし）",
-      item.createdAt ? `最終記録 ${formatDateTime(item.createdAt)}` : null,
+      t("recoveryBanner.edits"),
+      item.title ? t("recoveryBanner.titleOf", { title: item.title }) : null,
+      item.projectPath ? t("recoveryBanner.originalPath", { projectPath: item.projectPath }) : t("recoveryBanner.noDestination"),
+      item.createdAt ? t("recoveryBanner.lastRecord", { createdAt: formatDateTime(item.createdAt) }) : null,
     ];
     return parts.filter(Boolean).join(" · ");
   }
   const parts = [
-    `${isLinked(item) ? "録音と文字" : "録音"} · 有効長 ${durationLabel(item)}`,
+    t("recoveryBanner.validLength", { kind: isLinked(item) ? t("recoveryBanner.recordingWithText") : t("recoveryBanner.recording"), length: durationLabel(item) }),
     `${item.sampleRate} Hz / ch${item.channels}`,
     item.discardedBytes > 0
-      ? "最後の数秒が失われた可能性があります"
+      ? t("recoveryBanner.mayLoseEnd")
       : null,
-    item.createdAt ? `開始 ${item.createdAt}` : null,
+    item.createdAt ? t("recoveryBanner.startedAt", { createdAt: item.createdAt }) : null,
   ];
   return parts.filter(Boolean).join(" · ");
 }
@@ -90,10 +88,10 @@ export function RecoveryBanner({
   const pending = recoveries.find((r) => r.id === pendingDelete) ?? null;
 
   return (
-    <section className={styles.banner} aria-label="残った録音と編集">
-      <h2 className={styles.title}>残った録音・未保存の編集があります</h2>
+    <section className={styles.banner} aria-label={t("recoveryBanner.ariaLabel")}>
+      <h2 className={styles.title}>{t("recoveryBanner.title")}</h2>
       <p className={styles.summary}>
-        前回の異常終了で残ったデータを確認できます。同じ録音の音声と文字は、1 つの文書として開きます。問題があるものは削除だけできます。
+        {t("recoveryBanner.body")}
       </p>
       <ul className={styles.list}>
         {recoveries.map((item) => (
@@ -115,12 +113,12 @@ export function RecoveryBanner({
                     variant="primary"
                     onClick={() => onApply(item.id)}
                   >
-                    {isEdits(item) ? "編集を戻す" : "復旧して開く"}
+                    {isEdits(item) ? t("recoveryBanner.restoreEdits") : t("recoveryBanner.recover")}
                   </Button>
-                  <Button onClick={() => onDefer(item.id)}>後で</Button>
+                  <Button onClick={() => onDefer(item.id)}>{t("recoveryBanner.later")}</Button>
                 </>
               )}
-              <Button onClick={() => setPendingDelete(item.id)}>削除</Button>
+              <Button onClick={() => setPendingDelete(item.id)}>{t("common.delete")}</Button>
             </div>
           </li>
         ))}
@@ -128,7 +126,7 @@ export function RecoveryBanner({
       {pending && (
         <ConfirmDialog
           {...deleteText(pending)}
-          confirmLabel="削除する"
+          confirmLabel={t("common.deleteConfirm")}
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => {
             onDelete(pending.id);

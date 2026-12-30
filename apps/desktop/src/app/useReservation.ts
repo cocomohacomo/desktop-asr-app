@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { loadPref, savePref } from "./localPref.ts";
@@ -39,7 +40,7 @@ export function useReservation(
     savePref(KEY, next ? JSON.stringify(next) : "");
   };
   const tell = (title: string, body: string, level: "info" | "warning" = "info") => {
-    latest.current.notify(`${title}。${body}`, level);
+    latest.current.notify(t("useReservation.tell", { title, body }), level);
     // 画面を見ていないときのために、OS の通知も出す。
     void backend.notify?.(title, body).catch(() => {});
   };
@@ -51,14 +52,14 @@ export function useReservation(
     const when = formatWhen(r.startAt, Date.now());
     if (due === "missed") {
       save(null);
-      tell("予約した録音を始められませんでした", `${when} の時刻を過ぎていました。`, "warning");
+      tell(t("useReservation.startFailed"), t("useReservation.startMissed", { when }), "warning");
       return;
     }
     if (due === "stop") {
       save(null);
       if (!latest.current.recording) return;
       await latest.current.run({ type: "StopRecording" });
-      tell("予約した録音を終えました", "決めた長さになったので止めました。保存してください。");
+      tell(t("useReservation.finished"), t("useReservation.finishedByLength"));
       return;
     }
     busy.current = true;
@@ -68,20 +69,20 @@ export function useReservation(
       const same = current.current === r;
       if (!result.ok) {
         if (same) save(null);
-        tell("予約した録音を始められませんでした", `${result.reason}。`, "warning");
+        tell(t("useReservation.startFailed"), t("useReservation.reasonSentence", { reason: result.reason }), "warning");
         return;
       }
       if (same) save(r.minutes === null ? null : { ...r, started: true });
       latest.current.onStarted();
       tell(
-        "予約した録音を始めました",
+        t("useReservation.started"),
         result.rescued
-          ? `開いていた文書は ${result.rescued} に保存しました。`
-          : `${describeReservation(r, Date.now())}します。`,
+          ? t("useReservation.previousSaved", { rescued: result.rescued })
+          : t("useReservation.startedDetail", { summary: describeReservation(r, Date.now()) }),
       );
     } catch {
       if (current.current === r) save(null);
-      tell("予約した録音を始められませんでした", "録音の準備が終わりませんでした。", "warning");
+      tell(t("useReservation.startFailed"), t("useReservation.notReady"), "warning");
     } finally {
       busy.current = false;
     }

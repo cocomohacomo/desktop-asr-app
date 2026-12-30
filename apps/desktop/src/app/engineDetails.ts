@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type {
   AsrSettingsView,
   FeatureEntry,
@@ -19,30 +20,30 @@ export interface EngineDetailRow {
 }
 
 export const FEATURE_LABELS: Record<FeatureKey, string> = {
-  normalization: "正文化",
-  contextCorrection: "文脈補正",
-  diarization: "話者識別",
-  voiceprint: "声紋",
-  englishModel: "英語モデル",
-  arrayMode: "音源分離",
-  hotwordsLive: "ホットワード即時反映",
-  dictionaryLive: "辞書即時反映",
+  normalization: t("common.textNormalization"),
+  contextCorrection: t("engineDetails.featureLabelsContextCorrection"),
+  diarization: t("common.speakerIdentification"),
+  voiceprint: t("engineDetails.featureLabelsVoiceprint"),
+  englishModel: t("common.englishModel"),
+  arrayMode: t("engineDetails.featureLabelsArrayMode"),
+  hotwordsLive: t("engineDetails.featureLabelsHotwordsLive"),
+  dictionaryLive: t("engineDetails.featureLabelsDictionaryLive"),
 };
 
 /** 機能が使えないときの解除条件。 */
 const FEATURE_REMEDIES: Record<FeatureKey, string> = {
-  normalization: "正文化のモデルを導入すると使えます。",
-  contextCorrection: "対応する認識ライブラリで使えるようになります。",
-  diarization: "話者識別のモデルを導入すると使えます。",
-  voiceprint: "話者ライブラリで声紋ストアの状態を確かめてください。",
-  englishModel: "英語モデルは同梱しています。見つからないときはアプリを入れ直してください。",
-  arrayMode: "対応する 2 チャンネルのマイクアレイの入力で使えます。",
-  hotwordsLive: "録音・認識が終わると反映します。",
-  dictionaryLive: "録音・認識が終わると反映します。",
+  normalization: t("engineDetails.featureRemediesNormalization"),
+  contextCorrection: t("engineDetails.featureRemediesContextCorrection"),
+  diarization: t("engineDetails.featureRemediesDiarization"),
+  voiceprint: t("engineDetails.featureRemediesVoiceprint"),
+  englishModel: t("engineDetails.featureRemediesEnglishModel"),
+  arrayMode: t("engineDetails.featureRemediesArrayMode"),
+  hotwordsLive: t("engineDetails.featureRemediesHotwordsLive"),
+  dictionaryLive: t("engineDetails.featureRemediesHotwordsLive"),
 };
 
 /** 録音・ファイルの文字起こしと再認識は、同じエンジンで行う（一括処理だけが別のエンジンを使う）。 */
-const LIVE_LABEL = "音声認識（録音・ファイル・再認識）";
+const LIVE_LABEL = t("engineDetails.liveLabel");
 
 function liveRow(
   status: StatusView,
@@ -54,29 +55,29 @@ function liveRow(
     case "preparing":
       return {
         label: LIVE_LABEL,
-        stateLabel: "準備中",
-        detail: "モデルを読み込んでいます。",
+        stateLabel: t("engineDetails.preparingStateLabel"),
+        detail: t("engineDetails.preparingDetail"),
         tone: "busy",
       };
     case "error":
       return {
         label: LIVE_LABEL,
-        stateLabel: "使えません",
+        stateLabel: t("engineDetails.errorStateLabel"),
         detail:
           failed ??
           status.issues.find((i) => i.code === "asrUnavailable")?.message ??
-          "認識エンジンを起動できません。録音・編集・保存は使えます。",
-        remedy: "認識設定を見直すか、アプリを再起動してください。",
+          t("engineDetails.errorDetail"),
+        remedy: t("engineDetails.errorRemedy"),
         tone: "limited",
       };
     case "ready":
       return {
         label: LIVE_LABEL,
-        stateLabel: "使えます",
+        stateLabel: t("engineDetails.readyStateLabel"),
         detail: failed
-          ? `新しい設定を反映できず、前の設定で動いています: ${failed}`
+          ? t("engineDetails.readyDetail", { failed })
           : undefined,
-        remedy: failed ? "認識設定を見直してください。" : undefined,
+        remedy: failed ? t("engineDetails.readyRemedy") : undefined,
         tone: failed ? "limited" : "ok",
       };
   }
@@ -87,19 +88,19 @@ function liveRow(
  * 「未読み込み」と並べると、ファイルの文字起こしが使えないように見える。
  */
 function offlineRow(status: StatusView): EngineDetailRow | null {
-  const label = "再認識エンジン";
+  const label = t("engineDetails.offlineRowLabel");
   switch (status.engines.offline) {
     case "released":
       return null;
     case "loading":
-      return { label, stateLabel: "読み込み中", tone: "busy" };
+      return { label, stateLabel: t("engineDetails.loadingStateLabel"), tone: "busy" };
     case "ready":
-      return { label, stateLabel: "使えます", tone: "ok" };
+      return { label, stateLabel: t("engineDetails.readyStateLabel"), tone: "ok" };
     case "busy":
       return {
         label,
-        stateLabel: "処理中",
-        detail: "終わるまで次の再認識・一括処理は待ちます。",
+        stateLabel: t("engineDetails.busyStateLabel"),
+        detail: t("engineDetails.busyDetail"),
         tone: "busy",
       };
   }
@@ -123,13 +124,13 @@ export function engineDetails(
   const limited = (label: string, detail: string, remedy: string) => {
     if (seen.has(label)) return;
     seen.add(label);
-    rows.push({ label, stateLabel: "制限中", detail, remedy, tone: "limited" });
+    rows.push({ label, stateLabel: t("engineDetails.limitedStateLabel"), detail, remedy, tone: "limited" });
   };
   for (const key of status.limitedByMemory) {
     limited(
       FEATURE_LABELS[key],
-      "メモリが足りないため止めています。",
-      "ほかのアプリを閉じてメモリを空けると、次の認識の開始時に使えるようになります。",
+      t("engineDetails.memoryImpact"),
+      t("engineDetails.memoryNext"),
     );
   }
   for (const f of features) {
@@ -141,7 +142,7 @@ export function engineDetails(
     limited(
       FEATURE_LABELS.englishModel,
       settings.englishUnavailable,
-      "英語モデルは同梱しています。見つからないときはアプリを入れ直してください。",
+      t("engineDetails.featureRemediesEnglishModel"),
     );
   }
   const store = voiceprints?.state;
@@ -153,8 +154,8 @@ export function engineDetails(
       FEATURE_LABELS.voiceprint,
       store.reason,
       store.kind === "accessDenied"
-        ? "この PC のバックアップから戻すか、パスフレーズ用のバックアップを取り込んでください。"
-        : "話者ライブラリで声紋ストアの状態を確かめてください。",
+        ? t("engineDetails.voiceprintKeyNext")
+        : t("engineDetails.featureRemediesVoiceprint"),
     );
   }
   return rows;

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square, X, Users } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
@@ -15,9 +16,9 @@ export interface RecorderWidgetProps {
 }
 
 const SOURCES = {
-  meeting: [Users, "Web会議"],
-  mic: [Mic, "マイク"],
-  loopback: [MonitorSpeaker, "PC の音"],
+  meeting: [Users, t("recorderWidget.sourcesMeeting")],
+  mic: [Mic, t("common.microphone")],
+  loopback: [MonitorSpeaker, t("common.computerAudio")],
 } as const;
 
 const lineHost = (id: string) => window.document.getElementById(`line-${id}`);
@@ -145,8 +146,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
           className={[styles.record, recording ? styles.stop : ""].join(" ")}
           onClick={toggle}
           disabled={busy || (!recording && readOnly)}
-          aria-label={recording ? "録音を止める" : "録音を始める"}
-          title={recording ? "録音を止める" : "録音を始める"}
+          aria-label={recording ? t("recorderWidget.stop") : t("recorderWidget.start")}
+          title={recording ? t("recorderWidget.stop") : t("recorderWidget.start")}
         >
           {recording ? <Square size={16} fill="currentColor" /> : <Mic size={18} />}
         </button>
@@ -157,14 +158,14 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             onClick={togglePause}
             disabled={busy || (paused && waitingDevice)}
             aria-pressed={paused}
-            aria-label={paused ? "録音を再開する" : "録音を一時停止する"}
-            title={paused ? "録音を再開する" : "録音を一時停止する"}
+            aria-label={paused ? t("recorderWidget.resume") : t("recorderWidget.pause")}
+            title={paused ? t("recorderWidget.resume") : t("recorderWidget.pause")}
           >
             {paused ? <Play size={16} /> : <Pause size={16} />}
           </button>
         )}
         <div className={styles.meta}>
-          <span className={styles.time} aria-label="録音時間">
+          <span className={styles.time} aria-label={t("recorderWidget.elapsed")}>
             {formatShort(capturedUntil, rate)}
           </span>
           <span className={styles.state}>
@@ -181,8 +182,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             type="button"
             className={styles.icon}
             onClick={() => void backend.showMainWindow?.()}
-            aria-label="本体のウィンドウを開く"
-            title="本体のウィンドウを開く"
+            aria-label={t("recorderWidget.openMain")}
+            title={t("recorderWidget.openMain")}
           >
             <AppWindow size={16} />
           </button>
@@ -192,8 +193,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             type="button"
             className={styles.icon}
             onClick={() => void backend.closeRecorderWindow?.()}
-            aria-label="ミニウィンドウを閉じる"
-            title="ミニウィンドウを閉じる"
+            aria-label={t("recorderWidget.close")}
+            title={t("recorderWidget.close")}
           >
             <X size={16} />
           </button>
@@ -203,23 +204,23 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
         <div
           className={styles.confirm}
           role="alertdialog"
-          aria-label="録音を終了しますか？"
+          aria-label={t("recorderWidget.stopConfirm")}
           onKeyDown={(e) => {
             if (e.key === "Escape") setConfirming(false);
           }}
         >
-          <p>録音を終了しますか？ 終了すると続きは録れません。</p>
+          <p>{t("recorderWidget.stopConfirmBody")}</p>
           <div>
             <button type="button" onClick={() => setConfirming(false)}>
-              戻る
+              {t("recorderWidget.back")}
             </button>
             {!paused && (
               <button type="button" onClick={togglePause}>
-                休止する
+                {t("recorderWidget.pauseButton")}
               </button>
             )}
             <button type="button" className={styles.finish} autoFocus onClick={stop}>
-              終了する
+              {t("recorderWidget.stopButton")}
             </button>
           </div>
         </div>
@@ -229,7 +230,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
         hidden={confirming}
         className={styles.lines}
         role="log"
-        aria-label="確定した文字"
+        aria-label={t("recorderWidget.confirmedText")}
         tabIndex={0}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -256,8 +257,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
         ) : (
           <p className={styles.empty}>
             {active
-              ? "話した内容が決まると、ここに文字が出ます。"
-              : "録音を始めると、ここに文字が出ます。"}
+              ? t("recorderWidget.emptyRecording")
+              : t("recorderWidget.emptyIdle")}
           </p>
         )}
       </div>

@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { CommandResult, Command, LeftoverView } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import styles from "./LeftoverBanner.module.css";
@@ -16,11 +17,10 @@ export function LeftoverBanner({
 }: LeftoverBannerProps) {
   if (leftovers.length === 0) return null;
   return (
-    <section className={styles.banner} aria-label="復旧データ">
-      <h2 className={styles.title}>復旧データがあります</h2>
+    <section className={styles.banner} aria-label={t("leftoverBanner.ariaLabel")}>
+      <h2 className={styles.title}>{t("leftoverBanner.title")}</h2>
       <p className={styles.summary}>
-        前回の保存が途中で止まった可能性があります。検証に通ったものだけ回収できます。
-        破棄すると一時ファイルは削除され、復元できません。
+        {t("leftoverBanner.body")}
       </p>
       <ul className={styles.list}>
         {leftovers.map((item) => (
@@ -29,8 +29,8 @@ export function LeftoverBanner({
               <div className={styles.target}>{item.target}</div>
               <div className={styles.meta}>
                 {item.verified
-                  ? `回収可能 · 更新 ${item.updatedAt ?? "不明"}`
-                  : `回収不可 · ${item.problem ?? "検証失敗"}`}
+                  ? t("leftoverBanner.recoverable", { updatedAt: item.updatedAt ?? t("leftoverBanner.unknown") })
+                  : t("leftoverBanner.unrecoverable", { problem: item.problem ?? t("leftoverBanner.checkFailed") })}
               </div>
             </div>
             <div className={styles.actions}>
@@ -39,7 +39,7 @@ export function LeftoverBanner({
                 disabled={!item.verified}
                 onClick={() => onRecover(item.id)}
               >
-                回収して開く
+                {t("leftoverBanner.recover")}
               </Button>
               <Button
                 onClick={() =>
@@ -49,7 +49,7 @@ export function LeftoverBanner({
                   })
                 }
               >
-                破棄
+                {t("leftoverBanner.discard")}
               </Button>
             </div>
           </li>

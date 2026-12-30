@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { CalendarClock, Captions, FileAudio, Mic, type LucideIcon } from "lucide-react";
 import styles from "./EmptyTranscript.module.css";
 
@@ -56,8 +57,8 @@ export function EmptyTranscript(props: EmptyTranscriptProps) {
         {hasAudio ? (
           <StartCard
             icon={Captions}
-            title="文字起こしを始める"
-            note="この音声を最初から最後まで聞き取り、話した内容を文字にします。"
+            title={t("emptyTranscript.transcribeTitle")}
+            note={t("emptyTranscript.transcribeNote")}
             blocked={props.recognitionDisabledReason}
             onClick={props.onRecognize}
           />
@@ -65,8 +66,8 @@ export function EmptyTranscript(props: EmptyTranscriptProps) {
           <>
             <StartCard
               icon={Mic}
-              title="録音を開始する"
-              note={`${props.source}を録りながら、話した内容を文字にします。`}
+              title={t("emptyTranscript.recordTitle")}
+              note={t("emptyTranscript.recordNote", { source: props.source })}
               blocked={startBlocked}
               recording
               onClick={props.onRecord}
@@ -74,16 +75,16 @@ export function EmptyTranscript(props: EmptyTranscriptProps) {
             {props.onReserve && (
               <StartCard
                 icon={CalendarClock}
-                title="録音を予約する"
-                note="決めた時刻に、自動で録音と文字起こしを始めます。"
+                title={t("emptyTranscript.reserveTitle")}
+                note={t("emptyTranscript.reserveNote")}
                 blocked={startBlocked}
                 onClick={props.onReserve}
               />
             )}
             <StartCard
               icon={FileAudio}
-              title="動画・音声ファイルを読み込む"
-              note="選んだファイルから文書を作り、すぐに文字起こしを始めます。"
+              title={t("emptyTranscript.openMediaTitle")}
+              note={t("emptyTranscript.openMediaNote")}
               blocked={startBlocked}
               onClick={props.onImport}
             />

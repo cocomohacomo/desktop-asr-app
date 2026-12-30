@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, PlaybackView } from "@desktop-asr/contract";
 import {
   ChevronDown,
@@ -27,14 +28,14 @@ import styles from "./PlayerBar.module.css";
 const RATES = Array.from({ length: 46 }, (_, index) => Number((0.5 + index * 0.1).toFixed(1)));
 
 function withKey(label: string, key: string | undefined) {
-  return key ? `${label}（${key}）` : label;
+  return key ? t("playerBar.withKey", { label, key }) : label;
 }
 
 /** 再生の位置と全体の長さ（毎フレーム変わるのはここだけ）。 */
 function PlaybackTime({ store, total, rate }: { store: StreamStore; total: number; rate: number }) {
   const now = useStreamValue(store, (v) => formatShort(v.playbackPosition, rate));
   return (
-    <span className={styles.time} title="再生の位置 / 音声の長さ">
+    <span className={styles.time} title={t("playerBar.playbackTimeTitle")}>
       {now}
       <span className={styles.total}> / {formatShort(total, rate)}</span>
     </span>
@@ -94,8 +95,8 @@ export function PlayerBar(props: PlayerBarProps) {
   });
   const pointItem = (point: "a" | "b", at: number | null): MenuItem => ({
     key: `point-${point}`,
-    label: point === "a" ? "A（始まり）を今の位置にする" : "B（終わり）を今の位置にする",
-    note: at === null ? "まだ決めていません" : `今は ${formatClock(at, rateHz)}`,
+    label: point === "a" ? t("playerBar.setA") : t("playerBar.setB"),
+    note: at === null ? t("playerBar.pointUnset") : t("playerBar.pointNow", { at: formatClock(at, rateHz) }),
     hint: key(point === "a" ? "setLoopA" : "setLoopB"),
     stay: true,
     onSelect: () => onSetPoint(point),
@@ -106,16 +107,16 @@ export function PlayerBar(props: PlayerBarProps) {
     <div
       className={styles.bar}
       role="toolbar"
-      aria-label="再生バー"
+      aria-label={t("playerBar.bar")}
       data-command-labels={buttonSize === "small" ? "none" : "row"}
       data-player=""
     >
-      {audio && <div className={styles.center} role="group" aria-label="再生" data-command-labels="none">
+      {audio && <div className={styles.center} role="group" aria-label={t("playerBar.play")} data-command-labels="none">
         {shows("seekBack") && (
           <IconButton
             icon={RotateCcw}
-            label={withKey("3 秒戻る", key("seekBack"))}
-            tip="聞き逃したときに、少し前から聞き直します。"
+            label={withKey(t("playerBar.back3"), key("seekBack"))}
+            tip={t("playerBar.back3Tip")}
             disabled={disabled}
             onClick={() => onAction("seekBack")}
           />
@@ -125,11 +126,11 @@ export function PlayerBar(props: PlayerBarProps) {
             icon={playing ? Pause : Play}
             className={styles.play}
             aria-pressed={playing}
-            label={withKey(playing ? "一時停止" : mode === "paused" ? "再開" : "再生", key("togglePlayback"))}
+            label={withKey(playing ? t("playerBar.pause") : mode === "paused" ? t("playerBar.resume") : t("playerBar.play"), key("togglePlayback"))}
             tip={
               playing
-                ? "今の位置で止めます。もう一度押すと続きを聞けます。"
-                : "音声を聞きます。鳴っている所の文字に色が付きます。"
+                ? t("playerBar.pauseTip")
+                : t("playerBar.playTip")
             }
             disabled={disabled}
             onClick={() => onAction("togglePlayback")}
@@ -138,8 +139,8 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekForward") && (
           <IconButton
             icon={RotateCw}
-            label={withKey("3 秒進む", key("seekForward"))}
-            tip="少し先へ飛ばします。"
+            label={withKey(t("playerBar.forward3"), key("seekForward"))}
+            tip={t("playerBar.forward3Tip")}
             disabled={disabled}
             onClick={() => onAction("seekForward")}
           />
@@ -147,8 +148,8 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("stopPlayback") && (
           <IconButton
             icon={Square}
-            label={withKey("停止", key("stopPlayback"))}
-            tip="再生をやめます。次の再生は、カーソルのある発話の始めからになります。"
+            label={withKey(t("playerBar.stop"), key("stopPlayback"))}
+            tip={t("playerBar.stopTip")}
             disabled={disabled || mode === "stop"}
             onClick={() => void run({ type: "SetPlaybackMode", mode: "stop" })}
           />
@@ -160,18 +161,18 @@ export function PlayerBar(props: PlayerBarProps) {
 
       {audio && <div className={styles.right}>
         {shows("loop") && (
-          <span className={styles.split} role="group" aria-label="くり返し">
+          <span className={styles.split} role="group" aria-label={t("playerBar.repeat")}>
           <IconButton
             icon={loop === "segment" ? Repeat1 : Repeat}
-            text={{ off: "くり返し", segment: "発話", range: "A-B" }[loop]}
+            text={{ off: t("playerBar.repeat"), segment: t("playerBar.textSegment"), range: "A-B" }[loop]}
             pressed={loop !== "off"}
-            label={withKey(`くり返し: ${LOOP_LABEL[loop]}`, key("cyclePlaybackMode"))}
+            label={withKey(t("playerBar.repeatState", { loopLabel: LOOP_LABEL[loop] }), key("cyclePlaybackMode"))}
             tip={
               loop !== "off"
-                ? "くり返しをやめます。"
+                ? t("playerBar.repeatOffTip")
                 : pointsReady
-                  ? "A から B をくり返します。"
-                  : "カーソルのある発話をくり返します。文字を選ぶと、その範囲をくり返します。"
+                  ? t("playerBar.repeatRangeTip")
+                  : t("playerBar.repeatSegmentTip")
             }
             disabled={disabled}
             onClick={() => onAction("cyclePlaybackMode")}
@@ -181,26 +182,26 @@ export function PlayerBar(props: PlayerBarProps) {
             icon={ChevronDown}
             size={12}
             className={styles.more}
-            label="くり返す範囲を選ぶ"
+            label={t("playerBar.chooseRepeat")}
             disabled={disabled}
           >
             {(close) => (
               <MenuItems
                 close={close}
                 items={[
-                  loopItem("off", "loopOff", "くり返さない", "最後まで続けて再生します"),
-                  loopItem("segment", "loopSegment", "発話をくり返す", "カーソルのある発話を、何度も再生します"),
+                  loopItem("off", "loopOff", t("playerBar.repeatOff"), t("playerBar.repeatOffNote")),
+                  loopItem("segment", "loopSegment", t("playerBar.repeatSegment"), t("playerBar.repeatSegmentNote")),
                   loopItem(
                     "range",
                     "loopRange",
-                    "A から B をくり返す",
-                    pointsReady ? "決めた範囲を、何度も再生します" : "本文の文字を選ぶか、下で A と B の位置を決めます",
+                    t("playerBar.repeatRange"),
+                    pointsReady ? t("playerBar.repeatRangeNote") : t("playerBar.repeatRangeSetup"),
                   ),
                   { ...pointItem("a", a), divided: true },
                   pointItem("b", b),
                   {
                     key: "clear",
-                    label: "A と B を消す",
+                    label: t("playerBar.clearLabel"),
                     hint: key("clearLoopPoints"),
                     disabled: a === null && b === null,
                     onSelect: () => void run({ type: "SetLoopPoints", a: null, b: null }),
@@ -215,10 +216,10 @@ export function PlayerBar(props: PlayerBarProps) {
           <PopoverButton
             side="above"
             icon={Gauge}
-            text={`${speed.toFixed(1)}倍`}
+            text={t("playerBar.speedShort", { speed: speed.toFixed(1) })}
             pressed={speed !== 1}
-            label={`再生の速さ: ${speed.toFixed(1)} 倍`}
-            tip="ゆっくり聞き取ったり、速く聞き流したりできます。声の高さは変わりません。"
+            label={t("playerBar.speedState", { speed: speed.toFixed(1) })}
+            tip={t("playerBar.speedTip")}
             disabled={disabled}
           >
             {(close) => (
@@ -226,7 +227,7 @@ export function PlayerBar(props: PlayerBarProps) {
                 close={close}
                 items={speeds.map((r) => ({
                   key: String(r),
-                  label: `${r.toFixed(1)} 倍${r === 1 ? "（ふつう）" : ""}`,
+                  label: t("playerBar.speedOption", { rate: r.toFixed(1), note: r === 1 ? t("playerBar.normalSuffix") : "" }),
                   checked: r === speed,
                   onSelect: () => void run({ type: "SetRate", rate: r }),
                 }))}
@@ -239,20 +240,20 @@ export function PlayerBar(props: PlayerBarProps) {
             side="above"
             icon={volume === 0 ? VolumeX : Volume2}
             pressed={volume === 0}
-            label={volume === 0 ? "音量: 消音中" : `音量: ${volume}%`}
-            tip="このアプリで聞く音の大きさです。録音や書き出しの音は変わりません。"
+            label={volume === 0 ? t("playerBar.muted") : t("playerBar.volumeState", { volume })}
+            tip={t("playerBar.volumeTip")}
             disabled={disabled}
           >
             {() => (
               <label className={styles.volume}>
-                <span>音量</span>
+                <span>{t("playerBar.volume")}</span>
                 <input
                   type="range"
                   min={0}
                   max={100}
                   step={5}
                   value={volume}
-                  aria-label="音量（%）"
+                  aria-label={t("playerBar.volumePercent")}
                   onChange={(e) => void run({ type: "SetVolume", volume: Number(e.target.value) / 100 })}
                 />
                 <output>{volume}%</output>

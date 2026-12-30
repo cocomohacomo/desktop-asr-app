@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { DictionaryTerm } from "@desktop-asr/contract";
 import { Trash2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -19,10 +20,10 @@ import { Button } from "./Button.tsx";
 import styles from "./DictionaryBulkGrid.module.css";
 
 const HEADINGS: Record<GridColumn, { label: string; placeholder: string }> = {
-  term: { label: "用語", placeholder: "認識結果に出したい表記" },
-  reading: { label: "読み（かな）", placeholder: "例: おんせいにんしき" },
-  category: { label: "カテゴリ", placeholder: "未分類" },
-  aliases: { label: "表示ゆらぎ（、区切りで複数）", placeholder: "例: サーバ、鯖" },
+  term: { label: t("common.term"), placeholder: t("dictionaryBulkGrid.termPlaceholder") },
+  reading: { label: t("dictionaryBulkGrid.readingLabel"), placeholder: t("dictionaryBulkGrid.readingPlaceholder") },
+  category: { label: t("common.category"), placeholder: t("dictionaryBulkGrid.categoryPlaceholder") },
+  aliases: { label: t("dictionaryBulkGrid.aliasesLabel"), placeholder: t("dictionaryBulkGrid.aliasesPlaceholder") },
 };
 
 /** この行数を超えたら、見えている行だけを描く。 */
@@ -59,7 +60,7 @@ export function TermGrid({
   onRowsChange,
   categories,
   maxHeight = VIEWPORT,
-  label = "用語の表",
+  label = t("dictionaryBulkGrid.termGridLabel"),
 }: TermGridProps) {
   const [scrollTop, setScrollTop] = useState(0);
   const body = useRef<HTMLDivElement>(null);
@@ -111,7 +112,7 @@ export function TermGrid({
               {HEADINGS[c].label}
             </span>
           ))}
-          <span className={styles.action} role="columnheader" aria-label="削除" aria-colindex={GRID_COLUMNS.length + 2} />
+          <span className={styles.action} role="columnheader" aria-label={t("common.delete")} aria-colindex={GRID_COLUMNS.length + 2} />
         </div>
         <div
           ref={body}
@@ -143,7 +144,7 @@ export function TermGrid({
                     className={styles.cell}
                     data-row={index}
                     data-col={column}
-                    aria-label={`${index + 1} 行目の${HEADINGS[column].label}`}
+                    aria-label={t("dictionaryBulkGrid.cellLabel", { row: index + 1, label: HEADINGS[column].label })}
                     placeholder={blank ? HEADINGS[column].placeholder : undefined}
                     list={column === "category" ? listId : undefined}
                     value={row[column]}
@@ -176,8 +177,8 @@ export function TermGrid({
                     <button
                       type="button"
                       className={styles.remove}
-                      aria-label={`${index + 1} 行目を削除`}
-                      title="この行を削除"
+                      aria-label={t("dictionaryBulkGrid.deleteRow", { row: index + 1 })}
+                      title={t("dictionaryBulkGrid.termGridTitle")}
                       onClick={() => remove(index)}
                     >
                       <Trash2 size={14} aria-hidden="true" />
@@ -193,8 +194,7 @@ export function TermGrid({
         </div>
       </div>
       <p className={styles.hint}>
-        Enter・↑↓ で上下の行へ、Tab で右の列へ。Excel などから複数行・複数列を貼るとセルに広げます。
-        表示ゆらぎは「、」で区切って何個でも書けます。
+        {t("dictionaryBulkGrid.termGrid")}
       </p>
     </>
   );
@@ -214,7 +214,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
   const save = async () => {
     const first = [...problems.entries()][0];
     if (first) {
-      setProblem(`${first[0] + 1} 行目: ${first[1]}`);
+      setProblem(t("dictionaryBulkGrid.rowProblem", { row: first[0] + 1, problem: first[1] }));
       return;
     }
     await saveDictionaryGrid(next, onSave, setSaving, setProblem, onClose);
@@ -222,7 +222,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
 
   return (
     <div className={styles.root}>
-      <TermGrid rows={rows} onRowsChange={setRows} categories={categories} label="まとめて編集" />
+      <TermGrid rows={rows} onRowsChange={setRows} categories={categories} label={t("dictionaryBulkGrid.label")} />
       {problem && (
         <p className={styles.problem} role="alert">
           {problem}
@@ -230,20 +230,20 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       )}
       <div className={styles.foot}>
         <span className={styles.summary}>
-          今 {terms.length} 語 → 保存後 {next.length} 語
-          {dirty && `（追加 ${diff.added}・削除 ${diff.removed}・変更 ${diff.changed}）`}
-          {problems.size > 0 && ` · 直す行 ${problems.size}`}
-          {" · 重みは今の値を保ちます"}
+          {t("dictionaryBulkGrid.counts", { before: terms.length, after: next.length })}
+          {dirty && t("dictionaryBulkGrid.changes", { added: diff.added, removed: diff.removed, changed: diff.changed })}
+          {problems.size > 0 && t("dictionaryBulkGrid.rowsToFix", { count: problems.size })}
+          {t("dictionaryBulkGrid.weightsKept")}
         </span>
         <span className={styles.spacer} />
         <Button onClick={() => setRows(rowsFromTerms(terms))} disabled={!dirty || saving}>
-          今の内容に戻す
+          {t("dictionaryBulkGrid.reset")}
         </Button>
         <Button onClick={onClose} disabled={saving}>
-          閉じる
+          {t("common.close")}
         </Button>
         <Button variant="primary" onClick={() => void save()} disabled={!dirty || saving}>
-          保存
+          {t("common.save")}
         </Button>
       </div>
     </div>

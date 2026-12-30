@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { FilePickerMode } from "../components/FilePickerDialog.tsx";
 
 /** アプリのファイル選択ウィンドウで聞くパスの種類。 */
@@ -34,28 +35,28 @@ export interface PickerMeta {
 export const AUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "flac", "ogg", "aac", "wma", "opus"] as const;
 export const VIDEO_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "avi"] as const;
 
-const AUDIO = { label: "音声", extensions: AUDIO_EXTENSIONS };
-const VIDEO = { label: "動画", extensions: VIDEO_EXTENSIONS };
-const MEDIA = { label: "音声・動画", extensions: [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS] };
-const VDOC = { label: "プロジェクト", extensions: ["vdoc"] };
-const JSON_FILE = { label: "設定ファイル", extensions: ["json"] };
+const AUDIO = { label: t("pathKinds.audioLabel"), extensions: AUDIO_EXTENSIONS };
+const VIDEO = { label: t("pathKinds.videoLabel"), extensions: VIDEO_EXTENSIONS };
+const MEDIA = { label: t("pathKinds.mediaLabel"), extensions: [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS] };
+const VDOC = { label: t("pathKinds.vdocLabel"), extensions: ["vdoc"] };
+const JSON_FILE = { label: t("pathKinds.jsonFileLabel"), extensions: ["json"] };
 
 const HOME = "C:/Users/mock";
 
 export const PICKER_META: Record<PickerKind, PickerMeta> = {
-  open: { title: "プロジェクトを開く", confirmLabel: "開く", mode: "open", filter: VDOC, initialPath: `${HOME}/Documents/サンプル会議.vdoc` },
-  import: { title: "音声ファイルを取り込む", confirmLabel: "取り込む", mode: "openMany", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
-  importVideo: { title: "動画ファイルを取り込む", confirmLabel: "取り込む", mode: "openMany", filter: VIDEO, initialPath: `${HOME}/Videos/a.mp4, ${HOME}/Videos/b.mp4` },
-  importMedia: { title: "動画・音声ファイルを読み込む", confirmLabel: "読み込む", mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/meeting.wav` },
-  saveAs: { title: "名前を付けて保存", confirmLabel: "保存", mode: "save", filter: VDOC, initialPath: `${HOME}/Documents/無題.vdoc` },
-  exportSettings: { title: "設定の書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
-  importSettings: { title: "設定ファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
-  exportKeyBindings: { title: "キーの割り当ての書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
-  importKeyBindings: { title: "キーの割り当てのファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
-  batchPaths: { title: "まとめて文字起こしする音声・動画", confirmLabel: "追加", mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/a.wav, ${HOME}/Music/b.wav` },
-  batchOutput: { title: "結果を保存するフォルダ", confirmLabel: "このフォルダにする", mode: "folder", filter: null, initialPath: `${HOME}/Documents/batch-out` },
-  relocate: { title: "音声ファイルの場所", confirmLabel: "このファイルにする", mode: "open", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
-  exportFile: { title: "書き出し先", confirmLabel: "書き出す", mode: "save", filter: null, initialPath: `${HOME}/Documents/無題.txt` },
+  open: { title: t("pathKinds.openTitle"), confirmLabel: t("pathKinds.openConfirmLabel"), mode: "open", filter: VDOC, initialPath: t("pathKinds.openInitialPath", { home: HOME }) },
+  import: { title: t("pathKinds.importTitle"), confirmLabel: t("pathKinds.importConfirmLabel"), mode: "openMany", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
+  importVideo: { title: t("pathKinds.importVideoTitle"), confirmLabel: t("pathKinds.importConfirmLabel"), mode: "openMany", filter: VIDEO, initialPath: `${HOME}/Videos/a.mp4, ${HOME}/Videos/b.mp4` },
+  importMedia: { title: t("pathKinds.importMediaTitle"), confirmLabel: t("pathKinds.importMediaConfirmLabel"), mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/meeting.wav` },
+  saveAs: { title: t("common.saveAs"), confirmLabel: t("common.save"), mode: "save", filter: VDOC, initialPath: t("pathKinds.saveAsInitialPath", { home: HOME }) },
+  exportSettings: { title: t("pathKinds.exportSettingsTitle"), confirmLabel: t("pathKinds.exportSettingsConfirmLabel"), mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
+  importSettings: { title: t("pathKinds.importSettingsTitle"), confirmLabel: t("pathKinds.importConfirmLabel"), mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
+  exportKeyBindings: { title: t("pathKinds.exportKeyBindingsTitle"), confirmLabel: t("pathKinds.exportSettingsConfirmLabel"), mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
+  importKeyBindings: { title: t("pathKinds.importKeyBindingsTitle"), confirmLabel: t("pathKinds.importConfirmLabel"), mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
+  batchPaths: { title: t("pathKinds.batchPathsTitle"), confirmLabel: t("pathKinds.batchPathsConfirmLabel"), mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/a.wav, ${HOME}/Music/b.wav` },
+  batchOutput: { title: t("pathKinds.batchOutputTitle"), confirmLabel: t("pathKinds.batchOutputConfirmLabel"), mode: "folder", filter: null, initialPath: `${HOME}/Documents/batch-out` },
+  relocate: { title: t("pathKinds.relocateTitle"), confirmLabel: t("pathKinds.relocateConfirmLabel"), mode: "open", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
+  exportFile: { title: t("pathKinds.exportFileTitle"), confirmLabel: t("pathKinds.exportSettingsConfirmLabel"), mode: "save", filter: null, initialPath: t("pathKinds.exportFileInitialPath", { home: HOME }) },
 };
 
 /** 保存のとき、提案された名前（ファイル名だけならフォルダを補う）から最初のパスを作る。 */

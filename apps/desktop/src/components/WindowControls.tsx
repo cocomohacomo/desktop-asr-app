@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useContext, useEffect } from "react";
 import { useMaximized, WindowFrameContext } from "../app/windowFrame.ts";
@@ -29,12 +30,12 @@ export function WindowControls() {
     </button>
   );
   return (
-    <div className={styles.controls} role="group" aria-label="ウィンドウ">
-      {button("最小化", Minus, 16, frame.minimize)}
+    <div className={styles.controls} role="group" aria-label={t("windowControls.ariaLabel")}>
+      {button(t("windowControls.minimize"), Minus, 16, frame.minimize)}
       {maximized
-        ? button("元の大きさに戻す", Copy, 14, frame.toggleMaximize)
-        : button("最大化", Square, 13, frame.toggleMaximize)}
-      {button("閉じる", X, 18, frame.close, true)}
+        ? button(t("windowControls.restore"), Copy, 14, frame.toggleMaximize)
+        : button(t("windowControls.maximize"), Square, 13, frame.toggleMaximize)}
+      {button(t("common.close"), X, 18, frame.close, true)}
     </div>
   );
 }

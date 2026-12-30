@@ -1,3 +1,4 @@
+import { t } from "../locales/index.ts";
 import type { Command, CommandResult, InputDevicesView } from "@desktop-asr/contract";
 import { useState } from "react";
 import {
@@ -14,7 +15,7 @@ import { DialogWindow } from "./DialogWindow.tsx";
 import { RecordingSourcePicker } from "./RecordingSourcePicker.tsx";
 import styles from "./ReservationDialog.module.css";
 
-const WEEK = "日月火水木金土";
+const WEEK = t("reservationDialog.week");
 
 /** 録音の予約: 始める日時・録る長さ・音源を決める。 */
 export function ReservationDialog({
@@ -44,8 +45,8 @@ export function ReservationDialog({
   const [problem, setProblem] = useState<string | null>(null);
   const days = Array.from({ length: RESERVE_DAYS }, (_, n) => {
     const d = new Date(startTime(opened, n, 0, 0));
-    const name = n === 0 ? "今日 " : n === 1 ? "明日 " : "";
-    return `${name}${d.getMonth() + 1}/${d.getDate()}（${WEEK[d.getDay()]}）`;
+    const name = n === 0 ? t("reservationDialog.today") : n === 1 ? t("reservationDialog.tomorrow") : "";
+    return t("reservationDialog.days", { name, month: d.getMonth() + 1, date: d.getDate(), week: WEEK[d.getDay()] ?? "" });
   });
   const numbers = (count: number) =>
     Array.from({ length: count }, (_, n) => (
@@ -55,13 +56,13 @@ export function ReservationDialog({
     ));
   const reserve = () => {
     const startAt = startTime(opened, day, hour, minute);
-    if (startAt <= Date.now()) return setProblem("過ぎた時刻です。これからの時刻を選んでください。");
+    if (startAt <= Date.now()) return setProblem(t("reservationDialog.pastTime"));
     onReserve({ startAt, minutes });
     onClose();
   };
   return (
     <DialogWindow
-      title="録音を予約する"
+      title={t("reservationDialog.title")}
       onClose={onClose}
       footer={
         <>
@@ -72,22 +73,22 @@ export function ReservationDialog({
                 onClose();
               }}
             >
-              予約を取り消す
+              {t("reservationDialog.cancelReservation")}
             </Button>
           )}
           <span className={styles.spacer} />
-          <Button onClick={onClose}>閉じる</Button>
+          <Button onClick={onClose}>{t("common.close")}</Button>
           <Button variant="primary" onClick={reserve}>
-            {reservation ? "予約を変える" : "予約する"}
+            {reservation ? t("reservationDialog.change") : t("reservationDialog.reserve")}
           </Button>
         </>
       }
     >
       <div className={styles.row}>
-        <span className={styles.label}>始める時刻</span>
+        <span className={styles.label}>{t("reservationDialog.startTime")}</span>
         <span className={styles.fields}>
           <select
-            aria-label="日"
+            aria-label={t("reservationDialog.day")}
             value={day}
             onChange={(e) => {
               setProblem(null);
@@ -101,7 +102,7 @@ export function ReservationDialog({
             ))}
           </select>
           <select
-            aria-label="時"
+            aria-label={t("reservationDialog.hour")}
             data-autofocus=""
             value={hour}
             onChange={(e) => {
@@ -113,7 +114,7 @@ export function ReservationDialog({
           </select>
           <span aria-hidden="true">:</span>
           <select
-            aria-label="分"
+            aria-label={t("reservationDialog.minute")}
             value={minute}
             onChange={(e) => {
               setProblem(null);
@@ -130,7 +131,7 @@ export function ReservationDialog({
         </p>
       )}
       <label className={styles.row}>
-        <span className={styles.label}>録る長さ</span>
+        <span className={styles.label}>{t("reservationDialog.length")}</span>
         <select
           value={minutes ?? ""}
           onChange={(e) => setMinutes(e.target.value === "" ? null : Number(e.target.value))}
@@ -143,13 +144,13 @@ export function ReservationDialog({
         </select>
       </label>
       <div className={styles.source}>
-        <span className={styles.label}>録音するもの</span>
+        <span className={styles.label}>{t("reservationDialog.source")}</span>
         <RecordingSourcePicker inputDevices={inputDevices} onCommand={onCommand} backend={backend} />
       </div>
       <ul className={styles.notes}>
-        <li>アプリを開いたままにしてください。最小化していても始まります。</li>
-        <li>PC がスリープしていると始まりません。ノート PC は蓋を閉じないでください。</li>
-        <li>新しい文書に録音します。時刻に開いていた文書の変更は、自動で保存してから始めます。</li>
+        <li>{t("reservationDialog.keepOpenHint")}</li>
+        <li>{t("reservationDialog.sleepHint")}</li>
+        <li>{t("reservationDialog.newDocumentHint")}</li>
       </ul>
     </DialogWindow>
   );

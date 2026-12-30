@@ -1,4 +1,5 @@
 // 1 本の購読を、同じ画面の複数の部品で分け合う。
+import { t } from "../locales/index.ts";
 import type { Unsubscribe } from "./Backend.ts";
 
 interface Group<T> {
@@ -35,7 +36,7 @@ export function sharedSubscription<T>(
         try {
           handler(message);
         } catch (error) {
-          console.error("知らせの処理に失敗しました", error);
+          console.error(t("sharedSubscription.start"), error);
         }
       }
     });
