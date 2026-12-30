@@ -1,9 +1,9 @@
 import { t } from "../locales/index.ts";
 import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-react";
-import { useEffect, type RefObject } from "react";
+import { useContext, useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
 import { matchParts, type TextMatch } from "../app/findInText.ts";
-import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
+import { ShortcutBindingsContext, useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
 
@@ -109,6 +109,7 @@ export function FindBar({
   onReplaceAll,
   replaceBlocked = null,
 }: FindBarProps) {
+  const { replaceOne: replaceKeys, replaceAll: replaceAllKeys } = useContext(ShortcutBindingsContext);
   const prevHint = useShortcutHint(t("findBar.prevHint"), "findPrev");
   const nextHint = useShortcutHint(t("findBar.nextHint"), "findNext");
   const replaceHint = useShortcutHint(t("findBar.replaceHint"), "replaceInText");
@@ -222,13 +223,13 @@ export function FindBar({
         />
         <IconButton
           icon={Replace}
-          label={t("findBar.replaceNext")}
+          label={t("findBar.replaceNext", { keys: ["Enter", ...replaceKeys].join(" / ") })}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceOne?.()}
         />
         <IconButton
           icon={ReplaceAll}
-          label={t("findBar.replaceAll", { count: matches.length })}
+          label={t("findBar.replaceAll", { keys: ["Ctrl+Enter", ...replaceAllKeys].join(" / "), count: matches.length })}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceAll?.()}
         />

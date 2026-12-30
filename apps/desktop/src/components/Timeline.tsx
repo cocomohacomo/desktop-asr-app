@@ -1,4 +1,5 @@
 import { t } from "../locales/index.ts";
+import { CHUNK_EDGE_STEP_MS, FINE_STEP_MS } from "../app/steps.ts";
 import type {
   ChunkEdge,
   DocumentView,
@@ -827,7 +828,7 @@ export function Timeline({
                 ? firstKeys(bindings, "chunkStartEarlier", "chunkStartLater")
                 : firstKeys(bindings, "chunkEndEarlier", "chunkEndLater")}
             </dt>
-            <dd>{t("timeline.chunkEdgeMove")}</dd>
+            <dd>{t("timeline.chunkEdgeMove", { ms: CHUNK_EDGE_STEP_MS })}</dd>
             <dt>{t("timeline.release")}</dt>
             <dd>{t("timeline.commitAndReRecognize")}</dd>
             <dt>Esc</dt>
@@ -1019,7 +1020,7 @@ function BoundaryGuide({
   const rows: [keys: string, text: string][] = [
     [
       firstKeys(bindings, "boundaryEarlier", "boundaryLater"),
-      fine ? t("timeline.guideMoveFine", { keys: fine }) : t("timeline.guideMove"),
+      fine ? t("timeline.guideMoveFine", { keys: fine, ms: FINE_STEP_MS }) : t("timeline.guideMove"),
     ],
     [
       firstKeys(bindings, "boundaryPrev", "boundaryNext"),

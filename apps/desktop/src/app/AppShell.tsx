@@ -1,4 +1,5 @@
 import { t } from "../locales/index.ts";
+import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import {
   isBrowserKey,
   isCommandCombo,
@@ -717,6 +718,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   return (
     <WindowFrameContext.Provider value={backend.windowFrame ?? null}>
+    <ShortcutBindingsContext.Provider value={bindings}>
       {screen === "home" && (
         <HomeScreen
           project={session.project}
@@ -1025,6 +1027,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           }}
         />
       )}
+    </ShortcutBindingsContext.Provider>
     </WindowFrameContext.Provider>
   );
 }

@@ -1,4 +1,6 @@
 import { t } from "../locales/index.ts";
+import { BACKUP_MINUTES } from "../app/steps.ts";
+import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { LIST_SEPARATOR } from "../app/dictionaryTerms.ts";
 import type {
   AppDbBackupsView,
@@ -38,6 +40,7 @@ import { createContext, Fragment, useContext, useState, type ReactNode } from "r
 import {
   BODY_SIZE_MAX,
   BODY_SIZE_MIN,
+  DEFAULT_UI_PREFS,
   ICON_SIZES,
   DARK_THEMES,
   FONTS,
@@ -349,6 +352,7 @@ function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChan
 
 /** この PC の表示・操作の好み（テーマ・フォント・聞き直し・コピー・字幕）。 */
 function PrefSections({ displayRows }: { displayRows: ReactNode }) {
+  const slowKeys = useShortcutKeys("slowPlayback");
   const prefs = useUiPrefs();
   return (
     <>
@@ -404,7 +408,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label={t("asrSettingsPane.bodySize")}
           htmlFor="body-size"
-          desc={t("asrSettingsPane.bodySizeDesc")}
+          desc={t("asrSettingsPane.bodySizeDesc", { size: DEFAULT_UI_PREFS.bodySize })}
           control={
             <span className={styles.unitInput}>
               <input
@@ -500,7 +504,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label={t("asrSettingsPane.slowRate")}
           htmlFor="assist-slow"
-          desc={t("asrSettingsPane.slowRateDesc")}
+          desc={t("asrSettingsPane.slowRateDesc", { keys: slowKeys })}
           control={
             <select
               id="assist-slow"
@@ -1065,6 +1069,7 @@ export function AsrSettingsPane({
   askPath,
   page = false,
 }: AsrSettingsPaneProps) {
+  const zoomKeys = useShortcutKeys("zoomIn", "zoomOut");
   const closeHint = t("asrSettingsPane.closeHint");
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
   const [category, setCategoryState] = useState<Category>(loadCategory);
@@ -1198,7 +1203,7 @@ export function AsrSettingsPane({
         <Row
           label={t("asrSettingsPane.timelineZoom")}
           htmlFor="timeline-zoom"
-          desc={t("asrSettingsPane.timelineZoomDesc")}
+          desc={t("asrSettingsPane.timelineZoomDesc", { keys: zoomKeys })}
           control={
             <select
               id="timeline-zoom"
@@ -1894,16 +1899,16 @@ function SaveSettings({
       <Row
         label={t("asrSettingsPane.backupInterval")}
         htmlFor="backup-minutes"
-        desc={t("asrSettingsPane.backupIntervalDesc")}
+        desc={t("asrSettingsPane.backupIntervalDesc", { min: BACKUP_MINUTES.min, max: BACKUP_MINUTES.max, step: BACKUP_MINUTES.step })}
         control={
           <span className={styles.unitInput}>
             <input
               id="backup-minutes"
               className={styles.number}
               type="number"
-              min={10}
-              max={60}
-              step={10}
+              min={BACKUP_MINUTES.min}
+              max={BACKUP_MINUTES.max}
+              step={BACKUP_MINUTES.step}
               value={shown}
               onChange={(e) => setIntervalDraft(e.target.value)}
               onBlur={commitInterval}

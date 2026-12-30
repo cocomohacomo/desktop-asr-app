@@ -1,4 +1,6 @@
 import { t } from "../locales/index.ts";
+import { SEEK_SECONDS } from "./steps.ts";
+import { useChunkEdgeKeys } from "./useChunkEdgeKeys.ts";
 import { ExportDialog } from "../components/ExportDialog.tsx";
 import type {
   Command,
@@ -645,6 +647,10 @@ export function MainEditor({
   };
   const startRecording =
     onStartRecording ?? (() => void session.run({ type: "StartRecording" }));
+  const edgeMoved = useChunkEdgeKeys({
+    commit: () => timelineApi.current?.commitChunkEdge(),
+    cancel: () => timelineApi.current?.cancelChunkEdge(),
+  });
   const runShortcut = (action: ShortcutAction, repeat = false) => {
     switch (action) {
       case "unassignSpeaker":
@@ -882,7 +888,7 @@ export function MainEditor({
         return;
       case "seekBack":
       case "seekForward":
-        playback.seekBy(action === "seekBack" ? -3 : 3);
+        playback.seekBy(action === "seekBack" ? -SEEK_SECONDS : SEEK_SECONDS);
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {
@@ -897,10 +903,12 @@ export function MainEditor({
       }
       case "chunkStartEarlier":
       case "chunkStartLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("start", action === "chunkStartEarlier" ? -1 : 1, repeat);
         return;
       case "chunkEndEarlier":
       case "chunkEndLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
         return;
       case "recognizeAsChunk":
@@ -1005,7 +1013,7 @@ export function MainEditor({
       return;
     }
     event.preventDefault();
-    runShortcut(decision.action);
+    runShortcut(decision.action, event.repeat);
   };
 
   const dark = resolvedScheme(uiPrefs) === "dark";

@@ -21,6 +21,9 @@ const NOT_LABELS: Record<string, readonly string[]> = {
 
 const JAPANESE = /[\u3001-\u303f\u3041-\u30ff\u4e00-\u9fff\uff01-\uff60]/;
 const messages: Record<string, string> = ja;
+const references = Object.entries(messages).flatMap(([key, text]) =>
+  [...text.matchAll(/\{@([\w.]+)\}/g)].map((m) => ({ from: key, to: m[1]! })),
+);
 
 type Node = { type: string; start: number; [key: string]: unknown };
 type Call = { key: string; params: string[]; raw: string[]; at: string };
@@ -75,9 +78,20 @@ describe("言語ファイル", () => {
   });
 
   it("使っていない文言・無い文言がない", () => {
-    const used = new Set(calls.map((c) => c.key));
+    const used = new Set([...calls.map((c) => c.key), ...references.map((r) => r.to)]);
     expect(Object.keys(messages).filter((key) => !used.has(key))).toEqual([]);
     expect([...used].filter((key) => !(key in messages))).toEqual([]);
+  });
+
+  it("ほかの文言の名前は、書き写さずに {@名前} で引く", () => {
+    const names = new Set(Object.values(messages).map((text) => text.replace(/…$/, "")));
+    const copied = Object.entries(messages).flatMap(([key, text]) =>
+      [...text.matchAll(/「([^「」{}]{2,})」/g)].filter((m) => names.has(m[1]!)).map((m) => `${key} ${m[1]}`),
+    );
+    expect(copied).toEqual([]);
+    // 引いた先に差し込む値があると、値の渡し漏れになる。
+    expect(references.filter((r) => holes(messages[r.to] ?? "").length > 0)).toEqual([]);
+    expect(t("homeNewProject.emptyNoteInfo")).toContain(`「${t("editorCommands.projectInfoText")}」`);
   });
 
   it("差し込む値の名前が文言の { } と合う", () => {

@@ -1,4 +1,5 @@
 import { t } from "../locales/index.ts";
+import { SEEK_SECONDS } from "../app/steps.ts";
 import type { Command, CommandResult, PlaybackView } from "@desktop-asr/contract";
 import {
   ChevronDown,
@@ -115,7 +116,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekBack") && (
           <IconButton
             icon={RotateCcw}
-            label={withKey(t("playerBar.back3"), key("seekBack"))}
+            label={withKey(t("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS }), key("seekBack"))}
             tip={t("playerBar.back3Tip")}
             disabled={disabled}
             onClick={() => onAction("seekBack")}
@@ -139,7 +140,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekForward") && (
           <IconButton
             icon={RotateCw}
-            label={withKey(t("playerBar.forward3"), key("seekForward"))}
+            label={withKey(t("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS }), key("seekForward"))}
             tip={t("playerBar.forward3Tip")}
             disabled={disabled}
             onClick={() => onAction("seekForward")}

@@ -1,4 +1,5 @@
 import { t } from "../locales/index.ts";
+import { FINE_STEP_MS, RATE_STEP, SEEK_SECONDS } from "./steps.ts";
 import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
 
 /**
@@ -43,14 +44,14 @@ export interface ShortcutHint {
 const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
   ["playFromCaret", t("shortcutContext.spaceHintsPlayFromCaret")],
   ["togglePlayback", t("shortcutContext.spaceHintsTogglePlayback")],
-  ["seekBack", t("shortcutContext.spaceHintsSeekBack")],
-  ["seekForward", t("shortcutContext.spaceHintsSeekForward")],
+  ["seekBack", t("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS })],
+  ["seekForward", t("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS })],
   ["chunkEndEarlier", t("shortcutContext.spaceHintsChunkEndEarlier")],
   ["chunkEndLater", t("shortcutContext.spaceHintsChunkEndLater")],
   ["chunkStartEarlier", t("shortcutContext.spaceHintsChunkStartEarlier")],
   ["chunkStartLater", t("shortcutContext.spaceHintsChunkStartLater")],
-  ["slower", t("shortcutContext.spaceHintsSlower")],
-  ["faster", t("shortcutContext.spaceHintsFaster")],
+  ["slower", t("shortcutContext.spaceHintsSlower", { step: RATE_STEP })],
+  ["faster", t("shortcutContext.spaceHintsFaster", { step: RATE_STEP })],
   ["slowPlayback", t("shortcutContext.spaceHintsSlowPlayback")],
   ["cyclePlaybackMode", t("shortcutContext.spaceHintsCyclePlaybackMode")],
   ["setLoopA", t("shortcutContext.spaceHintsSetLoopA")],
@@ -58,6 +59,14 @@ const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
   ["volumeUp", t("shortcutContext.spaceHintsVolumeUp")],
   ["volumeDown", t("shortcutContext.spaceHintsVolumeDown")],
 ];
+
+/** Space を押している間に出すキー（Space の組み合わせに割り当てた操作だけ）。 */
+function spaceHints(bindings: Bindings): ShortcutHint[] {
+  return SPACE_HINTS.flatMap(([action, label]) => {
+    const keys = bindings[action].filter((key) => /^(shift\+)?space\+/i.test(key));
+    return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
+  });
+}
 
 /** 場所ごとのよく使うキー。変更できる操作は今の割り当てを引く（割り当てが無ければ出さない）。 */
 export function shortcutHints(context: ShortcutContext, bindings: Bindings): ShortcutHint[] {
@@ -84,7 +93,9 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...k("renameSpeaker", t("shortcutContext.textRenameSpeaker")),
         ...k("loopFromCaret", t("shortcutContext.textLoopFromCaret")),
         ...k("playFromCaret", t("shortcutContext.spaceHintsPlayFromCaret")),
-        ...fixed(t("shortcutContext.holdSpace"), t("shortcutContext.showPlaybackKeys")),
+        ...(spaceHints(bindings).length > 0
+          ? fixed(t("shortcutContext.holdSpace"), t("shortcutContext.showPlaybackKeys"))
+          : []),
         ...fixed("Shift+Space", t("shortcutContext.typeSpace")),
         ...k("nextReview", t("shortcutContext.textNextReview")),
         ...k("focusBoundary", t("shortcutContext.textFocusBoundary")),
@@ -113,7 +124,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
     case "boundary":
       return [
         ...pair(["boundaryEarlier", "boundaryLater"], t("shortcutContext.boundaryMove")),
-        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], t("shortcutContext.boundaryFine")),
+        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], t("shortcutContext.boundaryFine", { ms: FINE_STEP_MS })),
         ...pair(["boundaryPrev", "boundaryNext"], t("shortcutContext.boundaryNext")),
         ...pair(["boundaryPrevChunk", "boundaryNextChunk"], t("shortcutContext.boundaryNextChunk")),
         ...k("boundaryCommit", t("shortcutContext.boundaryBoundaryCommit")),
@@ -140,10 +151,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Esc", t("shortcutContext.menuEsc")),
       ];
     case "space":
-      return SPACE_HINTS.flatMap(([action, label]) => {
-        const keys = bindings[action].filter((key) => /^(shift\+)?space\+/i.test(key));
-        return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
-      });
+      return spaceHints(bindings);
     case "general":
       return [
         ...k("save", t("common.save")),
