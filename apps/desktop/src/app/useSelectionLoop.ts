@@ -1,4 +1,4 @@
-import type { Command, CommandResult, DocumentView, TextSpan } from "@desktop-asr/contract";
+import type { Command, CommandResult, DocumentView, PlaybackView, TextSpan } from "@desktop-asr/contract";
 import { useEffect, useRef } from "react";
 import type { Backend } from "../backend/index.ts";
 import { locateText } from "./caretTime.ts";
@@ -45,57 +45,100 @@ export async function spanTimes(
   return whole.a < whole.b ? whole : null;
 }
 
+/** 再生を始めるときに、選んだ範囲をどう扱ったか。 */
+export type SelectionLoop =
+  /** 選んだ範囲を A-B にして、次に鳴らす位置をその始めにした。 */
+  | "placed"
+  /** 選んだ範囲は、もう A-B になっている（止めた所から続ける）。 */
+  | "same"
+  /** 選んだ範囲は無い。A・B を自分で決めた A-B がある。 */
+  | "manual"
+  /** 選んだ範囲も A-B も無い。 */
+  | "none";
+
 /**
- * 本文で範囲を選んだら、その範囲の A-B ループにする。選択が無くなっても A-B は残す。
- * 同じ選択には 1 度だけ行う（ループをやめた後に、描き直しで選択が戻っても入れ直さない）。
+ * くり返しの対象を、本文の選択に合わせる。
+ *
+ * - 範囲を選ぶと、その範囲の A-B にする。鳴らしている間は、選択が消えても始めた区間を続け、次の範囲を
+ *   選ぶとそこへ移る。
+ * - 選択の無い所にカーソルがあり、鳴らしていなければ、セグメントのくり返しに戻す。
+ *
+ * 同じ選択には 1 度だけ行う（くり返しをやめた後に、描き直しで選択が戻っても入れ直さない）。
+ * 返す関数は、Space で鳴らす直前に呼ぶ。選んですぐ押しても、選んだ範囲を鳴らすため。
  */
 export function useSelectionLoop({
   backend,
   document,
   enabled,
-  playing,
+  playback,
   run,
 }: {
   backend: Backend;
   document: DocumentView | null;
   enabled: boolean;
-  playing: boolean;
+  playback: PlaybackView | null;
   run: (command: Command) => Promise<CommandResult>;
-}) {
+}): () => Promise<SelectionLoop> {
   const applied = useRef("");
+  /** 選択から置いた A-B。自分で決めた A-B と見分ける。 */
+  const placed = useRef<{ a: number; b: number } | null>(null);
   const pressed = useRef(false);
   const timer = useRef(0);
+  const playing = playback?.mode === "playing";
+  const latest = useRef(playback);
+  latest.current = playback;
 
-  const evaluate = useRef(async () => {});
-  evaluate.current = async () => {
+  const fromSelection = () => {
+    const now = latest.current;
+    return Boolean(
+      now && placed.current && now.loopA === placed.current.a && now.loopB === placed.current.b,
+    );
+  };
+  /** 選択から置いた A-B をやめ、カーソルのあるセグメントのくり返しに戻す。 */
+  const release = async () => {
+    if (!fromSelection()) return;
+    placed.current = null;
+    if (latest.current?.loopMode === "range") await run({ type: "SetLoop", mode: "segment" });
+    await run({ type: "SetLoopPoints", a: null, b: null });
+  };
+
+  const evaluate = useRef(async (_starting: boolean): Promise<SelectionLoop> => "none");
+  evaluate.current = async (starting) => {
     const page = window.document;
-    if (!enabled || !document || pressed.current) return;
+    const current = latest.current?.loopMode === "range" && !fromSelection() ? "manual" : "none";
+    if (!enabled || !document || (pressed.current && !starting)) return current;
     // 検索の欄などで選んだ文字や、検索が示した一致では変えない。
-    if (!page.activeElement?.closest("[data-transcript-body]")) return;
+    if (!page.activeElement?.closest("[data-transcript-body]")) return current;
     const points = selectionPoints();
     const span = points && selectionSpan(document.segments, points.anchor, points.focus);
     if (!span) {
       applied.current = "";
-      return;
+      if (points && !starting && latest.current?.mode !== "playing") await release();
+      return current;
     }
     const { start, end } = span;
     const key = `${start.segmentId}:${start.offset}-${end.segmentId}:${end.offset}`;
+    if (key === applied.current && (!starting || (latest.current?.loopMode === "range" && fromSelection()))) {
+      return "same";
+    }
     // 打っている途中の文字は、文書に入ってから（下の効果で）位置を引く。
-    if (key === applied.current || page.querySelector("[data-dirty]")) return;
+    if (page.querySelector("[data-dirty]")) return current;
     applied.current = key;
-    if (isWholeText(document, span)) return;
+    if (isWholeText(document, span)) return current;
     const times = await spanTimes(document, span, (at) => locateText(backend, at));
-    if (!times || applied.current !== key) return;
-    const placed = await run({ type: "SetLoopPoints", ...times });
-    if (placed.status === "rejected") return;
+    if (!times || applied.current !== key) return current;
+    const result = await run({ type: "SetLoopPoints", ...times });
+    if (result.status === "rejected") return current;
+    placed.current = times;
     await run({ type: "SetLoop", mode: "range" });
     // 次の再生は、選んだ所の始めから。
-    if (!playing) await run({ type: "Seek", position: times.a });
+    if (latest.current?.mode !== "playing") await run({ type: "Seek", position: times.a });
+    return "placed";
   };
 
   const schedule = useRef(() => {
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void evaluate.current(), SETTLE_MS);
+    timer.current = window.setTimeout(() => void evaluate.current(false), SETTLE_MS);
   });
   useEffect(() => {
     const page = window.document;
@@ -119,5 +162,10 @@ export function useSelectionLoop({
       window.removeEventListener("pointercancel", up, true);
     };
   }, []);
-  useEffect(() => schedule.current(), [document]);
+  useEffect(() => schedule.current(), [document, playing]);
+
+  return () => {
+    window.clearTimeout(timer.current);
+    return evaluate.current(true);
+  };
 }

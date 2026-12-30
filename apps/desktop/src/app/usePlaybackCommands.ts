@@ -1,8 +1,9 @@
 import type { LoopMode, SegmentView, TextPos } from "@desktop-asr/contract";
 import { useEffect, useRef, type RefObject } from "react";
-import { hasLoopPoints, nextLoopMode } from "./playbackMode.ts";
+import { hasLoopPoints, nextLoopMode, segmentAt } from "./playbackMode.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import type { SelectionLoop } from "./useSelectionLoop.ts";
 import type { StreamStore } from "./useStreamVisuals.ts";
 import { RATE_MAX, RATE_MIN, RATE_STEP, VOLUME_STEP_PERCENT } from "./limits.ts";
 import { tr } from "../i18n.ts";
@@ -10,6 +11,7 @@ import { tr } from "../i18n.ts";
 /** 再生・頭出し・ループの操作。 */
 export function usePlaybackCommands({
   session,
+  loopSelection,
   stream,
   segments,
   activeSegmentId,
@@ -17,6 +19,8 @@ export function usePlaybackCommands({
   spaceHeld,
 }: {
   session: DocumentSession;
+  /** 選んだ範囲があれば、その A-B を鳴らせるようにする。 */
+  loopSelection: () => Promise<SelectionLoop>;
   stream: StreamStore;
   segments: readonly SegmentView[];
   activeSegmentId: string | null;
@@ -58,8 +62,12 @@ export function usePlaybackCommands({
   /** 再生・再開: 一時停止の位置（少し戻す）、無ければキャレットの発話の先頭から。 */
   const resumePlayback = async (segmentId: string | null) => {
     if (!hasAudio) return;
-    const id = segmentId ?? segments[0]?.id ?? null;
     const before = session.playback;
+    const caret = segmentId ?? segments[0]?.id ?? null;
+    // タイムラインなどで、カーソルのセグメントの外へ頭出ししていたら、そのセグメントをくり返す。
+    const sought =
+      before?.loopMode === "segment" && before.cue !== null ? segmentAt(segments, before.cue) : null;
+    const id = sought ?? caret;
     if (id && before?.segmentId !== id) {
       const moved = await session.run({ type: "SetLoopSegment", segmentId: id });
       if (moved.status === "rejected") return;
@@ -82,11 +90,15 @@ export function usePlaybackCommands({
     const result = await session.run({ type: "PlayFromText", at, loopMode });
     if (result.status === "rejected") session.notify(result.message);
   };
-  /** Space: カーソル位置から発話をくり返す / 止める。A-B ループなら、A-B を鳴らす。 */
-  const toggleLoopFromCaret = () => {
-    if (playing) stopPlayback();
-    else if (session.playback?.loopMode === "range") void resumePlayback(activeSegmentId);
-    else void playFromCaret("segment");
+  /** Space: 選んだ範囲があれば A-B を、無ければカーソル位置からその発話をくり返す / 止める。 */
+  const toggleLoopFromCaret = async () => {
+    if (playing) return stopPlayback();
+    if (!hasAudio) return;
+    const selection = await loopSelection();
+    if (selection === "none") return playFromCaret("segment");
+    if (selection !== "placed") return resumePlayback(activeSegmentId);
+    const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
+    if (result.status === "rejected") session.notify(result.message);
   };
   /** Space+Enter: カーソル位置から続けて鳴らす / 止める。くり返している間なら、そのまま先へ続ける。 */
   const togglePlayFromCaret = () => {
@@ -105,6 +117,15 @@ export function usePlaybackCommands({
     if (p?.cue !== null && p?.cue !== undefined) return p.cue;
     const segment = segments.find((s) => s.id === activeSegmentId);
     return segment ? segment[edge] : stream.get().playbackPosition;
+  };
+  /** その位置へ移る。セグメントをくり返している間なら、そのセグメントのくり返しに移る。 */
+  const seekTo = async (position: number) => {
+    const p = session.playback;
+    const segmentId = p?.loopMode === "segment" ? segmentAt(segments, position) : null;
+    if (playing && segmentId && segmentId !== p?.segmentId) {
+      await session.run({ type: "SetLoopSegment", segmentId });
+    }
+    await session.run({ type: "Seek", position });
   };
   const seekBy = (seconds: number) => {
     const total = session.document?.audio?.totalSamples ?? 0;
@@ -182,6 +203,7 @@ export function usePlaybackCommands({
     togglePlayFromCaret,
     togglePlay,
     loopMode: session.playback?.loopMode ?? "off",
+    seekTo,
     seekBy,
     setLoopPoint,
     toggleSlowPlayback,

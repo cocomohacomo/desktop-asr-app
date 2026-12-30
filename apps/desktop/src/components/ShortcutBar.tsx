@@ -71,7 +71,7 @@ export function ShortcutBar({ bindings, overrides, onCommand, onClose }: Shortcu
       ) : (
         <ul className={styles.grid}>
           {hints.map((hint) => (
-            <li key={`${hint.keys}-${hint.label}`} className={styles.item}>
+            <li key={`${hint.keys}-${hint.label}`} className={styles.item} title={hint.note}>
               <span className={styles.keys}>
                 {hint.keys.split(" / ").map((key) => (
                   <kbd key={key} className={styles.kbd}>

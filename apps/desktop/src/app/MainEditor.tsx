@@ -71,6 +71,7 @@ import {
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
+import { carriedSegment, useReplacements } from "./carriedCaret.ts";
 import { useSelectionLoop } from "./useSelectionLoop.ts";
 import { metadataRows, recordedClock } from "./projectMetadata.ts";
 import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
@@ -249,6 +250,7 @@ export function MainEditor({
   const [historyFor, setHistoryFor] = useState<{ segmentId: string } | null>(null);
   const openHistory = (segmentId: string | null) => {
     if (segmentId === null) return panel.show("history");
+    leaveText();
     setHistoryFor({ segmentId });
     void session.run({ type: "GetChangeHistory", segmentId });
   };
@@ -274,6 +276,13 @@ export function MainEditor({
   };
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+  // 発話が差し替わったら（再認識・結合・分割）、操作の対象も同じ所の発話にする。
+  const replacements = useReplacements(session.document?.segments);
+  useEffect(() => {
+    const now = session.document?.segments;
+    if (!now || activeSegmentId === null || now.some((s) => s.id === activeSegmentId)) return;
+    setActiveSegmentId(carriedSegment(replacements.current, activeSegmentId, now));
+  }, [session.document?.segments, activeSegmentId, replacements]);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
@@ -442,8 +451,16 @@ export function MainEditor({
     closeRename,
   } = useSpeakerCommands({ latestDocument, locked, run: session.run, runOnText });
   const spaceHeld = useRef(false);
+  const loopSelection = useSelectionLoop({
+    backend,
+    document: session.document,
+    enabled: Boolean(session.document?.audio) && !recording,
+    playback: session.playback,
+    run: session.run,
+  });
   const playback = usePlaybackCommands({
     session,
+    loopSelection,
     stream,
     segments,
     activeSegmentId,
@@ -451,13 +468,6 @@ export function MainEditor({
     spaceHeld,
   });
   const { playing } = playback;
-  useSelectionLoop({
-    backend,
-    document: session.document,
-    enabled: Boolean(session.document?.audio) && !recording,
-    playing,
-    run: session.run,
-  });
   const proofreading = useProofreading({
     segments,
     activeSegmentId,
@@ -513,18 +523,16 @@ export function MainEditor({
   /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
   const leftAt = useRef<BodySelection | null>(null);
   const leaveText = () => {
-    leftAt.current = textApi.current?.selection() ?? null;
+    leftAt.current = textApi.current?.selection() ?? textApi.current?.lastSelection() ?? null;
   };
   const returnToText = (segmentId: string | null) => {
-    const selection = leftAt.current;
+    const selection = leftAt.current ?? textApi.current?.lastSelection();
     leftAt.current = null;
-    if (selection && (!segmentId || selection.focus.segmentId === segmentId)) {
-      queueMicrotask(() => textApi.current?.select(selection));
+    if (selection) {
+      // ほかの発話を直していたら、キャレットだけを戻し、見ている所は動かさない。
+      const reveal = !segmentId || selection.focus.segmentId === segmentId;
+      queueMicrotask(() => textApi.current?.select(selection, reveal));
     } else if (segmentId) queueMicrotask(() => jumpToSegment(segmentId));
-  };
-  /** 確認のあと本文へ戻る（段落の先頭の発話へキャレット）。 */
-  const backToText = (segmentId: string | undefined) => {
-    if (segmentId) goTo(segmentId);
   };
   const openCaretMenu = (at?: { x: number; y: number }) => {
     const selection = window.getSelection();
@@ -828,7 +836,7 @@ export function MainEditor({
         onGoHome();
         return;
       case "loopFromCaret":
-        playback.toggleLoopFromCaret();
+        void playback.toggleLoopFromCaret();
         return;
       case "playFromCaret":
         playback.togglePlayFromCaret();
@@ -1165,9 +1173,7 @@ export function MainEditor({
               onZoomChange={setTimelineZoom}
               activeSegmentId={activeSegmentId}
               selectedSegments={selectedSegments}
-              onSeek={(position) =>
-                void session.run({ type: "Seek", position: Math.round(position) })
-              }
+              onSeek={(position) => void playback.seekTo(Math.round(position))}
               onJumpToSegment={jumpToSegment}
               clock={uiPrefs.timelineClock}
               startClock={startClock}
@@ -1441,7 +1447,7 @@ export function MainEditor({
             onClose={() => {
               const id = historyFor.segmentId;
               setHistoryFor(null);
-              if (id) queueMicrotask(() => jumpToSegment(id));
+              returnToText(id);
             }}
           />
         )}
@@ -1548,17 +1554,17 @@ export function MainEditor({
             confirmLabel={tr("mainEditor.confirmLabel2")}
             onCancel={() => {
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
             onSecondary={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.all);
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
             onConfirm={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.paragraph);
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
           />
         )}

@@ -66,6 +66,7 @@ import { MenuItems } from "./PopoverButton.tsx";
 import { TimelineTrim } from "./TimelineTrim.tsx";
 import styles from "./Timeline.module.css";
 import { BOUNDARY_FINE_MS, CHUNK_EDGE_MS } from "../app/limits.ts";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
 import { tr } from "../i18n.ts";
 
 /** 時刻の数字の右の幅（px）: 目盛りの印 6 + 帯 12 + 右の余白 7。 */
@@ -597,6 +598,7 @@ export function Timeline({
           <IconButton
             icon={Minus}
             label={zoomOutHint}
+            tip={SHORTCUT_NOTES.zoomOut}
             size={14}
             className={styles.zoomButton}
             disabled={zoom <= 0}
@@ -605,6 +607,7 @@ export function Timeline({
           <IconButton
             icon={Plus}
             label={zoomInHint}
+            tip={SHORTCUT_NOTES.zoomIn}
             size={14}
             className={styles.zoomButton}
             disabled={zoom >= TIMELINE_ZOOM_PX_PER_SEC.length - 1}

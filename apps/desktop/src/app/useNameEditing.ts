@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { placeCaret, placeCaretAt } from "./bodyCaret.ts";
-import type { SegmentPoint } from "./documentSelection.ts";
+import { placeCaret } from "./bodyCaret.ts";
+import type { BodySelection, SegmentPoint } from "./documentSelection.ts";
 import type { OpResult } from "./useCaretOperation.ts";
 import type { DocumentUpdates } from "./useDocumentUpdates.ts";
 
@@ -11,7 +11,8 @@ export function useNameEditing({
   request,
   updates: { docRef },
   textHost,
-  lastCaret,
+  lastSelection,
+  restore,
   onClose,
   onRevert,
 }: {
@@ -21,7 +22,9 @@ export function useNameEditing({
   request: { segmentId: string; nonce: number } | null | undefined;
   updates: DocumentUpdates;
   textHost: (segmentId: string) => HTMLElement | null;
-  lastCaret: RefObject<SegmentPoint | null>;
+  /** 本文で最後に選んでいた所。 */
+  lastSelection: RefObject<BodySelection | null>;
+  restore: (selection: BodySelection) => void;
   /** 名前欄を閉じた。 */
   onClose: () => void;
   /** 区切ったばかりの段落の区切りを取り消し、元のキャレットへ戻す。 */
@@ -55,7 +58,7 @@ export function useNameEditing({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
-  /** 名前欄を閉じて、その段落の元のキャレット（無ければ段落の先頭）へ戻す。 */
+  /** 名前欄を閉じて、元のキャレットへ戻す（区切ったばかりの段落なら、その先頭へ）。 */
   const finishNameEdit = (firstSegmentId: string | undefined, revert = false) => {
     const broken = justBroken.current;
     justBroken.current = null;
@@ -71,14 +74,16 @@ export function useNameEditing({
       return;
     }
     if (!firstSegmentId) return;
-    const caret = lastCaret.current;
+    if (broken) {
+      const first = { segmentId: firstSegmentId, codeUnit: 0 };
+      lastSelection.current = { anchor: first, focus: first };
+    }
+    const back = lastSelection.current;
     requestAnimationFrame(() => {
       if (window.document.activeElement !== window.document.body) return;
       const first = textHost(firstSegmentId);
-      const back = caret && textHost(caret.segmentId);
-      if (back && back.closest("[data-paragraph]") === first?.closest("[data-paragraph]")) {
-        placeCaretAt(back, caret.codeUnit, caret.after);
-      } else if (first) placeCaret(first, "start");
+      if (back) restore(back);
+      else if (first) placeCaret(first, "start");
     });
   };
 

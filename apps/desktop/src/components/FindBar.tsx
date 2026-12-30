@@ -5,6 +5,7 @@ import { matchParts, type TextMatch } from "../app/findInText.ts";
 import { ShortcutBindingsContext, useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
 import { tr } from "../i18n.ts";
 
 export interface FindBarProps {
@@ -110,6 +111,7 @@ export function FindBar({
   replaceBlocked = null,
 }: FindBarProps) {
   const prevHint = useShortcutHint(tr("findBar.prevHintUseShortcutHint"), "findPrev");
+  const listHint = useShortcutHint(tr("findBar.label2"), "searchHistory");
   const nextHint = useShortcutHint(tr("findBar.nextHintUseShortcutHint"), "findNext");
   const replaceHint = useShortcutHint(tr("findBar.replaceHintUseShortcutHint"), "replaceInText");
   const bindings = useContext(ShortcutBindingsContext);
@@ -171,18 +173,21 @@ export function FindBar({
       <IconButton
         icon={ChevronUp}
         label={prevHint}
+        tip={SHORTCUT_NOTES.findPrev}
         disabled={matches.length === 0}
         onClick={() => onStep(-1)}
       />
       <IconButton
         icon={ChevronDown}
         label={nextHint}
+        tip={SHORTCUT_NOTES.findNext}
         disabled={matches.length === 0}
         onClick={() => onStep(1)}
       />
       <IconButton
         icon={List}
-        label={tr("findBar.label2")}
+        label={listHint}
+        tip={SHORTCUT_NOTES.searchHistory}
         pressed={listOpen}
         aria-expanded={listOpen}
         onClick={onToggleList}
@@ -191,6 +196,7 @@ export function FindBar({
         <IconButton
           icon={Replace}
           label={replaceHint}
+          tip={SHORTCUT_NOTES.replaceInText}
           pressed={replaceOpen}
           aria-expanded={replaceOpen}
           onClick={onToggleReplace}
@@ -224,12 +230,14 @@ export function FindBar({
         <IconButton
           icon={Replace}
           label={tr("findBar.label5", { keys: ["Enter", ...bindings.replaceOne].join(" / ") })}
+          tip={SHORTCUT_NOTES.replaceOne}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceOne?.()}
         />
         <IconButton
           icon={ReplaceAll}
           label={tr("findBar.label6", { keys: ["Ctrl+Enter", ...bindings.replaceAll].join(" / "), count: matches.length })}
+          tip={SHORTCUT_NOTES.replaceAll}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceAll?.()}
         />

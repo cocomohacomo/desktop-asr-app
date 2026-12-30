@@ -7,6 +7,7 @@ import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
 import { LOOP_LABEL } from "../app/playbackMode.ts";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
 import { tr } from "../i18n.ts";
 
 export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
@@ -111,6 +112,34 @@ interface Item {
   /** Delete で却下できる提案。 */
   dismiss?: () => void;
 }
+
+/** 項目に載せたときの説明（キーの一覧と同じ）。 */
+const NOTES: Record<string, string> = {
+  "edit-break": SHORTCUT_NOTES.breakParagraph,
+  "edit-split": SHORTCUT_NOTES.splitSpeaker,
+  "recognize-as-chunk": SHORTCUT_NOTES.recognizeAsChunk,
+  "rerecognize-selection": SHORTCUT_NOTES.reRecognizeSelection,
+  "join-chunks": SHORTCUT_NOTES.reRecognizeSelection,
+  rename: SHORTCUT_NOTES.renameSpeaker,
+  manage: SHORTCUT_NOTES.manageSpeakers,
+  show: SHORTCUT_NOTES.toggleSpeakerNames,
+  play: SHORTCUT_NOTES.togglePlayback,
+  voiceprint: SHORTCUT_NOTES.enrollVoiceprint,
+  rerecognize: SHORTCUT_NOTES.reRecognizeSegments,
+  "rerecognize-chunks": SHORTCUT_NOTES.reRecognizeChunks,
+  proofread: SHORTCUT_NOTES.toggleProofread,
+  note: SHORTCUT_NOTES.editNote,
+  history: SHORTCUT_NOTES.changeHistory,
+  "history-all": SHORTCUT_NOTES.changeHistoryAll,
+  trimBefore: SHORTCUT_NOTES.trimBefore,
+  trimAfter: SHORTCUT_NOTES.trimAfter,
+  cancelTrim: SHORTCUT_NOTES.cancelTrim,
+  "copy-speakers": SHORTCUT_NOTES.copyWithSpeakers,
+  "copy-all": SHORTCUT_NOTES.copyAll,
+  export: SHORTCUT_NOTES.exportText,
+  "cancel-rerecognize": SHORTCUT_NOTES.cancelReRecognition,
+  merge: SHORTCUT_NOTES.mergeSegments,
+};
 
 /** 絞り込みの語にいちばん合う項目: 語そのもの、語で始まる、の順。どれでもなければ先頭。 */
 function bestMatch(items: readonly Item[], query: string): number {
@@ -533,7 +562,7 @@ export function CommandMenu(props: CommandMenuProps) {
                 data-active={isActive}
                 className={styles.item}
                 disabled={Boolean(item.disabled)}
-                title={item.disabled || undefined}
+                title={item.disabled || NOTES[item.key]}
                 onMouseEnter={() => {
                   const at = selectable.indexOf(item);
                   if (at >= 0) setActive(at);

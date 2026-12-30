@@ -1,5 +1,6 @@
 import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
 import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS } from "./limits.ts";
+import { SHORTCUT_NOTES } from "./shortcutNotes.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -38,6 +39,8 @@ export function shortcutContextOf(
 export interface ShortcutHint {
   keys: string;
   label: string;
+  /** 載せたときの説明（割り当てを変えられる操作だけ）。 */
+  note?: string;
 }
 
 /** Space を押している間に出すキー。 */
@@ -63,7 +66,7 @@ const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
 /** 場所ごとのよく使うキー。変更できる操作は今の割り当てを引く（割り当てが無ければ出さない）。 */
 export function shortcutHints(context: ShortcutContext, bindings: Bindings): ShortcutHint[] {
   const k = (action: ShortcutAction, label: string): ShortcutHint[] =>
-    bindings[action].length > 0 ? [{ keys: bindings[action].join(" / "), label }] : [];
+    bindings[action].length > 0 ? [{ keys: bindings[action].join(" / "), label, note: SHORTCUT_NOTES[action] }] : [];
   const fixed = (keys: string, label: string): ShortcutHint[] => [{ keys, label }];
   /** 向きだけが違う操作をまとめて出す。 */
   const pair = (actions: readonly ShortcutAction[], label: string): ShortcutHint[] => {
@@ -143,7 +146,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
     case "space":
       return SPACE_HINTS.flatMap(([action, label]) => {
         const keys = bindings[action].filter((key) => /^(shift\+)?space\+/i.test(key));
-        return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
+        return keys.length > 0 ? [{ keys: keys.join(" / "), label, note: SHORTCUT_NOTES[action] }] : [];
       });
     case "general":
       return [

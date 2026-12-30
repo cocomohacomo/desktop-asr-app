@@ -75,6 +75,8 @@ export interface TranscriptApi {
   history: (direction: HistoryDirection) => void;
   /** いまの選択と、同じ段落の中で選んでいる文字（段落をまたぐ選択・選択なしなら空）。本文の外なら null。 */
   selection: () => (BodySelection & { text: string }) | null;
+  /** 本文で最後に選んでいた所（フォーカスがほかへ移っていてもよい）。 */
+  lastSelection: () => BodySelection | null;
   /** 選択を置いて本文にフォーカスを移す。 */
   select: (selection: BodySelection, reveal?: boolean) => void;
   /** 選択・キャレットだけを戻す（画面は動かさない）。 */
@@ -253,13 +255,14 @@ export function Transcript({
   useFollowTail(bodyRef, tailRef, Boolean(partial ?? listening));
   useRowHeights(bodyRef);
 
-  const { textHost, restorePoints, lastCaret } = useBodySelection({
+  const { textHost, restorePoints, carry, lastCaret, lastSelection } = useBodySelection({
     bodyRef,
     crossSelection,
+    segments: document?.segments,
     readOnly,
     holding,
   });
-  useCaretKeeper({ bodyRef, document, holding, restore: restorePoints });
+  useCaretKeeper({ bodyRef, holding, lastSelection, carry, restore: restorePoints });
   useInputGuard(bodyRef, (text) => editing.editSelection(text));
 
   const caret = useCaretOperation({
@@ -308,6 +311,7 @@ export function Transcript({
         }
         return { ...points, text: singleLine(hostTexts(root).map((n) => n.data).join("")) };
       },
+      lastSelection: () => lastSelection.current,
       restore: restorePoints,
       caretPosition: editing.caretPosition,
       rememberForUndo: () => {
@@ -350,7 +354,8 @@ export function Transcript({
     request: nameEditRequest,
     updates,
     textHost,
-    lastCaret,
+    lastSelection,
+    restore: restorePoints,
     onClose: () => setSelected(new Set()),
     onRevert: (back) => editing.runHistory("undo", back),
   });

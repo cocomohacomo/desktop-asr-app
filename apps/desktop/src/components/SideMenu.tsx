@@ -132,7 +132,7 @@ function WidthHandle({ width, onDrag, onDone }: {
 
 /**
  * サイドメニュー（APP-01 v5.1）。設定で選んだ見出しとコマンドを右の端に並べ、見出しを押すとパネルを開く
- * （もう一度押すと閉じる）。ピン留めしていなければ、マウスを載せている間だけ本文に重ねて出す。パネルの中は、すぐ行うコマンドをカードに、値を変える項目を一覧にする。
+ * （もう一度押すと閉じる）。ピン留めしていなければ、本文に重ねて出し、マウスもフォーカスも外れると隠れる。パネルの中は、すぐ行うコマンドをカードに、値を変える項目を一覧にする。
  */
 export function SideMenu(props: SideMenuProps) {
   const { panel, session, commands } = props;
@@ -172,7 +172,7 @@ export function SideMenu(props: SideMenuProps) {
                   onClick={() => panel.setPinned(!panel.pinned)}
                 />
               )}
-              <IconButton icon={X} className={styles.close} label={toggleHint} onClick={onClose} />
+              <IconButton icon={X} className={styles.close} label={toggleHint} tip={tr("sideMenu.tip3")} onClick={onClose} />
             </span>
           </div>
           <div className={styles.body}>
@@ -394,6 +394,7 @@ function SegmentPanel({
               icon={Volume2}
               text={tr("sideMenu.segmentPanelText2")}
               label={tr("sideMenu.segmentPanelLabel")}
+              tip={tr("sideMenu.segmentPanelTip")}
               disabled={!document.audio}
               onClick={() => onPlay(segment.id)}
             />

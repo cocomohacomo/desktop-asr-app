@@ -82,7 +82,7 @@ impl Default for PlaybackState {
     fn default() -> Self {
         Self {
             mode: PlaybackMode::Stop,
-            loop_mode: LoopMode::Off,
+            loop_mode: LoopMode::Segment,
             loop_a: None,
             loop_b: None,
             cue: None,
@@ -204,6 +204,10 @@ impl Core {
                     looping: false,
                 })
             }
+            // まだ文字の無い音声は、全体を鳴らす。
+            LoopMode::Segment if self.document().segments().is_empty() => {
+                self.loop_span(LoopMode::Off)
+            }
             LoopMode::Segment => {
                 let segment = self.playback.segment.ok_or_else(|| {
                     rejected(RejectCode::NoTargetSegment, tr!("appPlayback.loopSpan"))
@@ -236,7 +240,12 @@ impl Core {
             .segment
             .and_then(|s| self.document().segment(s))
             .map(|s| s.range().start().0);
-        span.clamp(self.playback.cue.or(caret).unwrap_or(span.start))
+        let at = self.playback.cue.or(caret).unwrap_or(span.start);
+        // くり返す範囲の外に頭出ししていたら、範囲の始めから。
+        if span.looping && !span.contains(at) {
+            return span.start;
+        }
+        span.clamp(at)
     }
 
     /// 止まっているときの、次に鳴らし始める位置（再生中・再生できないときは `None`）。
@@ -448,9 +457,16 @@ impl Core {
             if let Ok(span) = self.loop_span(LoopMode::Range) {
                 actions = self.retarget(span);
             } else {
-                // 点が揃わなくなったらループをやめ、続けて鳴らす。
-                self.playback.loop_mode = LoopMode::Off;
-                if let Ok(span) = self.loop_span(LoopMode::Off) {
+                // 点が揃わなくなったら、キャレットの発話のくり返しに戻す（鳴らせなければ、続けて鳴らす）。
+                let (mode, span) = match self.loop_span(LoopMode::Segment) {
+                    Ok(span) => (LoopMode::Segment, Ok(span)),
+                    Err(_) if self.playback.mode == PlaybackMode::Playing => {
+                        (LoopMode::Off, self.loop_span(LoopMode::Off))
+                    }
+                    Err(outcome) => (LoopMode::Segment, Err(outcome)),
+                };
+                self.playback.loop_mode = mode;
+                if let Ok(span) = span {
                     actions = self.retarget(span);
                 }
             }
@@ -486,12 +502,10 @@ impl Core {
             return self.accepted(Vec::new());
         }
         match self.loop_span(LoopMode::Segment) {
+            // 再認識で発話が差し替わっただけなら、鳴らしている位置のまま続ける。
             Ok(span) => {
-                self.playback.span = Some(span);
-                self.accepted(vec![PlaybackAction::SetRange {
-                    range: span,
-                    restart: true,
-                }])
+                let actions = self.retarget(span);
+                self.accepted(actions)
             }
             // 移動先が再生できないなら止める（別の Segment へ切り替えない）。
             Err((result, _, _)) => {

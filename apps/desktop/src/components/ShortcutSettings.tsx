@@ -18,6 +18,7 @@ import {
   type ShortcutCategory,
   type ShortcutDefinition,
 } from "../app/keyboardShortcuts.ts";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
 import { spaceCombo } from "../app/spaceKey.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -168,18 +169,18 @@ export function ShortcutSettings({
     if (show === "clash") return Boolean(def && clashes.has(def.action));
     return show === category;
   };
-  const matches = (label: string, keys: readonly string[]) =>
+  const matches = (label: string, note: string, keys: readonly string[]) =>
     pressed
       ? keys.some((k) => k.toLowerCase() === pressed.toLowerCase())
-      : !q || label.toLowerCase().includes(q) || keys.join(" / ").toLowerCase().includes(q);
+      : !q || `${label}\n${note}`.toLowerCase().includes(q) || keys.join(" / ").toLowerCase().includes(q);
 
   const groups = CATEGORIES.map((category) => ({
     category,
     rows: SHORTCUT_ACTIONS.filter(
-      (d) => d.category === category && inShow(category, d) && matches(d.label, bindings[d.action]),
+      (d) => d.category === category && inShow(category, d) && matches(d.label, SHORTCUT_NOTES[d.action], bindings[d.action]),
     ),
     fixed: FIXED_SHORTCUTS.filter(
-      (f) => f.category === category && inShow(category) && matches(f.label, [f.keys]),
+      (f) => f.category === category && inShow(category) && matches(f.label, f.note, [f.keys]),
     ),
   })).filter(({ rows, fixed }) => rows.length + fixed.length > 0);
 
@@ -331,7 +332,7 @@ export function ShortcutSettings({
             ))}
             {fixed.map((f) => (
               <li key={f.keys} className={styles.row}>
-                <Label text={f.label} />
+                <Label text={f.label} note={f.note} />
                 <span className={styles.keys}>
                   <kbd className={styles.key}>{f.keys}</kbd>
                 </span>
@@ -371,7 +372,7 @@ function ShortcutRow({
   const full = keys.length >= MAX_KEYS;
   return (
     <li className={styles.row}>
-      <Label text={def.label} where={def.when && WHEN_LABEL[def.when]} />
+      <Label text={def.label} note={SHORTCUT_NOTES[def.action]} where={def.when && WHEN_LABEL[def.when]} />
       <span className={styles.keys}>
         {keys.length === 0 && !capture && <span className={styles.fixed}>{tr("common.none")}</span>}
         {keys.map((key) => (
@@ -433,14 +434,14 @@ function ShortcutRow({
   );
 }
 
-/** 操作の名前と、その下の補足（効く場所と、名前の後ろの括弧の中）。 */
-function Label({ text, where }: { text: string; where?: string }) {
-  const [, name, note] = /^(.+?)（(.+)）$/.exec(text) ?? [null, text, ""];
-  const desc = [where && tr("shortcutSettings.labelDesc", { where }), note].filter(Boolean).join("。");
+/** 操作の名前と、その下の説明（効く場所と、何が起きるか）。 */
+function Label({ text, note, where }: { text: string; note: string; where?: string }) {
   return (
     <span className={styles.label}>
-      <span className={styles.name}>{name}</span>
-      {desc && <span className={styles.desc}>{desc}</span>}
+      <span className={styles.name}>{text}</span>
+      <span className={styles.desc}>
+        {where ? tr("shortcutSettings.labelDesc", { where, note }) : note}
+      </span>
     </span>
   );
 }

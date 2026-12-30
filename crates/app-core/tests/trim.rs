@@ -129,6 +129,7 @@ fn 保存するまでは本文も音声も変えず元に戻せる() {
     assert!(core.project_state().is_dirty());
 
     // 鳴らすのは残す範囲だけ。
+    core.set_loop(contract::LoopMode::Off);
     let (_, _, actions) = core.set_playback_mode(PlaybackMode::Playing);
     let span = actions.iter().find_map(|a| match a {
         app_core::PlaybackAction::Play { range, .. } => Some((range.start, range.end)),

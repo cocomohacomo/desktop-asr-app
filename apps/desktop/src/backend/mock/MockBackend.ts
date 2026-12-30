@@ -93,7 +93,7 @@ function speakerSpansForText(
 function defaultPlayback(): PlaybackView {
   return {
     mode: "stop",
-    loopMode: "off",
+    loopMode: "segment",
     loopA: null,
     loopB: null,
     cue: null,
@@ -347,7 +347,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     mode: PlaybackView["loopMode"],
   ): { start: number; end: number; looping: boolean } | null => {
     const total = document.audio?.totalSamples ?? RATE * 60;
-    if (mode === "off") return { start: 0, end: total, looping: false };
+    if (mode === "off" || (mode === "segment" && document.segments.length === 0)) return { start: 0, end: total, looping: false };
     if (mode === "segment") {
       const seg = document.segments.find((s) => s.id === playback.segmentId);
       return seg && seg.end > seg.start ? { start: seg.start, end: seg.end, looping: true } : null;
@@ -613,7 +613,10 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           }
           const caret = document.segments.find((s) => s.id === playback.segmentId)?.start;
           const at = playback.cue ?? caret ?? span.start;
-          playbackPosition = Math.min(Math.max(at, span.start), span.end - 1);
+          playbackPosition =
+            span.looping && (at < span.start || at >= span.end)
+              ? span.start
+              : Math.min(Math.max(at, span.start), span.end - 1);
           playback = { ...playback, mode: "playing", cue: null };
           startPlaybackStreams();
         } else if (command.mode === "paused") {
@@ -661,7 +664,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         }
         playback = { ...playback, loopA: a, loopB: b };
         if (playback.loopMode === "range" && !loopSpan("range")) {
-          playback = { ...playback, loopMode: "off" };
+          playback = { ...playback, loopMode: loopSpan("segment") || playback.mode !== "playing" ? "segment" : "off" };
         }
         emitPlayback();
         return { status: "accepted" };
@@ -677,7 +680,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             playback = { ...playback, cue: null };
           }
         } else if (playback.loopMode === "segment" && segment) {
-          playbackPosition = segment.start;
+          if (playbackPosition < segment.start || playbackPosition >= segment.end) playbackPosition = segment.start;
           emitStream({ type: "PlaybackPosition", position: playbackPosition });
         }
         emitPlayback();

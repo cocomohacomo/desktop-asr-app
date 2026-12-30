@@ -4,8 +4,7 @@ import { getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
 
 /** これより狭い窓では、ピン留めしていても本文に重ねて一時的に出す。 */
 const NARROW = "(max-width: 900px)";
-/** マウスを載せてから出すまで・外れてから隠すまで（ms）。通り過ぎただけで出入りさせない。 */
-const SHOW_DELAY = 180;
+/** マウスが外れてから隠すまで（ms）。少し外へ出ただけでは隠さない。 */
 const HIDE_DELAY = 350;
 
 export interface SidePanel {
@@ -21,8 +20,6 @@ export interface SidePanel {
   /** 本文の横に並べて出す（空の文書のカードを隠さない）。`release` か、閉じるまで残す。 */
   showBeside: (next: SidePanelTab) => void;
   release: () => void;
-  /** マウスを載せたときに、最後に見ていたものを出す。 */
-  peek: () => void;
   close: () => void;
   toggle: () => void;
   setPinned: (pinned: boolean) => void;
@@ -77,9 +74,6 @@ export function useSidePanel(): SidePanel {
       else setBeside(true);
     },
     release: () => setBeside(false),
-    peek: () => {
-      if (overlay) setPeeking(true);
-    },
     close: () => setOpen(false),
     toggle: () => setOpen(!shown),
     setPinned: (value) => {
@@ -102,9 +96,9 @@ function holdsFocus(root: HTMLElement): boolean {
 }
 
 /**
- * 重ねて出しているパネルを、マウスとフォーカスに合わせて出し入れする。見出しの列かパネルにマウスを
- * 載せると出て、マウスもフォーカスも外れると隠れる。キーやコマンドで出したときは、一度入って外れるか、
- * ほかを押すまで残す。
+ * 重ねて出しているパネルを、マウスもフォーカスも外れたら隠す。出すのは、見出しを押したときと、
+ * キーやコマンドだけ（マウスを載せただけでは出さない）。キーやコマンドで出したときは、マウスが一度
+ * 入って外れるか、ほかを押すまで残す。
  */
 export function useAutoHide(ref: RefObject<HTMLElement | null>, panel: SidePanel, drawn: boolean) {
   const latest = useRef(panel);
@@ -125,16 +119,14 @@ export function useAutoHide(ref: RefObject<HTMLElement | null>, panel: SidePanel
     const enter = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;
       inside = true;
-      // ボタンを押したまま（本文の範囲選択など）通ったときは出さない。
-      if (event.buttons === 0) later(SHOW_DELAY, () => latest.current.peek());
-      else window.clearTimeout(timer);
+      window.clearTimeout(timer);
     };
     const leave = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;
       inside = false;
       later(HIDE_DELAY, hideIfLeft);
     };
-    // 押して選んだ・閉じたときは、そのとおりにする（載せたときの動きは取り消す）。
+    // 押して選んだ・閉じたときは、そのとおりにする（外れたときの動きは取り消す）。
     const pressed = () => window.clearTimeout(timer);
     const focusOut = () => later(HIDE_DELAY, hideIfLeft);
     const outside = (event: PointerEvent) => {

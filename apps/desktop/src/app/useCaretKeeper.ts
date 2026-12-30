@@ -1,7 +1,6 @@
-import type { DocumentView } from "@desktop-asr/contract";
 import { useEffect, useRef, type RefObject } from "react";
 import { hostOf } from "./bodyCaret.ts";
-import { selectionPoints, type BodySelection } from "./documentSelection.ts";
+import type { BodySelection } from "./documentSelection.ts";
 
 /** 開いている間は、本文へフォーカスを戻さないもの。 */
 export const POPUPS =
@@ -11,24 +10,6 @@ export const POPUPS =
 const CONTROLS =
   'button, label, [role="button"], [role="radio"], [role="switch"], [role="tab"], a, summary';
 const FIELDS = 'input, textarea, select, [contenteditable="true"], [data-boundary-id]';
-
-/** 発話が無くなっていたら、同じ時刻の発話の先頭（後ろに無ければ最後の発話）にする。 */
-export function survivingSelection(
-  selection: BodySelection,
-  start: number,
-  segments: readonly { id: string; start: number; end: number }[],
-): BodySelection | null {
-  const ids = new Set(segments.map((s) => s.id));
-  if (ids.has(selection.focus.segmentId)) {
-    return ids.has(selection.anchor.segmentId)
-      ? selection
-      : { anchor: selection.focus, focus: selection.focus };
-  }
-  const near = segments.find((s) => s.end > start) ?? segments.at(-1);
-  if (!near) return null;
-  const point = { segmentId: near.id, codeUnit: 0 };
-  return { anchor: point, focus: point };
-}
 
 /**
  * 本文のキャレットを消さない（テキストエディターと同じく、ボタンやメニューを使っても残る）。
@@ -40,33 +21,33 @@ export function survivingSelection(
  */
 export function useCaretKeeper({
   bodyRef,
-  document: doc,
   holding,
+  lastSelection,
+  carry,
   restore,
 }: {
   bodyRef: RefObject<HTMLElement | null>;
-  document: DocumentView | null;
   /** 文書の操作の結果を待っている（終わったら操作がキャレットを置く）。 */
   holding: RefObject<boolean>;
+  /** 本文で最後に選んでいた所。 */
+  lastSelection: RefObject<BodySelection | null>;
+  /** 発話が差し替わっていたら、同じ文字の所にする。 */
+  carry: (selection: BodySelection) => BodySelection | null;
   restore: (selection: BodySelection) => void;
 }) {
-  const latest = useRef({ doc, restore });
-  latest.current = { doc, restore };
+  const latest = useRef({ carry, restore });
+  latest.current = { carry, restore };
 
   useEffect(() => {
     const page = window.document;
-    let last: { selection: BodySelection; start: number } | null = null;
     let pointerDown = false;
     let byPointer = false;
     let timer = 0;
 
     const bring = () => {
+      const last = lastSelection.current;
       if (!last || holding.current || page.querySelector(POPUPS)) return;
-      const selection = survivingSelection(
-        last.selection,
-        last.start,
-        latest.current.doc?.segments ?? [],
-      );
+      const selection = latest.current.carry(last);
       if (selection) latest.current.restore(selection);
     };
     const check = () => {
@@ -80,13 +61,6 @@ export function useCaretKeeper({
       }, 0);
     };
 
-    const onSelection = () => {
-      if (!bodyRef.current?.contains(page.activeElement)) return;
-      const selection = selectionPoints();
-      const segment =
-        selection && latest.current.doc?.segments.find((s) => s.id === selection.focus.segmentId);
-      if (selection && segment) last = { selection, start: segment.start };
-    };
     const onMouseDown = (event: MouseEvent) => {
       const { target } = event;
       if (!(target instanceof Element) || !bodyRef.current?.contains(page.activeElement)) return;
@@ -118,7 +92,6 @@ export function useCaretKeeper({
       if (page.activeElement === page.body) check();
     });
     removed.observe(page.body, { childList: true, subtree: true });
-    page.addEventListener("selectionchange", onSelection);
     page.addEventListener("mousedown", onMouseDown, true);
     page.addEventListener("pointerdown", onPointerDown, true);
     page.addEventListener("pointerup", onPointerUp, true);
@@ -129,7 +102,6 @@ export function useCaretKeeper({
     return () => {
       window.clearTimeout(timer);
       removed.disconnect();
-      page.removeEventListener("selectionchange", onSelection);
       page.removeEventListener("mousedown", onMouseDown, true);
       page.removeEventListener("pointerdown", onPointerDown, true);
       page.removeEventListener("pointerup", onPointerUp, true);
@@ -138,5 +110,5 @@ export function useCaretKeeper({
       page.removeEventListener("focusout", check);
       page.removeEventListener("change", onChange);
     };
-  }, [bodyRef, holding]);
+  }, [bodyRef, holding, lastSelection]);
 }

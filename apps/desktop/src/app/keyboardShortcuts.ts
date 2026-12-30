@@ -133,7 +133,7 @@ export type AppAction =
   | "openSettings"
   | "toggleTheme";
 
-type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 /** 境界を選んでいるときだけの操作。 */
 export type BoundaryAction =
@@ -571,34 +571,40 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
 export const FIXED_SHORTCUTS: readonly {
   keys: string;
   label: string;
+  /** 何が起きるか・いつ使えるか。 */
+  note: string;
   category: ShortcutCategory;
 }[] = [
-  { keys: "↑↓←→ / Home / End / PageUp / PageDown", label: tr("keyboardShortcuts.fixedShortcutsLabel"), category: "edit" },
-  { keys: "Ctrl+C / Ctrl+X / Ctrl+V", label: tr("keyboardShortcuts.fixedShortcutsLabel2"), category: "edit" },
-  { keys: tr("keyboardShortcuts.fixedShortcutsKeys"), label: tr("keyboardShortcuts.fixedShortcutsLabel3"), category: "edit" },
-  { keys: tr("keyboardShortcuts.fixedShortcutsKeys2"), label: tr("keyboardShortcuts.fixedShortcutsLabel4"), category: "edit" },
+  { keys: "↑↓←→ / Home / End / PageUp / PageDown", label: tr("keyboardShortcuts.fixedShortcutsLabel"), note: tr("shortcutNotes.fixedMove"), category: "edit" },
+  { keys: "Ctrl+C / Ctrl+X / Ctrl+V", label: tr("keyboardShortcuts.fixedShortcutsLabel2"), note: tr("shortcutNotes.fixedClipboard"), category: "edit" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys"), label: tr("keyboardShortcuts.fixedShortcutsLabel3"), note: tr("shortcutNotes.fixedSelectAll"), category: "edit" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys2"), label: tr("keyboardShortcuts.fixedShortcutsLabel4"), note: tr("shortcutNotes.fixedBlank"), category: "edit" },
   {
     keys: tr("keyboardShortcuts.fixedShortcutsKeys3"),
     label: tr("keyboardShortcuts.fixedShortcutsLabel5"),
+    note: tr("shortcutNotes.fixedJoin"),
     category: "edit",
   },
   {
     keys: "Esc",
     label: tr("keyboardShortcuts.fixedShortcutsLabel6"),
+    note: tr("shortcutNotes.fixedEscape"),
     category: "edit",
   },
   {
     keys: tr("keyboardShortcuts.fixedShortcutsKeys4"),
     label: tr("keyboardShortcuts.fixedShortcutsLabel7"),
+    note: tr("shortcutNotes.fixedName"),
     category: "speaker",
   },
   {
     keys: tr("keyboardShortcuts.fixedShortcutsKeys5"),
     label: tr("keyboardShortcuts.fixedShortcutsLabel8"),
+    note: tr("shortcutNotes.fixedFind"),
     category: "search",
   },
-  { keys: "Tab", label: tr("keyboardShortcuts.fixedShortcutsLabel9"), category: "view" },
-  { keys: tr("keyboardShortcuts.fixedShortcutsKeys6"), label: tr("keyboardShortcuts.fixedShortcutsLabel10"), category: "view" },
+  { keys: "Tab", label: tr("keyboardShortcuts.fixedShortcutsLabel9"), note: tr("shortcutNotes.fixedTab"), category: "view" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys6"), label: tr("keyboardShortcuts.fixedShortcutsLabel10"), note: tr("shortcutNotes.fixedWheel"), category: "view" },
 ];
 
 /** OS・ブラウザの標準操作として残すキー。 */

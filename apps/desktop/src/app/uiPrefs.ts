@@ -59,7 +59,7 @@ export interface SubtitlePrefs {
 }
 
 export interface SideMenuPrefs {
-  /** ピン留めしたパネルを開いているか。ピン留めしていないときは、マウスを載せている間だけ出す。 */
+  /** ピン留めしたパネルを開いているか。ピン留めしていないときは一時的に出すだけで、覚えない。 */
   open: boolean;
   pinned: boolean;
   /** パネルの幅（px）。 */
