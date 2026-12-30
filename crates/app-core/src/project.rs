@@ -1231,7 +1231,7 @@ impl Core {
         blocked.then(|| {
             rejected(
                 RejectCode::Locked,
-                format!("{reason} 編集するには別名で保存してください。"),
+                format!("{reason} 編集するには名前を付けて保存してください。"),
             )
         })
     }

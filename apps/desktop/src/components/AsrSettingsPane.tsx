@@ -1902,6 +1902,7 @@ function SaveSettings({
               className={styles.number}
               type="number"
               min={10}
+              max={60}
               step={10}
               value={shown}
               onChange={(e) => setIntervalDraft(e.target.value)}

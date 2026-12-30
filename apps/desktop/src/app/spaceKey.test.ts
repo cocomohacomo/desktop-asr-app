@@ -134,7 +134,7 @@ describe("Space の割り当て", () => {
     expect(of("Space+.")).toBe("faster");
     expect(of("Space+K")).toBe("none");
     expect(bindingProblem(bindings, "save", "Space+K")).toBeNull();
-    expect(bindingProblem(bindings, "save", "Space+L")?.message).toMatch("ループ");
+    expect(bindingProblem(bindings, "save", "Space+L")?.message).toMatch("くり返し");
   });
 
   it("Space の割り当てをすべて外すと、空白として入る", () => {

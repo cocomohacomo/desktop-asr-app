@@ -247,8 +247,7 @@ export function SideMenu(props: SideMenuProps) {
               <IconButton
                 key={id}
                 icon={now.icon}
-                // 幅に入らなければ「セグメント」の後ろで折り返す。
-                text={item.text.replace(t("sideMenu.segmentWord"), t("sideMenu.segmentWordBreak"))}
+                text={item.text}
                 label={item.text}
                 tip={item.tip}
                 pressed={shown}

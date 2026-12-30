@@ -576,7 +576,7 @@ async fn choose_paths(
             .set_file_name(suggested.unwrap_or_else(|| "無題.vdoc".into()))
             .blocking_save_file()),
         "exportSettings" => one(dialog
-            .set_title("設定の書き出し先")
+            .set_title("設定のエクスポート先")
             .add_filter("設定（.json）", &["json"])
             .set_file_name(suggested.unwrap_or_else(|| "asr-settings.json".into()))
             .blocking_save_file()),
@@ -585,7 +585,7 @@ async fn choose_paths(
             .add_filter("設定（.json）", &["json"])
             .blocking_pick_file()),
         "exportKeyBindings" => one(dialog
-            .set_title("キーの割り当ての書き出し先")
+            .set_title("キーの割り当てのエクスポート先")
             .add_filter("キーの割り当て（.json）", &["json"])
             .set_file_name(suggested.unwrap_or_else(|| "vdoc-keys.json".into()))
             .blocking_save_file()),
@@ -594,10 +594,10 @@ async fn choose_paths(
             .add_filter("キーの割り当て（.json）", &["json"])
             .blocking_pick_file()),
         "exportFile" => {
-            let name = suggested.unwrap_or_else(|| "書き出し.txt".into());
-            let dialog = dialog.set_title("書き出し先");
+            let name = suggested.unwrap_or_else(|| "エクスポート.txt".into());
+            let dialog = dialog.set_title("エクスポート先");
             let dialog = match export_file::extension_of(&name) {
-                Some(ext) => dialog.add_filter(format!("書き出し（.{ext}）"), &[ext.as_str()]),
+                Some(ext) => dialog.add_filter(format!("エクスポート（.{ext}）"), &[ext.as_str()]),
                 None => dialog,
             };
             let picked = one(dialog.set_file_name(name).blocking_save_file());
@@ -626,10 +626,10 @@ fn write_export_file(
         .headers()
         .get("path")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| "書き出し先がありません".to_string())?;
+        .ok_or_else(|| "エクスポート先がありません".to_string())?;
     let path = PathBuf::from(export_file::percent_decode(raw)?);
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("書き出す内容がありません".into());
+        return Err("エクスポートする内容がありません".into());
     };
     let prompt_mode = std::env::var_os("DESKTOP_ASR_PATH_PROMPT").is_some();
     let expected_parent = if prompt_mode {
@@ -638,11 +638,11 @@ fn write_export_file(
         Some(
             grants
                 .take(&path)
-                .ok_or_else(|| "書き出し先を選び直してください".to_string())?,
+                .ok_or_else(|| "エクスポート先を選び直してください".to_string())?,
         )
     };
     export_file::write_atomically_in_parent(&path, data, expected_parent.as_deref())
-        .map_err(|error| format!("書き出せませんでした: {error}"))
+        .map_err(|error| format!("エクスポートできませんでした: {error}"))
 }
 
 /// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。

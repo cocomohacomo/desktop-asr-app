@@ -192,15 +192,15 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
     }
     if term.aliases.len() > MAX_ALIASES {
         return Err(StoreError::Invalid(format!(
-            "別名は 1 語に {MAX_ALIASES} 個までです: 「{}」",
+            "表示ゆらぎは 1 語に {MAX_ALIASES} 個までです: 「{}」",
             term.term
         )));
     }
     for alias in &term.aliases {
-        check_text(alias, "別名")?;
+        check_text(alias, "表示ゆらぎ")?;
         if alias == &term.term {
             return Err(StoreError::Invalid(format!(
-                "別名が用語と同じです: 「{}」",
+                "表示ゆらぎが用語と同じです: 「{}」",
                 term.term
             )));
         }

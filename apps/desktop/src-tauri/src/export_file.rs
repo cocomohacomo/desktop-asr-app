@@ -105,7 +105,7 @@ pub fn write_atomically_in_parent(
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "書き出し先は絶対パスで指定してください",
+            "エクスポート先は絶対パスで指定してください",
         ));
     }
     let dir = path
@@ -130,20 +130,20 @@ pub fn write_atomically_in_parent(
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "書き出し先にシンボリックリンクは指定できません",
+                "エクスポート先にシンボリックリンクは指定できません",
             ));
         }
         Ok(metadata) if metadata.is_dir() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "書き出し先がフォルダです",
+                "エクスポート先がフォルダです",
             ));
         }
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "通常のファイル以外には書き出せません",
+                "通常のファイル以外にはエクスポートできません",
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn 書き込みは置き換えで一時ファイルを残さない() {
         let dir = scratch("write");
-        let path = dir.join("書き出し.txt");
+        let path = dir.join("エクスポート.txt");
         std::fs::write(&path, b"old").unwrap();
         write_atomically(&path, "新しい内容".as_bytes()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "新しい内容");

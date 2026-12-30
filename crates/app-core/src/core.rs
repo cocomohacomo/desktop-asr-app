@@ -636,9 +636,9 @@ impl Core {
                 reviewed,
             } => {
                 let label = if *reviewed {
-                    "確認済みにする"
+                    "校正済みにする"
                 } else {
-                    "確認済みを外す"
+                    "校正済みを外す"
                 };
                 self.edit(*base_doc_revision, label, |doc, _| {
                     let targets = segment_ids

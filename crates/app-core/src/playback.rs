@@ -202,7 +202,7 @@ impl Core {
                 let segment = self.playback.segment.ok_or_else(|| {
                     rejected(
                         RejectCode::NoTargetSegment,
-                        "ループする発話がありません。本文にカーソルを置いてください。",
+                        "くり返す発話がありません。本文にカーソルを置いてください。",
                     )
                 })?;
                 let range = self.segment_range(segment)?;
@@ -220,7 +220,7 @@ impl Core {
                 }),
                 _ => Err(rejected(
                     RejectCode::InvariantViolation,
-                    "A-B ループの A と B を両方決めてください。",
+                    "くり返す範囲の A と B を両方決めてください。",
                 )),
             },
         }

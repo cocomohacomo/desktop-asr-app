@@ -157,7 +157,7 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned>(
         Some(v) if v > u64::from(version) => {
             return Err(rejected(
                 RejectCode::InvalidSetting,
-                format!("新しい版（{v}）のアプリで書き出した設定です。アプリを更新してください。"),
+                format!("新しい版（{v}）のアプリでエクスポートした設定です。アプリを更新してください。"),
             ));
         }
         _ => {
@@ -251,7 +251,7 @@ fn imported_message(summary: Option<&store::ImportSummary>, skipped: &[&str]) ->
     if let Some(summary) = summary {
         let _ = write!(
             message,
-            "（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）",
+            "（辞書を {} 個作成、語を {} 個追加・{} 個に表示ゆらぎなどを追加）",
             summary.created_dictionaries, summary.added_terms, summary.merged_terms
         );
     }
@@ -334,7 +334,7 @@ impl Core {
                 vec![CoreEvent::Notice {
                     level: NoticeLevel::Info,
                     code: "settingsExported".into(),
-                    message: "設定を書き出しました（辞書・キーの割り当て・声紋は含みません）。"
+                    message: "設定をエクスポートしました（辞書・キーの割り当て・声紋は含みません）。"
                         .into(),
                 }],
             ),

@@ -7,6 +7,7 @@ import type {
 } from "@desktop-asr/contract";
 import { Minus, Plus } from "lucide-react";
 import {
+  Fragment,
   useContext,
   memo,
   useEffect,
@@ -58,6 +59,7 @@ import {
   visibleRange,
 } from "../app/timelineView.ts";
 import { headingLine } from "../app/transcriptExport.ts";
+import type { Bindings, ShortcutAction } from "../app/keyboardShortcuts.ts";
 import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
@@ -170,6 +172,7 @@ export function Timeline({
 }: TimelineProps) {
   const bindings = useContext(ShortcutBindingsContext);
   const boundaryKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
+  const boundaryCommit = bindings.boundaryCommit[0];
   const zoomInHint = useShortcutHint(t("timeline.zoomInHint"), "zoomIn");
   const zoomOutHint = useShortcutHint(t("timeline.zoomOutHint"), "zoomOut");
   const ownScrollRef = useRef<HTMLDivElement>(null);
@@ -712,7 +715,9 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  t("timeline.boundaryTitle", { label, at: formatPrecise(at, rate), boundaryKeys: boundaryKeys && t("timeline.orBoundaryKeys", { boundaryKeys }), boundaryCommit: bindings.boundaryCommit[0] ?? "Enter" })
+                  (boundaryCommit
+                    ? t("timeline.boundaryTitle", { label, at: formatPrecise(at, rate), boundaryKeys: boundaryKeys && t("timeline.orBoundaryKeys", { boundaryKeys }), boundaryCommit })
+                    : t("timeline.boundaryTitleNoCommit", { label, at: formatPrecise(at, rate), boundaryKeys: boundaryKeys && t("timeline.orBoundaryKeys", { boundaryKeys }) }))
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
                 onFocus={() => setFocused(key)}
@@ -817,7 +822,11 @@ export function Timeline({
             <span className={styles.guideDelta}>{formatDelta(edgeDraft.to - edgeDraft.at, rate)}</span>
           </p>
           <dl className={styles.guideKeys}>
-            <dt>↑ ↓</dt>
+            <dt>
+              {edgeDraft.edge === "start"
+                ? firstKeys(bindings, "chunkStartEarlier", "chunkStartLater")
+                : firstKeys(bindings, "chunkEndEarlier", "chunkEndLater")}
+            </dt>
             <dd>{t("timeline.chunkEdgeMove")}</dd>
             <dt>{t("timeline.release")}</dt>
             <dd>{t("timeline.commitAndReRecognize")}</dd>
@@ -985,6 +994,11 @@ function useNarrowWindow(): boolean {
 /**
  * 境界を選んでいるあいだの案内（本文の上に重ねる）。どの境界か・動かした量・使えるキーを示す。
  */
+/** 操作に割り当てた最初のキーを並べる（設定で変えられるので、固定の文字にしない）。 */
+function firstKeys(bindings: Bindings, ...actions: ShortcutAction[]): string {
+  return actions.flatMap((action) => bindings[action].slice(0, 1)).join(" ");
+}
+
 function BoundaryGuide({
   boundary,
   draft,
@@ -998,7 +1012,24 @@ function BoundaryGuide({
   locked: string | null;
   rate: number;
 }) {
+  const bindings = useContext(ShortcutBindingsContext);
   const chunk = boundary?.kind !== "segment";
+  const fine = firstKeys(bindings, "boundaryEarlierFine", "boundaryLaterFine");
+  const toChunk = firstKeys(bindings, "boundaryPrevChunk", "boundaryNextChunk");
+  const rows: [keys: string, text: string][] = [
+    [
+      firstKeys(bindings, "boundaryEarlier", "boundaryLater"),
+      fine ? t("timeline.guideMoveFine", { keys: fine }) : t("timeline.guideMove"),
+    ],
+    [
+      firstKeys(bindings, "boundaryPrev", "boundaryNext"),
+      toChunk ? t("timeline.guideNextChunk", { keys: toChunk }) : t("timeline.guideNext"),
+    ],
+    [
+      firstKeys(bindings, "boundaryCommit"),
+      chunk ? t("timeline.guideCommitReRecognize") : t("timeline.guideCommit"),
+    ],
+  ];
   return (
     <div className={styles.guide} role="status" aria-live="polite">
       {boundary && (
@@ -1019,12 +1050,12 @@ function BoundaryGuide({
       {(error ?? locked) && <p className={styles.guideError}>{error ?? locked}</p>}
       {boundary && !locked && (
         <dl className={styles.guideKeys}>
-          <dt>↑ ↓</dt>
-          <dd>{t("timeline.guideMove")}</dd>
-          <dt>← →</dt>
-          <dd>{t("timeline.guideNext")}</dd>
-          <dt>Enter</dt>
-          <dd>{chunk ? t("timeline.guideCommitReRecognize") : t("timeline.guideCommit")}</dd>
+          {rows.map(([keys, text]) => keys && (
+            <Fragment key={text}>
+              <dt>{keys}</dt>
+              <dd>{text}</dd>
+            </Fragment>
+          ))}
           <dt>Esc</dt>
           <dd>{draft ? t("timeline.guideCancel") : t("timeline.guideBack")}</dd>
         </dl>

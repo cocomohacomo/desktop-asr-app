@@ -395,7 +395,7 @@
 
 .guideKeys {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: fit-content(50%) 1fr;
   gap: 3px 10px;
   margin: 0;
   font-size: var(--type-meta-size);
@@ -405,7 +405,6 @@
 .guideKeys dt {
   font-family: var(--type-mono);
   color: var(--text-primary);
-  white-space: nowrap;
 }
 
 .guideKeys dd {

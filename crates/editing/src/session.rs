@@ -79,7 +79,7 @@ impl EditSession {
         let Some(caret) = self.caret else {
             return Err(DomainError::new(
                 ErrorKind::NoTargetSegment,
-                "キャレット位置がありません。",
+                "カーソルの位置がありません。",
             ));
         };
         let result = text_edit::insert(&self.working, caret, input);

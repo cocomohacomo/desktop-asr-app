@@ -109,7 +109,7 @@ mod unavailable {
 
     impl AacWriter {
         pub fn create(_: &Path, _: u32, _: u16) -> Result<Self, String> {
-            Err("この OS では AAC で書き出せません。MP3 か FLAC を選んでください。".into())
+            Err("この OS では AAC でエクスポートできません。MP3 か FLAC を選んでください。".into())
         }
 
         pub fn write(&mut self, _: &[f32]) -> Result<(), String> {

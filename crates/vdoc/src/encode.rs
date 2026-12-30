@@ -152,7 +152,7 @@ fn export_mp3(source: &AudioSource, out: &mut (impl Write + Seek)) -> VdocResult
         drain(&mut encoder)
     })?;
     if !any {
-        return Err(cannot("書き出す音がありません。"));
+        return Err(cannot("エクスポートする音がありません。"));
     }
     encoder.finish();
     drain(&mut encoder)?;
