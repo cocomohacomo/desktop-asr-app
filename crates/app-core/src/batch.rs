@@ -5,6 +5,7 @@
 //! 音声の供給は [`Governor`] に従い、録音・画面の認識の間は実時間の速さまでに抑え、
 //! 画面のエンジンが遅れたら止める（16.15）。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -284,20 +285,15 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
     match job.input.check() {
         IdentityCheck::Same => {}
         IdentityCheck::Missing(reason) => {
-            return Ok(JobOutcome::NeedsInput(format!(
-                "入力ファイルが見つからないか読めません: {reason}"
-            )));
+            return Ok(JobOutcome::NeedsInput(tr!("appBatch.run", reason = reason)));
         }
         IdentityCheck::Changed(reason) => return Ok(JobOutcome::NeedsInput(reason)),
     }
     let input = Path::new(&job.input.path);
-    let (sha, _) =
-        batch::file_sha256(input).map_err(|e| format!("入力ファイルを読めません: {e}"))?;
+    let (sha, _) = batch::file_sha256(input).map_err(|e| tr!("appBatch.run2", e = e))?;
     match &job.content_sha256 {
         Some(recorded) if *recorded != sha => {
-            return Ok(JobOutcome::NeedsInput(
-                "入力ファイルの内容が登録したときと違います。".into(),
-            ));
+            return Ok(JobOutcome::NeedsInput(tr!("appBatch.run3").into()));
         }
         Some(_) => {}
         None => db.set_content_sha256(&job.id, &sha).map_err(|e| e.0)?,
@@ -339,15 +335,15 @@ fn wait_ready(ctx: &JobContext, rx: &mpsc::Receiver<Fed>) -> Result<Option<()>, 
                 let Delivery::Failed(e) = *delivery else {
                     unreachable!()
                 };
-                return Err(format!("認識エンジンを準備できません: {e}"));
+                return Err(tr!("appBatch.waitReady", e = e));
             }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return Err("認識エンジンが止まりました。".into());
+                return Err(tr!("appBatch.waitReady2").into());
             }
         }
         if Instant::now() > deadline {
-            return Err("認識エンジンの準備が終わりません。".into());
+            return Err(tr!("appBatch.waitReady3").into());
         }
     }
 }
@@ -372,7 +368,7 @@ fn recognize(
     }
 
     // 画面とは別の文書。
-    let rate = SampleRate::new(track.sample_rate).ok_or("音声のサンプルレートが不正です。")?;
+    let rate = SampleRate::new(track.sample_rate).ok_or(tr!("appBatch.recognize"))?;
     let mut core = Core::new(
         TranscriptDocument::empty(rate),
         Vec::new(),
@@ -385,7 +381,7 @@ fn recognize(
     }
     let (active, input, _) = core.start_recognition().map_err(|r| match r {
         CommandResult::Rejected { message, .. } => message,
-        CommandResult::Accepted => "認識を始められません。".into(),
+        CommandResult::Accepted => tr!("appBatch.recognize2").into(),
     })?;
 
     // 供給のスレッド。
@@ -415,7 +411,7 @@ fn recognize(
                 });
                 let _ = tx.send(Fed::Finished(result));
             })
-            .map_err(|e| format!("認識を始められません: {e}"))?
+            .map_err(|e| tr!("appBatch.recognize3", e = e))?
     };
 
     let mut last_report: Option<Instant> = None;
@@ -428,7 +424,7 @@ fn recognize(
             Ok(Fed::Progress(n)) => done = n,
             Ok(Fed::Finished(result)) => break result,
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break Err("認識が止まりました。".into()),
+            Err(RecvTimeoutError::Disconnected) => break Err(tr!("appBatch.recognize4").into()),
         }
         if ctx.stop.load(Ordering::Acquire) {
             let _ = recognizer.cancel();
@@ -455,7 +451,7 @@ fn recognize(
         }
     }
     core.finish_job(active.id, finished.as_ref().err().cloned());
-    let damage = finished.map_err(|e| format!("認識に失敗しました: {e}"))?;
+    let damage = finished.map_err(|e| tr!("appBatch.recognize5", e = e))?;
 
     save_and_publish(ctx, db, &mut core, total, damage)
 }
@@ -476,9 +472,9 @@ fn save_and_publish(
     });
     let output_dir = Path::new(&job.output_dir);
     if !output_dir.is_dir() {
-        return Err(format!(
-            "出力先のフォルダがありません: {}",
-            output_dir.display()
+        return Err(tr!(
+            "appBatch.saveAndPublish",
+            output_dir = output_dir.display()
         ));
     }
     let staging = batch::new_stage_path(output_dir, &job.input.path, &job.id).map_err(|e| e.0)?;
@@ -488,10 +484,10 @@ fn save_and_publish(
         .begin_save(Some(&staging.to_string_lossy()))
         .map_err(|r| match r {
             CommandResult::Rejected { message, .. } => message,
-            CommandResult::Accepted => "保存を始められません。".into(),
+            CommandResult::Accepted => tr!("appBatch.saveAndPublish2").into(),
         })?;
     if let Err(e) = vdoc::save(&request.target, &request.snapshot) {
-        return Err(format!("成果物を保存できません: {}", e.message));
+        return Err(tr!("appBatch.saveAndPublish3", message = e.message));
     }
     Ok(
         match batch::publish(db, &job.id, &staging, None).map_err(|e| e.0)? {

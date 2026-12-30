@@ -8,6 +8,7 @@
 //! - 辞書の語は ASR ライブラリの用語辞書の形（用語・読み・別名・重み）で持つ（ライブラリの
 //!   docs/DICTIONARY.md）。エンジンへは [`engine_dictionary_json`] で 1 つのファイルにして渡す。
 
+use messages::tr;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -89,15 +90,12 @@ pub enum StoreError {
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Open(m) => write!(f, "設定のデータベースを開けません: {m}"),
-            Self::Corrupt(m) => write!(f, "設定のデータベースが壊れています: {m}"),
-            Self::NewerSchema(v) => write!(
-                f,
-                "設定のデータベースが新しい版（{v}）のアプリで作られています。"
-            ),
+            Self::Open(m) => write!(f, "{}", tr!("store.storeError", m = m)),
+            Self::Corrupt(m) => write!(f, "{}", tr!("store.storeError2", m = m)),
+            Self::NewerSchema(v) => write!(f, "{}", tr!("store.storeError3", v = v)),
             Self::Invalid(m) => f.write_str(m),
-            Self::NotFound => f.write_str("辞書がありません。"),
-            Self::Sql(m) => write!(f, "設定を書き込めません: {m}"),
+            Self::NotFound => f.write_str(tr!("store.storeError4")),
+            Self::Sql(m) => write!(f, "{}", tr!("store.storeError5", m = m)),
         }
     }
 }
@@ -154,22 +152,25 @@ fn has_control(text: &str) -> bool {
 
 fn check_text(text: &str, what: &str) -> StoreResult<()> {
     if text.trim().is_empty() {
-        return Err(StoreError::Invalid(format!("{what}が空です。")));
+        return Err(StoreError::Invalid(tr!("store.checkText", what = what)));
     }
     if text.trim() != text {
-        return Err(StoreError::Invalid(format!(
-            "{what}の前後に空白があります: 「{text}」"
+        return Err(StoreError::Invalid(tr!(
+            "store.checkText2",
+            what = what,
+            text = text
         )));
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(StoreError::Invalid(format!(
-            "{what}は {MAX_TEXT_CHARS} 文字までです: 「{text}」"
+        return Err(StoreError::Invalid(tr!(
+            "store.checkText3",
+            what = what,
+            max_text_chars = MAX_TEXT_CHARS,
+            text = text
         )));
     }
     if has_control(text) {
-        return Err(StoreError::Invalid(format!(
-            "{what}に改行・タブなどの制御文字は使えません。"
-        )));
+        return Err(StoreError::Invalid(tr!("store.checkText4", what = what)));
     }
     Ok(())
 }
@@ -180,40 +181,43 @@ fn is_kana(c: char) -> bool {
 
 /// 語の規則（ライブラリへ渡せる形か）を確かめる。
 pub fn check_term(term: &Term) -> StoreResult<()> {
-    check_text(&term.term, "用語")?;
+    check_text(&term.term, tr!("store.checkTerm"))?;
     if let Some(reading) = &term.reading {
-        check_text(reading, "読み")?;
+        check_text(reading, tr!("store.checkTerm2"))?;
         if !reading.chars().all(is_kana) {
-            return Err(StoreError::Invalid(format!(
-                "読みはひらがなかカタカナで書きます: 「{}」（読み「{reading}」）",
-                term.term
+            return Err(StoreError::Invalid(tr!(
+                "store.checkTerm3",
+                term = term.term,
+                reading = reading
             )));
         }
     }
     if term.aliases.len() > MAX_ALIASES {
-        return Err(StoreError::Invalid(format!(
-            "別名は 1 語に {MAX_ALIASES} 個までです: 「{}」",
-            term.term
+        return Err(StoreError::Invalid(tr!(
+            "store.checkTerm4",
+            max_aliases = MAX_ALIASES,
+            term = term.term
         )));
     }
     for alias in &term.aliases {
-        check_text(alias, "別名")?;
+        check_text(alias, tr!("store.checkTerm5"))?;
         if alias == &term.term {
-            return Err(StoreError::Invalid(format!(
-                "別名が用語と同じです: 「{}」",
-                term.term
+            return Err(StoreError::Invalid(tr!(
+                "store.checkTerm6",
+                term = term.term
             )));
         }
     }
     if let Some(category) = &term.category {
-        check_text(category, "カテゴリ")?;
+        check_text(category, tr!("store.checkTerm7"))?;
     }
     if let Some(boost) = term.boost
         && !(boost.is_finite() && boost > 0.0 && boost <= MAX_BOOST)
     {
-        return Err(StoreError::Invalid(format!(
-            "重みは 0 より大きく {MAX_BOOST} 以下です: 「{}」",
-            term.term
+        return Err(StoreError::Invalid(tr!(
+            "store.checkTerm8",
+            max_boost = MAX_BOOST,
+            term = term.term
         )));
     }
     Ok(())
@@ -222,16 +226,18 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
 /// 辞書の登録カテゴリを確かめる（空・前後の空白・重複は不可）。
 pub fn check_categories(categories: &[String]) -> StoreResult<()> {
     if categories.len() > MAX_CATEGORIES {
-        return Err(StoreError::Invalid(format!(
-            "カテゴリは 1 つの辞書に {MAX_CATEGORIES} 個までです。"
+        return Err(StoreError::Invalid(tr!(
+            "store.checkCategories",
+            max_categories = MAX_CATEGORIES
         )));
     }
     let mut seen = HashSet::new();
     for category in categories {
-        check_text(category, "カテゴリ")?;
+        check_text(category, tr!("store.checkTerm7"))?;
         if !seen.insert(category.as_str()) {
-            return Err(StoreError::Invalid(format!(
-                "同じカテゴリが 2 回あります: 「{category}」"
+            return Err(StoreError::Invalid(tr!(
+                "store.checkCategories2",
+                category = category
             )));
         }
     }
@@ -276,17 +282,18 @@ pub fn merge_terms(terms: &mut Vec<Term>, incoming: Vec<Term>) -> TransferSummar
 /// 辞書 1 つ分の語を確かめる（同じ用語の重複も不可）。
 pub fn check_terms(terms: &[Term]) -> StoreResult<()> {
     if terms.len() > MAX_TERMS {
-        return Err(StoreError::Invalid(format!(
-            "1 つの辞書に登録できるのは {MAX_TERMS} 語までです。"
+        return Err(StoreError::Invalid(tr!(
+            "store.checkTerms",
+            max_terms = MAX_TERMS
         )));
     }
     let mut seen = HashSet::new();
     for term in terms {
         check_term(term)?;
         if !seen.insert(term.term.as_str()) {
-            return Err(StoreError::Invalid(format!(
-                "同じ用語が 2 回あります: 「{}」",
-                term.term
+            return Err(StoreError::Invalid(tr!(
+                "store.checkTerms2",
+                term = term.term
             )));
         }
     }
@@ -362,14 +369,12 @@ impl Store {
                 |r| r.get(0),
             )?;
             if tables > 0 {
-                return Err(StoreError::Corrupt(
-                    "版の記録が無いのに表があります。".into(),
-                ));
+                return Err(StoreError::Corrupt(tr!("store.init").into()));
             }
             tx.execute_batch(SCHEMA)?;
             tx.execute(
                 "INSERT INTO dictionaries (id, name, common, seq) VALUES (?1, ?2, 1, 0)",
-                params![COMMON_DICTIONARY, "共通辞書"],
+                params![COMMON_DICTIONARY, tr!("store.init2")],
             )?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -430,7 +435,7 @@ impl Store {
     }
 
     fn check_name(tx: &Transaction<'_>, name: &str, except: Option<&str>) -> StoreResult<()> {
-        check_text(name, "辞書の名前")?;
+        check_text(name, tr!("store.checkName"))?;
         let same: Option<String> = tx
             .query_row(
                 "SELECT id FROM dictionaries WHERE name = ?1",
@@ -439,9 +444,9 @@ impl Store {
             )
             .optional()?;
         match same {
-            Some(id) if Some(id.as_str()) != except => Err(StoreError::Invalid(format!(
-                "同じ名前の辞書があります: 「{name}」"
-            ))),
+            Some(id) if Some(id.as_str()) != except => {
+                Err(StoreError::Invalid(tr!("store.checkName2", name = name)))
+            }
             _ => Ok(()),
         }
     }
@@ -452,8 +457,9 @@ impl Store {
         Self::check_name(&tx, name, None)?;
         let count: i64 = tx.query_row("SELECT count(*) FROM dictionaries", [], |r| r.get(0))?;
         if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_DICTIONARIES {
-            return Err(StoreError::Invalid(format!(
-                "辞書は {MAX_DICTIONARIES} 個までです。"
+            return Err(StoreError::Invalid(tr!(
+                "store.createDictionary",
+                max_dictionaries = MAX_DICTIONARIES
             )));
         }
         let mut id = new_id();
@@ -534,7 +540,7 @@ impl Store {
         remove: bool,
     ) -> StoreResult<TransferSummary> {
         if from == to {
-            return Err(StoreError::Invalid("同じ辞書へは移せません。".into()));
+            return Err(StoreError::Invalid(tr!("store.transferTerms").into()));
         }
         let tx = self.conn.transaction()?;
         if !Self::exists(&tx, from)? || !Self::exists(&tx, to)? {
@@ -548,7 +554,7 @@ impl Store {
             .cloned()
             .collect();
         if picked.is_empty() {
-            return Err(StoreError::Invalid("移す語がありません。".into()));
+            return Err(StoreError::Invalid(tr!("store.transferTerms2").into()));
         }
         let mut target = Self::terms_in(&tx, to)?;
         let summary = merge_terms(&mut target, picked);
@@ -565,7 +571,7 @@ impl Store {
     /// 追加辞書を消す（語ごと）。共通辞書は消せない。
     pub fn delete_dictionary(&mut self, id: &str) -> StoreResult<()> {
         if id == COMMON_DICTIONARY {
-            return Err(StoreError::Invalid("共通辞書は削除できません。".into()));
+            return Err(StoreError::Invalid(tr!("store.deleteDictionary").into()));
         }
         let tx = self.conn.transaction()?;
         if !Self::exists(&tx, id)? {
@@ -705,8 +711,9 @@ impl Store {
                     let count: i64 =
                         tx.query_row("SELECT count(*) FROM dictionaries", [], |r| r.get(0))?;
                     if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_DICTIONARIES {
-                        return Err(StoreError::Invalid(format!(
-                            "辞書は {MAX_DICTIONARIES} 個までです。"
+                        return Err(StoreError::Invalid(tr!(
+                            "store.createDictionary",
+                            max_dictionaries = MAX_DICTIONARIES
                         )));
                     }
                     let mut id = new_id();
@@ -753,9 +760,11 @@ impl Store {
             }
             if changed {
                 check_terms(&terms).map_err(|e| match e {
-                    StoreError::Invalid(m) => {
-                        StoreError::Invalid(format!("辞書「{}」: {m}", dictionary.name))
-                    }
+                    StoreError::Invalid(m) => StoreError::Invalid(tr!(
+                        "store.import",
+                        dictionary = dictionary.name,
+                        m = m
+                    )),
                     e => e,
                 })?;
                 Self::write_terms(&tx, &id, &terms)?;
@@ -835,9 +844,7 @@ pub fn verify_file(path: &Path) -> StoreResult<StoreSummary> {
         return Err(StoreError::NewerSchema(version));
     }
     if version == 0 {
-        return Err(StoreError::Corrupt(
-            "設定のデータベースではありません。".into(),
-        ));
+        return Err(StoreError::Corrupt(tr!("store.verifyFile").into()));
     }
     summary_of(&conn)
 }

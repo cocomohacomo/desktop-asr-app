@@ -11,6 +11,7 @@ import {
   type Reservation,
   type ReservedStart,
 } from "./reservation.ts";
+import { tr } from "../i18n.ts";
 
 const KEY = "desktop-asr.reservation";
 
@@ -51,14 +52,14 @@ export function useReservation(
     const when = formatWhen(r.startAt, Date.now());
     if (due === "missed") {
       save(null);
-      tell("予約した録音を始められませんでした", `${when} の時刻を過ぎていました。`, "warning");
+      tell(tr("useReservation.checkTell"), tr("useReservation.checkTell2", { when }), "warning");
       return;
     }
     if (due === "stop") {
       save(null);
       if (!latest.current.recording) return;
       await latest.current.run({ type: "StopRecording" });
-      tell("予約した録音を終えました", "決めた長さになったので止めました。保存してください。");
+      tell(tr("useReservation.checkTell3"), tr("useReservation.checkTell4"));
       return;
     }
     busy.current = true;
@@ -68,20 +69,20 @@ export function useReservation(
       const same = current.current === r;
       if (!result.ok) {
         if (same) save(null);
-        tell("予約した録音を始められませんでした", `${result.reason}。`, "warning");
+        tell(tr("useReservation.checkTell"), `${result.reason}。`, "warning");
         return;
       }
       if (same) save(r.minutes === null ? null : { ...r, started: true });
       latest.current.onStarted();
       tell(
-        "予約した録音を始めました",
+        tr("useReservation.checkTell5"),
         result.rescued
-          ? `開いていた文書は ${result.rescued} に保存しました。`
-          : `${describeReservation(r, Date.now())}します。`,
+          ? tr("useReservation.checkTell6", { rescued: result.rescued })
+          : tr("useReservation.checkTell7", { reservation: describeReservation(r, Date.now()) }),
       );
     } catch {
       if (current.current === r) save(null);
-      tell("予約した録音を始められませんでした", "録音の準備が終わりませんでした。", "warning");
+      tell(tr("useReservation.checkTell"), tr("useReservation.checkTell8"), "warning");
     } finally {
       busy.current = false;
     }

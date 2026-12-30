@@ -1,4 +1,5 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /**
  * 辞書の語の CSV とまとめて編集の行（UX-12 の拡張）。
@@ -6,7 +7,7 @@ import type { DictionaryTerm } from "@desktop-asr/contract";
  * - 取り込みはコア（`ImportDictionaryCsv`）が読む。ここの `parseCsvTerms` は Mock 用の同じ規則の写し。
  */
 
-export const CSV_HEADER = ["用語", "読み", "表示ゆらぎ", "カテゴリ", "重み"] as const;
+export const CSV_HEADER = [tr("common.term"), tr("dictionaryCsv.csvHeader"), tr("common.aliases"), tr("common.category"), tr("dictionaryCsv.csvHeader2")] as const;
 
 const MAX_CSV_BYTES = 16 * 1024 * 1024;
 const MAX_TEXT_CHARS = 64;
@@ -17,30 +18,30 @@ const KANA = /^[\u3041-\u3096\u309D-\u309F\u30A1-\u30FA\u30FC-\u30FF]+$/u;
 /** Rust store::check_term と同じ入力境界を Mock/UI 側でも検査する。 */
 export function dictionaryTermProblem(term: DictionaryTerm): string | null {
   const checkText = (value: string, label: string): string | null => {
-    if (!value.trim()) return `${label}は空にできません。`;
-    if (Array.from(value).length > MAX_TEXT_CHARS) return `${label}は ${MAX_TEXT_CHARS} 文字までです。`;
-    if (/\p{Cc}/u.test(value)) return `${label}に改行・タブなどの制御文字は使えません。`;
+    if (!value.trim()) return tr("dictionaryCsv.dictionaryTermProblemCheckText", { label });
+    if (Array.from(value).length > MAX_TEXT_CHARS) return tr("dictionaryCsv.dictionaryTermProblemCheckText2", { label, maxTextChars: MAX_TEXT_CHARS });
+    if (/\p{Cc}/u.test(value)) return tr("dictionaryCsv.dictionaryTermProblemCheckText3", { label });
     return null;
   };
-  const termProblem = checkText(term.term, "用語");
+  const termProblem = checkText(term.term, tr("common.term"));
   if (termProblem) return termProblem;
   if (term.reading !== null) {
-    const readingProblem = checkText(term.reading, "読み");
+    const readingProblem = checkText(term.reading, tr("dictionaryCsv.csvHeader"));
     if (readingProblem) return readingProblem;
-    if (!KANA.test(term.reading)) return "読みはひらがなかカタカナで書きます。";
+    if (!KANA.test(term.reading)) return tr("dictionaryCsv.dictionaryTermProblem");
   }
-  if (term.aliases.length > MAX_ALIASES) return `別名は 1 語に ${MAX_ALIASES} 個までです。`;
+  if (term.aliases.length > MAX_ALIASES) return tr("dictionaryCsv.dictionaryTermProblem2", { maxAliases: MAX_ALIASES });
   for (const alias of term.aliases) {
-    const aliasProblem = checkText(alias, "別名");
+    const aliasProblem = checkText(alias, tr("dictionaryCsv.aliasProblemCheckText"));
     if (aliasProblem) return aliasProblem;
-    if (alias === term.term) return "別名が用語と同じです。";
+    if (alias === term.term) return tr("dictionaryCsv.dictionaryTermProblem3");
   }
   if (term.category !== null) {
-    const categoryProblem = checkText(term.category, "カテゴリ");
+    const categoryProblem = checkText(term.category, tr("common.category"));
     if (categoryProblem) return categoryProblem;
   }
   if (term.boost !== null && !(Number.isFinite(term.boost) && term.boost > 0 && term.boost <= MAX_BOOST)) {
-    return `重みは 0 より大きく ${MAX_BOOST} 以下です。`;
+    return tr("dictionaryCsv.dictionaryTermProblem4", { maxBoost: MAX_BOOST });
   }
   return null;
 }
@@ -67,7 +68,7 @@ export function csvBytes(terms: readonly DictionaryTerm[]): Uint8Array {
 
 /** 書き出すファイル名（辞書名から、ファイル名に使えない文字を除く）。 */
 export function csvFileName(dictionaryName: string): string {
-  const safe = dictionaryName.replace(/[\\/:*?"<>|]/g, "_").trim() || "辞書";
+  const safe = dictionaryName.replace(/[\\/:*?"<>|]/g, "_").trim() || tr("common.dictionary");
   return `${safe}.csv`;
 }
 
@@ -97,7 +98,7 @@ function csvRecords(text: string, delimiter: string): string[][] {
       cell = "";
     } else if (c !== "\r") cell += c;
   }
-  if (quoted) throw new Error("引用符（\"）が閉じていません。");
+  if (quoted) throw new Error(tr("dictionaryCsv.csvRecordsError"));
   if (cell || row.length > 0) {
     row.push(cell);
     rows.push(row);
@@ -119,7 +120,7 @@ const HEADERS: Record<string, Column> = {
 /** CSV の本文を語にする（コアと同じ規則。Mock・試験用）。規則に合わなければ例外。 */
 export function parseCsvTerms(text: string): DictionaryTerm[] {
   if (new TextEncoder().encode(text).byteLength > MAX_CSV_BYTES) {
-    throw new Error("CSV が大きすぎます（16 MB まで）。");
+    throw new Error(tr("dictionaryCsv.parseCsvTermsError"));
   }
   const body = text.replace(/^\ufeff/, "");
   const first = body.split("\n")[0] ?? "";
@@ -149,21 +150,21 @@ export function parseCsvTerms(text: string): DictionaryTerm[] {
       }
       else {
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
-          throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
+          throw new Error(tr("dictionaryCsv.parseCsvTermsError2", { index: index + 1, value }));
         }
         const boost = Math.fround(Number(value));
-        if (!Number.isFinite(boost)) throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
+        if (!Number.isFinite(boost)) throw new Error(tr("dictionaryCsv.parseCsvTermsError2", { index: index + 1, value }));
         term.boost = boost;
       }
     });
-    if (!term.term) throw new Error(`${index + 1} 件目: 用語が空です。`);
+    if (!term.term) throw new Error(tr("dictionaryCsv.parseCsvTermsError3", { index: index + 1 }));
     const validationProblem = dictionaryTermProblem(term);
-    if (validationProblem) throw new Error(`${index + 1} 件目: ${validationProblem}`);
+    if (validationProblem) throw new Error(tr("dictionaryCsv.parseCsvTermsError4", { index: index + 1, validationProblem }));
     if (terms.some((t) => t.term === term.term))
-      throw new Error(`${index + 1} 件目: 用語「${term.term}」が重なっています。`);
+      throw new Error(tr("dictionaryCsv.parseCsvTermsError5", { index: index + 1, term: term.term }));
     terms.push(term);
   });
-  if (terms.length === 0) throw new Error("CSV に取り込める語がありません。");
+  if (terms.length === 0) throw new Error(tr("dictionaryCsv.parseCsvTermsError6"));
   return terms;
 }
 
@@ -201,14 +202,14 @@ export function allCategories(
 
 /** CSV のファイルの中身を文字列にする（UTF-8・BOM 付き UTF-16）。読めなければ例外。 */
 export function decodeCsvBytes(bytes: Uint8Array): string {
-  if (bytes.byteLength > MAX_CSV_BYTES) throw new Error("CSV が大きすぎます（16 MB まで）。");
+  if (bytes.byteLength > MAX_CSV_BYTES) throw new Error(tr("dictionaryCsv.parseCsvTermsError"));
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\ufeff/, "");
   } catch {
     throw new Error(
-      "CSV の文字コードが UTF-8 ではありません。Excel なら「CSV UTF-8（コンマ区切り）」で保存し直してください。",
+      tr("dictionaryCsv.decodeCsvBytesError"),
     );
   }
 }

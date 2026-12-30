@@ -64,6 +64,7 @@ import { IconButton } from "./IconButton.tsx";
 import { MenuItems } from "./PopoverButton.tsx";
 import { TimelineTrim } from "./TimelineTrim.tsx";
 import styles from "./Timeline.module.css";
+import { tr } from "../i18n.ts";
 
 /** 時刻の数字の右の幅（px）: 目盛りの印 6 + 帯 12 + 右の余白 7。 */
 const BAND_AREA = 25;
@@ -169,8 +170,8 @@ export function Timeline({
 }: TimelineProps) {
   const bindings = useContext(ShortcutBindingsContext);
   const boundaryKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
-  const zoomInHint = useShortcutHint("拡大", "zoomIn");
-  const zoomOutHint = useShortcutHint("縮小", "zoomOut");
+  const zoomInHint = useShortcutHint(tr("timeline.zoomInHintUseShortcutHint"), "zoomIn");
+  const zoomOutHint = useShortcutHint(tr("timeline.zoomOutHintUseShortcutHint"), "zoomOut");
   const ownScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = outerScrollRef ?? ownScrollRef;
   const [view, setView] = useState({ top: 0, height: 600 });
@@ -292,10 +293,10 @@ export function Timeline({
 
   const lockReason = (key: string) => {
     const boundary = boundaryOf(key);
-    if (readOnly) return "読み取り専用です";
-    if (!boundary) return "この境界は動かせません";
+    if (readOnly) return tr("common.isReadOnly");
+    if (!boundary) return tr("timeline.lockReason");
     return boundaryLockedBy(boundary, recognitionLocks)
-      ? "再認識中の区間に接する境界は動かせません"
+      ? tr("timeline.lockReason2")
       : null;
   };
 
@@ -492,7 +493,7 @@ export function Timeline({
     setEdgeDraft(next);
   };
   const nudgeChunkEdge = (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => {
-    if (readOnly) return setBoundaryError("読み取り専用です");
+    if (readOnly) return setBoundaryError(tr("common.isReadOnly"));
     let current = edgeRef.current;
     if (current && current.edge !== edge) {
       void commitChunkEdge();
@@ -502,7 +503,7 @@ export function Timeline({
       const active = segments.find((s) => s.id === activeSegmentId);
       const index = chunkIndexAt(chunks, caretTime.get() ?? active?.start ?? 0);
       const range = chunkEdgeRange(chunks, segments, index, edge, rate, totalSamples);
-      if (!range) return setBoundaryError("動かせるチャンクがありません");
+      if (!range) return setBoundaryError(tr("timeline.nudgeChunkEdgeSetBoundaryError"));
       current = { ...range, to: range.at };
     }
     repeats.current = repeat ? repeats.current + 1 : 0;
@@ -543,7 +544,7 @@ export function Timeline({
       "chunk",
     );
     if (id) focusBoundary(id);
-    else setBoundaryError("動かせる境界がありません");
+    else setBoundaryError(tr("timeline.focusNearestSetBoundaryError"));
   };
   if (apiRef) {
     apiRef.current = {
@@ -586,7 +587,7 @@ export function Timeline({
     <aside
       className={[styles.timeline, compact ? styles.compact : ""].filter(Boolean).join(" ")}
       style={{ "--tl-w": `${width}px`, "--tl-label": `${labelWidth}px` } as React.CSSProperties}
-      aria-label="タイムライン"
+      aria-label={tr("timeline.label")}
       data-focus-hide
     >
       <div className={styles.head}>
@@ -613,10 +614,10 @@ export function Timeline({
             type="button"
             className={styles.needsStart}
             disabled={!onSetStart}
-            title="録音開始時刻が分からないため、録音時間で表示しています。押すと、文書情報で録音開始時刻を設定できます。"
+            title={tr("timeline.buttonTitle")}
             onClick={onSetStart}
           >
-            開始時刻を設定
+            {tr("timeline.text")}
           </button>
         )}
       </div>
@@ -688,7 +689,7 @@ export function Timeline({
               return null;
             }
             const reason = lockReason(key);
-            const label = boundary.kind === "chunk" ? "チャンク境界" : "発話境界";
+            const label = boundary.kind === "chunk" ? tr("timeline.label2") : tr("timeline.label3");
             return (
               <button
                 key={key}
@@ -711,7 +712,7 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  `${label} ${formatPrecise(at, rate)}（ドラッグ${boundaryKeys && `か ${boundaryKeys} `}で動かし、${bindings.boundaryCommit[0] ?? "Enter"} で確定）`
+                  tr("timeline.buttonTitle3", { label, precise: formatPrecise(at, rate), value: boundaryKeys && tr("timeline.buttonTitle2", { boundaryKeys }), boundaryCommit: bindings.boundaryCommit[0] ?? "Enter" })
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
                 onFocus={() => setFocused(key)}
@@ -765,7 +766,7 @@ export function Timeline({
         <CaretMenu
           x={menu.x}
           y={menu.y}
-          label={trimBlocked ?? `${timeText(menu.at)} の位置`}
+          label={trimBlocked ?? tr("timeline.label4", { timeText: timeText(menu.at) })}
           onClose={() => setMenu(null)}
         >
           <MenuItems
@@ -773,21 +774,21 @@ export function Timeline({
             items={[
               {
                 key: "before",
-                label: "ここより前を切り取る",
-                note: "保存すると廃棄。それまでは元に戻せます",
+                label: tr("timeline.beforeLabel"),
+                note: tr("timeline.beforeNote"),
                 disabled: trimBlocked !== null,
                 onSelect: () => trimAt("start", menu.at),
               },
               {
                 key: "after",
-                label: "ここより後ろを切り取る",
-                note: "保存すると廃棄。それまでは元に戻せます",
+                label: tr("timeline.afterLabel"),
+                note: tr("timeline.beforeNote"),
                 disabled: trimBlocked !== null,
                 onSelect: () => trimAt("end", menu.at),
               },
               {
                 key: "cancel",
-                label: "切り取りをやめる",
+                label: tr("timeline.cancelLabel"),
                 disabled: trimBlocked !== null || !document?.trim,
                 onSelect: () => onTrim(null),
               },
@@ -795,8 +796,8 @@ export function Timeline({
                 ? [
                     {
                       key: "clock",
-                      label: clock ? "録音時間で表示（始めからの時間）" : "録音時刻で表示（実際の時刻）",
-                      note: startClock === null ? "録音開始時刻を文書情報に入れると使えます" : undefined,
+                      label: clock ? tr("timeline.clockLabel") : tr("timeline.clockLabel2"),
+                      note: startClock === null ? tr("timeline.clockNote") : undefined,
                       divided: true,
                       onSelect: onToggleClock,
                     },
@@ -810,18 +811,18 @@ export function Timeline({
         <div className={styles.guide} role="status" aria-live="polite">
           <p className={styles.guideHead}>
             <span className={styles.guideChunk}>
-              チャンクの{edgeDraft.edge === "start" ? "開始" : "終了"}
+              {tr("timeline.text3", { value: edgeDraft.edge === "start" ? tr("timeline.text2") : tr("common.exit") })}
             </span>
             <span className={styles.guideTime}>{formatPrecise(edgeDraft.to, rate)}</span>
             <span className={styles.guideDelta}>{formatDelta(edgeDraft.to - edgeDraft.at, rate)}</span>
           </p>
           <dl className={styles.guideKeys}>
             <dt>↑ ↓</dt>
-            <dd>前 / 後ろへ 50 ms ずつ（押し続けると速く）</dd>
-            <dt>離す</dt>
-            <dd>確定して再認識</dd>
+            <dd>{tr("timeline.text4")}</dd>
+            <dt>{tr("timeline.text5")}</dt>
+            <dd>{tr("timeline.text6")}</dd>
             <dt>Esc</dt>
-            <dd>やめる</dd>
+            <dd>{tr("common.quit")}</dd>
           </dl>
         </div>
       )}
@@ -1003,7 +1004,7 @@ function BoundaryGuide({
       {boundary && (
         <p className={styles.guideHead}>
           <span className={chunk ? styles.guideChunk : styles.guideSegment}>
-            {chunk ? "チャンク境界" : "発話境界"}
+            {chunk ? tr("timeline.label2") : tr("timeline.label3")}
           </span>
           <span className={styles.guideTime}>
             {formatPrecise(draft ? draft.to : boundary.at, rate)}
@@ -1019,13 +1020,13 @@ function BoundaryGuide({
       {boundary && !locked && (
         <dl className={styles.guideKeys}>
           <dt>↑ ↓</dt>
-          <dd>動かす（Shift で 10 ms ずつ）</dd>
+          <dd>{tr("timeline.boundaryGuideText")}</dd>
           <dt>← →</dt>
-          <dd>隣の境界へ（Shift でチャンク境界だけ）</dd>
+          <dd>{tr("timeline.boundaryGuideText2")}</dd>
           <dt>Enter</dt>
-          <dd>{chunk ? "確定して前後を再認識" : "確定（時刻だけ直す）"}</dd>
+          <dd>{chunk ? tr("timeline.boundaryGuideText3") : tr("timeline.boundaryGuideText4")}</dd>
           <dt>Esc</dt>
-          <dd>{draft ? "動かすのをやめる" : "本文へ戻る"}</dd>
+          <dd>{draft ? tr("timeline.boundaryGuideText5") : tr("timeline.boundaryGuideText6")}</dd>
         </dl>
       )}
     </div>

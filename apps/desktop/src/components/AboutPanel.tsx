@@ -3,10 +3,11 @@ import type { AppInfo, Backend, NoticeFile } from "../backend/Backend.ts";
 import { Button } from "./Button.tsx";
 import dialog from "./ConfirmDialog.module.css";
 import styles from "./AboutPanel.module.css";
+import { tr } from "../i18n.ts";
 
 const GROUP_LABEL: Record<NoticeFile["group"], string> = {
-  app: "アプリと部品",
-  asr: "音声認識（エンジン・モデル）",
+  app: tr("aboutPanel.groupLabelApp"),
+  asr: tr("aboutPanel.groupLabelAsr"),
 };
 
 /**
@@ -37,7 +38,7 @@ export function AboutPanel({ backend }: { backend: Backend }) {
   };
 
   if (!info) {
-    return <span className={styles.muted}>{error ?? "読み込み中…"}</span>;
+    return <span className={styles.muted}>{error ?? tr("common.loading")}</span>;
   }
   const groups = (["app", "asr"] as const).map((group) => ({
     group,
@@ -47,23 +48,23 @@ export function AboutPanel({ backend }: { backend: Backend }) {
     <div className={styles.about}>
       <dl className={styles.facts}>
         <div>
-          <dt>版</dt>
+          <dt>{tr("aboutPanel.text")}</dt>
           <dd>{info.version}</dd>
         </div>
         <div>
-          <dt>音声認識</dt>
+          <dt>{tr("aboutPanel.text2")}</dt>
           <dd>
             {info.asrVersion
               ? `sherpa-embed-asr ${info.asrVersion}`
-              : (info.asrProblem ?? "使えません")}
+              : (info.asrProblem ?? tr("aboutPanel.text3"))}
           </dd>
         </div>
       </dl>
       {groups.map(({ group, files }) => (
         <div key={group} className={styles.group}>
-          <span className={styles.groupTitle}>ライセンス: {GROUP_LABEL[group]}</span>
+          <span className={styles.groupTitle}>{tr("aboutPanel.text4", { groupLabel: GROUP_LABEL[group] })}</span>
           {files.length === 0 ? (
-            <span className={styles.muted}>同梱の文書が見つかりません</span>
+            <span className={styles.muted}>{tr("aboutPanel.text5")}</span>
           ) : (
             <ul className={styles.files}>
               {files.map((file) => (
@@ -124,7 +125,7 @@ function NoticeViewer({
         </pre>
         <div className={dialog.actions}>
           <Button data-close onClick={onClose}>
-            閉じる
+            {tr("common.close")}
           </Button>
         </div>
       </div>

@@ -8,6 +8,7 @@
 //! - 認識器は 1 つ（ライブ用）を共有するので、録音中・ほかの認識中は始めない。
 //!   新しいセッションで認識するため、話者は既存の話者へ対応づけず未割り当てにする（ADR-0002 I-13）。
 
+use messages::tr;
 use std::sync::Arc;
 
 use contract::{
@@ -94,7 +95,7 @@ impl Core {
         &mut self,
         chunk_ids: &[Id16],
     ) -> Result<StartedJob, CommandResult> {
-        self.rerecognize_chunks(chunk_ids, "再認識")
+        self.rerecognize_chunks(chunk_ids, tr!("appRerecognition.requestRerecognition"))
     }
 
     /// Chunk の結合を再認識つきで行うか（音声認識が使え、文書に音声がある）。
@@ -108,7 +109,7 @@ impl Core {
         &mut self,
         chunk_ids: &[Id16],
     ) -> Result<StartedJob, CommandResult> {
-        self.rerecognize_chunks(chunk_ids, "チャンク結合・再認識")
+        self.rerecognize_chunks(chunk_ids, tr!("appRerecognition.mergeChunksAndRerecognize"))
     }
 
     fn rerecognize_chunks(
@@ -125,7 +126,7 @@ impl Core {
                 None => {
                     return Err(rejected(
                         RejectCode::InvariantViolation,
-                        format!("チャンクがありません: {}", value.0),
+                        tr!("appRerecognition.str", value = value.0),
                     ));
                 }
             }
@@ -134,7 +135,7 @@ impl Core {
         let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
             return Err(rejected(
                 RejectCode::InvariantViolation,
-                "再認識するチャンクを選んでください。",
+                tr!("appRerecognition.str2"),
             ));
         };
         if chunks
@@ -143,7 +144,7 @@ impl Core {
         {
             return Err(rejected(
                 RejectCode::ChunksNotAdjacent,
-                "隣接していないチャンクはまとめて再認識できません。",
+                tr!("appRerecognition.str3"),
             ));
         }
         let target = first.range.hull(&last.range);
@@ -159,10 +160,10 @@ impl Core {
         let Some(target) = SampleRange::new(from.0, to.0) else {
             return Err(rejected(
                 RejectCode::NoValidTime,
-                "再認識する範囲がありません。",
+                tr!("appRerecognition.rerecognizeRange"),
             ));
         };
-        self.start_rerecognition(target, "チャンク分割・再認識")
+        self.start_rerecognition(target, tr!("appRerecognition.rerecognizeRange2"))
     }
 
     fn start_rerecognition(
@@ -174,21 +175,18 @@ impl Core {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
                 return Err(rejected(
                     RejectCode::FeatureUnavailable,
-                    format!("音声認識を使えません: {reason}"),
+                    tr!("appRerecognition.str4", reason = reason),
                 ));
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
         }
         if self.recognition.job.is_some() || self.recording.is_some() || self.saving_trim() {
-            return Err(rejected(
-                RejectCode::Locked,
-                "録音中・認識中は再認識できません。終わってからやり直してください。",
-            ));
+            return Err(rejected(RejectCode::Locked, tr!("appRerecognition.str5")));
         }
         let Some(audio) = &self.recognition.audio else {
             return Err(rejected(
                 RejectCode::FeatureUnavailable,
-                "再認識する音声がありません。",
+                tr!("appRerecognition.str6"),
             ));
         };
         let min_len = u64::from(audio.sample_rate) * u64::from(MIN_CONTEXT_SECONDS);
@@ -314,19 +312,23 @@ impl Core {
             return Vec::new();
         };
         let cancelled = self.recognition.job.take().is_some_and(|j| j.cancelling);
-        let kept = "元の本文・話者・時刻を保持しています。";
+        let kept = tr!("appRerecognition.finishRerecognition");
         let failure = if cancelled {
             Some((
                 NoticeLevel::Info,
                 "reRecognitionCancelled",
-                format!("再認識を取り消しました。{kept}"),
+                tr!("appRerecognition.finishRerecognition2", kept = kept),
             ))
         } else {
             error.map(|message| {
                 (
                     NoticeLevel::Error,
                     "reRecognitionFailed",
-                    format!("再認識が失敗しました: {message}。{kept}"),
+                    tr!(
+                        "appRerecognition.finishRerecognition3",
+                        message = message,
+                        kept = kept
+                    ),
                 )
             })
         };
@@ -367,9 +369,10 @@ impl Core {
                     CoreEvent::Notice {
                         level: NoticeLevel::Error,
                         code: "reRecognitionRejected".into(),
-                        message: format!(
-                            "再認識の結果を反映できませんでした: {}。{kept}",
-                            e.message
+                        message: tr!(
+                            "appRerecognition.finishRerecognition4",
+                            message = e.message,
+                            kept = kept
                         ),
                     },
                 ];
@@ -391,7 +394,7 @@ impl Core {
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "reRecognitionDone".into(),
-            message: format!("再認識しました（{count} 件）。元に戻すと再認識前に戻ります。"),
+            message: tr!("appRerecognition.finishRerecognition5", count = count),
         });
         events
     }

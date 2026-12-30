@@ -1,3 +1,5 @@
+import { tr } from "../i18n.ts";
+
 /**
  * `holding` を立てたまま操作を行い、その間に始まった変換が終わるのも待つ。
  * 操作が例外で終わっても投げず、何も変わらなかったもの（null）として返す。呼び出し側は、
@@ -14,12 +16,12 @@ export async function heldOperation<T>(
     try {
       result = await op();
     } catch (error) {
-      console.error("本文の操作に失敗しました", error);
+      console.error(tr("heldOperation.error"), error);
     }
     try {
       await composed();
     } catch (error) {
-      console.error("変換が終わるのを待てませんでした", error);
+      console.error(tr("heldOperation.error2"), error);
     }
     return result;
   } finally {

@@ -6,6 +6,9 @@
 //! （docs/asr-performance-plan.md §6.3）。プロセス全体で実行速度の制限を外す。
 //! CPU を使っていない間は電力に影響しない。
 
+#[cfg(windows)]
+use messages::tr;
+
 /// 実行速度の制限を外す。失敗しても動作は変わらない（ログだけ）。
 #[cfg(windows)]
 pub fn disable_power_throttling() -> Result<(), String> {
@@ -31,9 +34,9 @@ pub fn disable_power_throttling() -> Result<(), String> {
         )
     };
     if ok == 0 {
-        Err(format!(
-            "電源スロットリングを外せません（{}）",
-            std::io::Error::last_os_error()
+        Err(tr!(
+            "asrPower.disablePowerThrottling",
+            last_os_error = std::io::Error::last_os_error()
         ))
     } else {
         Ok(())

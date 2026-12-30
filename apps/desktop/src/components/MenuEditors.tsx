@@ -18,6 +18,7 @@ import { updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { IconButton } from "./IconButton.tsx";
 import { commandIcon } from "./menuCommandIcons.ts";
 import styles from "./MenuEditors.module.css";
+import { tr } from "../i18n.ts";
 
 interface Item<T> {
   id: T;
@@ -60,36 +61,36 @@ function OrderedList<T extends MenuCommandId | SideItemId>({
               <IconButton
                 icon={ArrowUp}
                 size={14}
-                label={`「${item.text}」を前へ`}
+                label={tr("menuEditors.orderedListLabel", { text: item.text })}
                 disabled={index === 0}
                 onClick={() => onMove(id, -1)}
               />
               <IconButton
                 icon={ArrowDown}
                 size={14}
-                label={`「${item.text}」を後ろへ`}
+                label={tr("menuEditors.orderedListLabel2", { text: item.text })}
                 disabled={index === items.length - 1}
                 onClick={() => onMove(id, 1)}
               />
               <IconButton
                 icon={X}
                 size={14}
-                label={`「${item.text}」を外す`}
+                label={tr("menuEditors.orderedListLabel3", { text: item.text })}
                 onClick={() => onRemove(id)}
               />
             </li>
           );
         })}
-        {items.length === 0 && <li className={styles.none}>何も置いていません</li>}
+        {items.length === 0 && <li className={styles.none}>{tr("menuEditors.orderedListText")}</li>}
       </ol>
       <select
         className={styles.select}
-        aria-label={`${name}に足すコマンド`}
+        aria-label={tr("menuEditors.orderedListLabel4", { name })}
         value=""
         disabled={unused.length === 0}
         onChange={(e) => onAdd(e.target.value as T)}
       >
-        <option value="">コマンドを足す…</option>
+        <option value="">{tr("menuEditors.orderedListText2")}</option>
         {unused.map((c) => (
           <option key={c.id} value={c.id}>
             {c.text}
@@ -103,7 +104,7 @@ function OrderedList<T extends MenuCommandId | SideItemId>({
 function Reset({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
   return (
     <button type="button" className={styles.reset} disabled={disabled} onClick={onClick}>
-      はじめの並びに戻す
+      {tr("menuEditors.resetText")}
     </button>
   );
 }
@@ -123,7 +124,7 @@ export function QuickMenuEditor() {
         <div key={p.id}>
           <h4 className={styles.legend}>{p.text}</h4>
           <OrderedList<MenuCommandId>
-            name={`クイックメニューの${p.text}`}
+            name={tr("menuEditors.quickMenuEditorName", { text: p.text })}
             items={quick[p.id]}
             all={MENU_COMMANDS}
             unused={unused}
@@ -133,7 +134,7 @@ export function QuickMenuEditor() {
             extra={(id, text) => (
               <select
                 className={styles.place}
-                aria-label={`「${text}」の置き場所`}
+                aria-label={tr("menuEditors.quickMenuEditorLabel", { text })}
                 value={p.id}
                 onChange={(e) => place(id, e.target.value as QuickPlace)}
               >
@@ -163,11 +164,11 @@ export function SideMenuEditor() {
   return (
     <div className={styles.list}>
       <OrderedList<SideItemId>
-        name="サイドメニュー"
+        name={tr("common.sideMenu")}
         items={side}
         all={SIDE_ITEMS}
         unused={SIDE_ITEMS.filter((c) => !side.includes(c.id)).map((c) =>
-          panels.has(c.id) ? { ...c, text: `${c.text}（パネル）` } : c,
+          panels.has(c.id) ? { ...c, text: tr("menuEditors.sideMenuEditorText", { text: c.text }) } : c,
         )}
         onMove={(id, by) => save(moveItem(side, id, by))}
         onRemove={(id) => save(side.filter((x) => x !== id))}

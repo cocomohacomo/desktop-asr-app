@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FileOperation, FileProgressView } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /** 開く・保存の途中の進み具合。 */
 export interface FileProgress extends FileProgressView {
@@ -10,18 +11,18 @@ export interface FileProgress extends FileProgressView {
 export const PROGRESS_DELAY_MS = 400;
 
 const VERB: Record<FileOperation, string> = {
-  open: "読込中",
-  save: "保存中",
+  open: tr("fileProgress.verbOpen"),
+  save: tr("common.saving"),
 };
 
 const STAGE: Record<FileProgressView["stage"], string> = {
-  waiting: "自動バックアップが終わるのを待っています",
-  reading: "ファイルを読んでいます",
-  writing: "ファイルに書いています",
-  syncing: "ディスクへの書き出しを待っています",
-  verifying: "書いた内容を確かめています",
-  caching: "音声の手元の写しを用意しています",
-  preparing: "表示の準備をしています",
+  waiting: tr("fileProgress.stageWaiting"),
+  reading: tr("fileProgress.stageReading"),
+  writing: tr("fileProgress.stageWriting"),
+  syncing: tr("fileProgress.stageSyncing"),
+  verifying: tr("fileProgress.stageVerifying"),
+  caching: tr("fileProgress.stageCaching"),
+  preparing: tr("fileProgress.stagePreparing"),
 };
 
 /** 測れた割合（0〜99）。測れない段階は null。 */

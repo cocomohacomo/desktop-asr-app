@@ -12,6 +12,7 @@ import type {
 } from "@desktop-asr/contract";
 import { loadPref, savePref } from "./localPref.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * 縦タイムライン（v3.0, 波形ビューの代わり）の計算。
@@ -392,7 +393,7 @@ export function formatPrecise(samples: number, rate: number): string {
 /** 動かした量の表示（+0.120 秒）。 */
 export function formatDelta(samples: number, rate: number): string {
   const seconds = samples / rate;
-  return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
+  return tr("timelineView.formatDelta", { value: seconds >= 0 ? "+" : "−", abs: Math.abs(seconds).toFixed(3) });
 }
 
 /** 仮境界の次の位置。動かせる範囲に収める（両端から `margin` 以上離す）。 */

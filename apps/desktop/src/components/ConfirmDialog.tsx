@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./ConfirmDialog.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ConfirmDialogProps {
   title: string;
@@ -25,7 +26,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
-  cancelLabel = "キャンセル",
+  cancelLabel = tr("common.cancel"),
   secondaryLabel,
   onSecondary,
   details,

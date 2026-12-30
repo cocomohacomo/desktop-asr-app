@@ -1,7 +1,8 @@
 import type { RecordingState } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /** 録音を止めた直後に、状態欄へ出す文。文字起こしの発話にはしない。 */
-export const RECORDING_STOPPED_NOTE = "録音を停止しました。";
+export const RECORDING_STOPPED_NOTE = tr("recordingStatus.recordingStoppedNote");
 
 /**
  * 録音が idle に戻ったときだけ案内を出し、次に録音を始めたら消す。

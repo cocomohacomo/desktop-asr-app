@@ -1,4 +1,5 @@
 import type { ShortcutAction } from "./keyboardShortcuts.ts";
+import { tr } from "../i18n.ts";
 
 /** 再生ツールバーの、値や選択を持つコマンド（ショートカットの操作とは別に置く）。 */
 export type EditorValue = "loop" | "rate" | "volume";
@@ -22,13 +23,13 @@ export interface PlayerCommand extends CommandText<EditorCommandId> {
 }
 
 export const PLAYER_COMMANDS: readonly PlayerCommand[] = [
-  { id: "seekBack", text: "戻る", tip: "聞き逃したときに、少し前から聞き直します。", shown: true },
-  { id: "togglePlayback", text: "再生", tip: "音声を聞きます。鳴っている所の文字に色が付きます。", shown: true },
-  { id: "seekForward", text: "進む", tip: "少し先へ飛ばします。", shown: true },
-  { id: "stopPlayback", text: "停止", tip: "再生をやめます。次の再生は、カーソルのある発話の始めからになります。", shown: false },
-  { id: "loop", text: "くり返し", tip: "押すと、くり返しを入れたり切ったりします。文字を選ぶと、その範囲をくり返します。", shown: true },
-  { id: "rate", text: "速度", tip: "ゆっくり聞き取ったり、速く聞き流したりできます。", shown: true },
-  { id: "volume", text: "音量", tip: "このアプリで聞く音の大きさです。", shown: true },
+  { id: "seekBack", text: tr("editorCommands.seekBackText"), tip: tr("editorCommands.seekBackTip"), shown: true },
+  { id: "togglePlayback", text: tr("common.play"), tip: tr("editorCommands.togglePlaybackTip"), shown: true },
+  { id: "seekForward", text: tr("editorCommands.seekForwardText"), tip: tr("editorCommands.seekForwardTip"), shown: true },
+  { id: "stopPlayback", text: tr("common.stop"), tip: tr("editorCommands.stopPlaybackTip"), shown: false },
+  { id: "loop", text: tr("common.loop"), tip: tr("editorCommands.loopTip"), shown: true },
+  { id: "rate", text: tr("editorCommands.rateText"), tip: tr("editorCommands.rateTip"), shown: true },
+  { id: "volume", text: tr("editorCommands.volumeText"), tip: tr("editorCommands.volumeTip"), shown: true },
 ];
 
 /**
@@ -36,40 +37,40 @@ export const PLAYER_COMMANDS: readonly PlayerCommand[] = [
  * 録音中の休止・停止と、文字起こしの停止は、選ばなくても動いている間はいつも出す。
  */
 export const MENU_COMMANDS: readonly CommandText<MenuCommandId>[] = [
-  { id: "home", text: "ホーム", tip: "最近の文書や、新しく作る画面に移ります。今の文書は開いたままです。" },
-  { id: "save", text: "保存", tip: "音声と文字起こしを、1 つのファイル（.vdoc）に保存します。" },
-  { id: "saveAs", text: "名前を付けて保存", tip: "別の名前や場所に、新しいファイルとして保存します。" },
-  { id: "undo", text: "元に戻す", tip: "直前の操作を取り消します。" },
-  { id: "redo", text: "やり直し", tip: "「元に戻す」で取り消した操作を、もう一度行います。" },
-  { id: "copyAll", text: "全文コピー", tip: "全文をコピーします。メールや Word に貼り付けられます。" },
-  { id: "documentName", text: "文書名", tip: "文書の名前です。押すと、名前を変えられます。" },
-  { id: "projectInfo", text: "文書情報", tip: "題名・日時・場所・参加者などを見たり、書き込んだりします。" },
-  { id: "saveState", text: "保存ステータス", tip: "保存していない変更があるかを出します。" },
-  { id: "findInText", text: "検索", tip: "本文から言葉を探したり、まとめて置き換えたりします。" },
-  { id: "exportText", text: "エクスポート", tip: "Word・テキスト・字幕・CSV・音声ファイルにします。インターネットには送りません。" },
-  { id: "openSettings", text: "設定", tip: "文字起こし・話者・辞書・表示・キーなどを、使いやすいように変えます。" },
-  { id: "copyWithSpeakers", text: "話者つきコピー", tip: "カーソルのある段落か、選んだ発話を、話者名を付けてコピーします。" },
-  { id: "copySelection", text: "コピー", tip: "選んだ文字をコピーします。" },
-  { id: "pasteText", text: "貼り付け", tip: "カーソルの位置に貼り付けます。" },
-  { id: "openProject", text: "開く", tip: "保存した文書（.vdoc）を開きます。" },
-  { id: "newProject", text: "新しい文書", tip: "空の文書を作ります。" },
-  { id: "newRecording", text: "新しい録音", tip: "新しい文書に録りながら、話した内容を文字にします。" },
-  { id: "reserveRecording", text: "録音の予約", tip: "決めた時刻に、自動で録音と文字起こしを始めます。" },
-  { id: "importAudio", text: "音声から作成", tip: "音声ファイルを選んで、新しい文書を作ります。" },
-  { id: "importVideo", text: "動画から作成", tip: "動画ファイルを選んで、新しい文書を作ります。" },
-  { id: "openMiniWindow", text: "ミニ画面", tip: "ほかのアプリの手前に、録音時間と文字を見せる小さな窓を出します。録音中は自動で出ます。" },
-  { id: "nextReview", text: "次の要確認", tip: "聞き取りに自信のない所へ、順に移ります。" },
-  { id: "editNote", text: "見出し・メモ", tip: "カーソルのある発話に、見出しやメモを付けます。" },
-  { id: "toggleProofread", text: "校正済みにする", tip: "カーソルのある発話を校正済みにして、次の未校正へ移ります。校正済みなら外します。" },
-  { id: "openDictionaries", text: "辞書の画面", tip: "固有名詞や専門用語を登録する画面に移ります。" },
-  { id: "openVoiceprints", text: "声紋の画面", tip: "登録した話者の声を管理する画面に移ります。" },
-  { id: "toggleSpeakerNames", text: "話者名の表示", tip: "本文の話者名を、出したり隠したりします。" },
-  { id: "focusMode", text: "集中モード", tip: "タイムラインとサイドメニューを隠して、本文だけを大きく表示します。" },
-  { id: "toggleTheme", text: "明るさ", tip: "画面の明るさを切り替えます。色合いは設定の「表示」で選べます。" },
-  { id: "zoomIn", text: "タイムラインを拡大", tip: "タイムラインの縦の幅を広げます。" },
-  { id: "zoomOut", text: "タイムラインを縮小", tip: "タイムラインの縦の幅を縮めます。" },
-  { id: "toggleTimelineClock", text: "録音時刻で表示", tip: "タイムラインの目盛りを、録音の始めからの時間と、実際の時刻とで切り替えます。" },
-  { id: "shortcutList", text: "キーの一覧", tip: "使えるキーボードのショートカットを一覧で見ます。" },
+  { id: "home", text: tr("common.home"), tip: tr("editorCommands.homeTip") },
+  { id: "save", text: tr("common.save"), tip: tr("editorCommands.saveTip") },
+  { id: "saveAs", text: tr("common.saveAs"), tip: tr("editorCommands.saveAsTip") },
+  { id: "undo", text: tr("common.undo"), tip: tr("editorCommands.undoTip") },
+  { id: "redo", text: tr("editorCommands.redoText"), tip: tr("editorCommands.redoTip") },
+  { id: "copyAll", text: tr("editorCommands.copyAllText"), tip: tr("editorCommands.copyAllTip") },
+  { id: "documentName", text: tr("editorCommands.documentNameText"), tip: tr("editorCommands.documentNameTip") },
+  { id: "projectInfo", text: tr("editorCommands.projectInfoText"), tip: tr("editorCommands.projectInfoTip") },
+  { id: "saveState", text: tr("editorCommands.saveStateText"), tip: tr("editorCommands.saveStateTip") },
+  { id: "findInText", text: tr("common.search"), tip: tr("editorCommands.findInTextTip") },
+  { id: "exportText", text: tr("common.export"), tip: tr("editorCommands.exportTextTip") },
+  { id: "openSettings", text: tr("common.settings"), tip: tr("editorCommands.openSettingsTip") },
+  { id: "copyWithSpeakers", text: tr("editorCommands.copyWithSpeakersText"), tip: tr("editorCommands.copyWithSpeakersTip") },
+  { id: "copySelection", text: tr("common.copy"), tip: tr("editorCommands.copySelectionTip") },
+  { id: "pasteText", text: tr("common.paste"), tip: tr("editorCommands.pasteTextTip") },
+  { id: "openProject", text: tr("common.open"), tip: tr("editorCommands.openProjectTip") },
+  { id: "newProject", text: tr("editorCommands.newProjectText"), tip: tr("editorCommands.newProjectTip") },
+  { id: "newRecording", text: tr("editorCommands.newRecordingText"), tip: tr("editorCommands.newRecordingTip") },
+  { id: "reserveRecording", text: tr("editorCommands.reserveRecordingText"), tip: tr("editorCommands.reserveRecordingTip") },
+  { id: "importAudio", text: tr("editorCommands.importAudioText"), tip: tr("editorCommands.importAudioTip") },
+  { id: "importVideo", text: tr("editorCommands.importVideoText"), tip: tr("editorCommands.importVideoTip") },
+  { id: "openMiniWindow", text: tr("editorCommands.openMiniWindowText"), tip: tr("editorCommands.openMiniWindowTip") },
+  { id: "nextReview", text: tr("editorCommands.nextReviewText"), tip: tr("editorCommands.nextReviewTip") },
+  { id: "editNote", text: tr("editorCommands.editNoteText"), tip: tr("editorCommands.editNoteTip") },
+  { id: "toggleProofread", text: tr("editorCommands.toggleProofreadText"), tip: tr("editorCommands.toggleProofreadTip") },
+  { id: "openDictionaries", text: tr("editorCommands.openDictionariesText"), tip: tr("editorCommands.openDictionariesTip") },
+  { id: "openVoiceprints", text: tr("editorCommands.openVoiceprintsText"), tip: tr("editorCommands.openVoiceprintsTip") },
+  { id: "toggleSpeakerNames", text: tr("editorCommands.toggleSpeakerNamesText"), tip: tr("editorCommands.toggleSpeakerNamesTip") },
+  { id: "focusMode", text: tr("editorCommands.focusModeText"), tip: tr("editorCommands.focusModeTip") },
+  { id: "toggleTheme", text: tr("editorCommands.toggleThemeText"), tip: tr("editorCommands.toggleThemeTip") },
+  { id: "zoomIn", text: tr("editorCommands.zoomInText"), tip: tr("editorCommands.zoomInTip") },
+  { id: "zoomOut", text: tr("editorCommands.zoomOutText"), tip: tr("editorCommands.zoomOutTip") },
+  { id: "toggleTimelineClock", text: tr("editorCommands.toggleTimelineClockText"), tip: tr("editorCommands.toggleTimelineClockTip") },
+  { id: "shortcutList", text: tr("editorCommands.shortcutListText"), tip: tr("editorCommands.shortcutListTip") },
 ];
 
 /** サイドメニューの見出し（押すとパネルを開く）。 */
@@ -77,11 +78,11 @@ export type SidePanelTab = "projectInfo" | "segment" | "speakers" | "dictionary"
 export type SideItemId = SidePanelTab | Exclude<MenuCommandId, "documentName" | "saveState">;
 
 export const SIDE_PANELS: readonly CommandText<SidePanelTab>[] = [
-  { id: "projectInfo", text: "文書情報", tip: "題名・日時・場所・参加者などを見たり、書き込んだりします。" },
-  { id: "segment", text: "セグメント情報", tip: "カーソルのある発話の話者・時刻・メモを見たり、直したりします。" },
-  { id: "speakers", text: "話者", tip: "話者の名前を変えたり、まとめたり、消したりします。" },
-  { id: "dictionary", text: "辞書", tip: "固有名詞や専門用語を、本文を見ながら足します。" },
-  { id: "history", text: "履歴", tip: "これまでに直した所を一覧で見ます。" },
+  { id: "projectInfo", text: tr("editorCommands.projectInfoText"), tip: tr("editorCommands.projectInfoTip") },
+  { id: "segment", text: tr("editorCommands.segmentText"), tip: tr("editorCommands.segmentTip") },
+  { id: "speakers", text: tr("common.speaker"), tip: tr("editorCommands.speakersTip") },
+  { id: "dictionary", text: tr("common.dictionary"), tip: tr("editorCommands.dictionaryTip") },
+  { id: "history", text: tr("editorCommands.historyText"), tip: tr("editorCommands.historyTip") },
 ];
 
 /** サイドメニューに置けるもの（パネルの見出しと、押すとすぐ行うコマンド）。 */
@@ -94,9 +95,9 @@ export const SIDE_ITEMS: readonly CommandText<SideItemId>[] = [
 ];
 
 export const QUICK_PLACES = [
-  { id: "left", text: "左" },
-  { id: "center", text: "中央" },
-  { id: "right", text: "右" },
+  { id: "left", text: tr("editorCommands.leftText") },
+  { id: "center", text: tr("editorCommands.centerText") },
+  { id: "right", text: tr("editorCommands.rightText") },
 ] as const;
 export type QuickPlace = (typeof QUICK_PLACES)[number]["id"];
 

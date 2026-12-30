@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./DialogWindow.module.css";
+import { tr } from "../i18n.ts";
 
 /** 作業用のウィンドウの枠（Esc・外側のクリックで閉じる）。辞書ライブラリで使う。 */
 export function DialogWindow({
@@ -50,7 +51,7 @@ export function DialogWindow({
       >
         <header className={styles.head}>
           <h2 className={styles.title}>{title}</h2>
-          <IconButton icon={X} label="閉じる（Esc）" onClick={onClose} />
+          <IconButton icon={X} label={tr("dialogWindow.label")} onClick={onClose} />
         </header>
         <div className={styles.body}>{children}</div>
         <footer className={styles.foot}>{footer}</footer>

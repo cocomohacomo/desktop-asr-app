@@ -2,6 +2,7 @@
 //!
 //! 既定値はライブラリに任せ、指定した項目だけを渡す（実効値は [`crate::Library::options_dump`] で確認する）。
 
+use messages::tr;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -180,14 +181,16 @@ impl EngineOptions {
                 for value in [language.as_str(), &dir] {
                     check("asr_languages", value)?;
                     if value.contains(',') {
-                        return Err(AsrError::InvalidOptions(format!(
-                            "asr_languages に , は使えません: {value}"
+                        return Err(AsrError::InvalidOptions(tr!(
+                            "asrOptions.toOptionsString",
+                            value = value
                         )));
                     }
                 }
                 if language.contains(':') {
-                    return Err(AsrError::InvalidOptions(format!(
-                        "言語コードに : は使えません: {language}"
+                    return Err(AsrError::InvalidOptions(tr!(
+                        "asrOptions.toOptionsString2",
+                        language = language
                     )));
                 }
                 spec.push(format!("{language}:{dir}"));
@@ -195,7 +198,7 @@ impl EngineOptions {
             out.raw("asr_languages", &spec.join(","));
         }
         for (key, value) in &self.extra {
-            check("項目名", key)?;
+            check(tr!("asrOptions.toOptionsString3"), key)?;
             check(key, value)?;
             out.raw(key, value);
         }
@@ -219,7 +222,7 @@ impl EngineOptions {
 pub(crate) fn option_string(pairs: &[(String, String)]) -> Result<String> {
     let mut out = OptionWriter::default();
     for (key, value) in pairs {
-        check("項目名", key)?;
+        check(tr!("asrOptions.toOptionsString3"), key)?;
         check(key, value)?;
         out.raw(key, value);
     }
@@ -228,8 +231,10 @@ pub(crate) fn option_string(pairs: &[(String, String)]) -> Result<String> {
 
 fn check(what: &str, value: &str) -> Result<()> {
     if value.contains([';', '=', '\0']) {
-        Err(AsrError::InvalidOptions(format!(
-            "{what} に ; = NUL は使えません: {value}"
+        Err(AsrError::InvalidOptions(tr!(
+            "asrOptions.check",
+            what = what,
+            value = value
         )))
     } else {
         Ok(())

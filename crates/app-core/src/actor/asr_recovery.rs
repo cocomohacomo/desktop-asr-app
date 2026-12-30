@@ -1,5 +1,6 @@
 //! 中断した認識の復旧（耐久ジャーナルの検査済みの記録を、保存を挟みながら文書へ戻す）。
 
+use messages::tr;
 use std::path::Path;
 
 use contract::{Command, CommandResult, CoreEvent, RejectCode};
@@ -41,19 +42,22 @@ impl Actor {
     ) -> (CommandResult, Vec<CoreEvent>) {
         let reject = |code, message: String| (CommandResult::rejected(code, message), Vec::new());
         if self.pending_recovery.is_some() {
-            return reject(RejectCode::Locked, "別のASR復旧処理が進行中です。".into());
+            return reject(
+                RejectCode::Locked,
+                tr!("appActorAsrRecovery.recoverAsrJournal").into(),
+            );
         }
         let project = self.core.project_state();
         let Some(project_path) = project.path().map(Path::to_path_buf) else {
             return reject(
                 RejectCode::ProjectUnreadable,
-                "保存済みプロジェクトを開いてください。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal2").into(),
             );
         };
         if self.held_lock.as_ref().map(|(path, _)| path) != Some(&project_path) {
             return reject(
                 RejectCode::Locked,
-                "プロジェクトの編集ロックを保持していないため復旧できません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal3").into(),
             );
         }
         if self.core.read_only_rejection(&Command::Save).is_some()
@@ -68,7 +72,7 @@ impl Actor {
         {
             return reject(
                 RejectCode::Locked,
-                "復旧には、書き込み可能で未変更かつ録音・認識・保存中でないプロジェクトが必要です。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal4").into(),
             );
         }
         let Some(directory) = self
@@ -78,7 +82,7 @@ impl Actor {
         else {
             return reject(
                 RejectCode::FileAccess,
-                "ASRジャーナルの保存場所を利用できません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal5").into(),
             );
         };
         let project_id = project.project_id().to_string();
@@ -88,7 +92,7 @@ impl Actor {
                 Err(error) => {
                     return reject(
                         RejectCode::FileAccess,
-                        format!("復旧候補を検査できません: {error}"),
+                        tr!("appActorAsrRecovery.recoverAsrJournal6", error = error),
                     );
                 }
             };
@@ -98,7 +102,7 @@ impl Actor {
         else {
             return reject(
                 RejectCode::StaleRevision,
-                "指定された復旧候補は見つからないか、既に変更されています。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal7").into(),
             );
         };
         let bindings = match project.journal_recovery_bindings() {
@@ -106,7 +110,7 @@ impl Actor {
             Err(error) => {
                 return reject(
                     RejectCode::ProjectUnreadable,
-                    format!("復旧バインディングを読み取れません: {error}"),
+                    tr!("appActorAsrRecovery.recoverAsrJournal8", error = error),
                 );
             }
         };
@@ -116,7 +120,7 @@ impl Actor {
         else {
             return reject(
                 RejectCode::ProjectUnreadable,
-                "このジャーナルはプロジェクトに永続化された所有情報と結び付いていません。安全のため復旧しません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal9").into(),
             );
         };
         if candidate.session_id.as_deref() != Some(binding.session_id.as_str())
@@ -127,7 +131,7 @@ impl Actor {
         {
             return reject(
                 RejectCode::ProjectUnreadable,
-                "ジャーナルの所有者・セッション情報がプロジェクトの復旧情報と一致しません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal10").into(),
             );
         }
         if binding.content_epoch.as_deref().is_none()
@@ -147,7 +151,7 @@ impl Actor {
         {
             return reject(
                 RejectCode::StaleRevision,
-                "文書世代・復旧方式・Lifecycleが復旧条件を満たしません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal11").into(),
             );
         }
         let cursor = match project.applied_event_sequence(journal_id) {
@@ -155,7 +159,7 @@ impl Actor {
             Err(error) => {
                 return reject(
                     RejectCode::ProjectUnreadable,
-                    format!("適用済みカーソルを読み取れません: {error}"),
+                    tr!("appActorAsrRecovery.recoverAsrJournal12", error = error),
                 );
             }
         };
@@ -166,14 +170,14 @@ impl Actor {
                 Err(error) => {
                     return reject(
                         RejectCode::FileAccess,
-                        format!("ジャーナルの再検証に失敗しました: {error}"),
+                        tr!("appActorAsrRecovery.recoverAsrJournal13", error = error),
                     );
                 }
             };
         if cursor >= reader.last_sequence() {
             return reject(
                 RejectCode::StaleRevision,
-                "指定されたジャーナルの全レコードは既に適用済みです。再適用しません。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal14").into(),
             );
         }
         if reader.journal_id() != journal_id
@@ -182,7 +186,7 @@ impl Actor {
         {
             return reject(
                 RejectCode::StaleRevision,
-                "検査後にジャーナルの識別情報またはカーソルが変化しました。".into(),
+                tr!("appActorAsrRecovery.recoverAsrJournal15").into(),
             );
         }
         // Invalidate any project-open worker that started before this transaction.
@@ -197,7 +201,7 @@ impl Actor {
                 Err(error) => {
                     return reject(
                         RejectCode::ProjectUnreadable,
-                        format!("中断境界を確定できません: {error}"),
+                        tr!("appActorAsrRecovery.recoverAsrJournal16", error = error),
                     );
                 }
             }
@@ -211,7 +215,7 @@ impl Actor {
                 Err(error) => {
                     return reject(
                         RejectCode::ProjectUnreadable,
-                        format!("復旧計画を再検証できません: {error}"),
+                        tr!("appActorAsrRecovery.recoverAsrJournal17", error = error),
                     );
                 }
             }
@@ -250,7 +254,7 @@ impl Actor {
             self.pending_recovery = None;
             return vec![restart_recovery_notice(
                 "asrRecoveryFailed",
-                "復旧中にプロジェクトが切り替わったため処理を中止しました。元ジャーナルは保持しています。".into(),
+                tr!("appActorAsrRecovery.replayPendingJournal").into(),
             )];
         }
         let mut events = Vec::new();
@@ -260,9 +264,7 @@ impl Actor {
             self.pending_recovery = None;
             return vec![restart_recovery_notice(
                 "asrRecoveryFailed",
-                format!(
-                    "ASRジャーナルの読み取りを中止しました: {error}。元ジャーナルは保持しています。"
-                ),
+                tr!("appActorAsrRecovery.replayPendingJournal2", error = error),
             )];
         }
         let mut processed = 0_usize;
@@ -272,8 +274,7 @@ impl Actor {
             } else {
                 events.push(restart_recovery_notice(
                     "asrRecoveryFailed",
-                    "復旧計画が失われたため処理を中止しました。元ジャーナルは保持しています。"
-                        .into(),
+                    tr!("appActorAsrRecovery.replayPendingJournal3").into(),
                 ));
                 return events;
             };
@@ -296,7 +297,7 @@ impl Actor {
                                     self.pending_recovery = None;
                                     events.push(restart_recovery_notice(
                                         "asrRecoveryFailed",
-                                        "復旧処理を継続できませんでした。元ジャーナルは保持しています。".into(),
+                                        tr!("appActorAsrRecovery.replayPendingJournal4").into(),
                                     ));
                                 }
                                 return events;
@@ -306,9 +307,7 @@ impl Actor {
                             self.pending_recovery = None;
                             events.push(restart_recovery_notice(
                                 "asrRecoveryFailed",
-                                format!(
-                                    "ASRジャーナルの再適用を中止しました: {error}。未確定データと元ジャーナルは保持しています。"
-                                ),
+                                tr!("appActorAsrRecovery.replayPendingJournal5", error = error),
                             ));
                             return events;
                         }
@@ -319,7 +318,7 @@ impl Actor {
                     self.pending_recovery = None;
                     events.push(restart_recovery_notice(
                         "asrRecoveryFailed",
-                        format!("ASRジャーナルの読み取りを中止しました: {error}。元ジャーナルは保持しています。"),
+                        tr!("appActorAsrRecovery.replayPendingJournal2", error = error),
                     ));
                     return events;
                 }
@@ -332,7 +331,7 @@ impl Actor {
             self.pending_recovery = None;
             events.push(restart_recovery_notice(
                 "asrRecoveryFailed",
-                "再適用した内容を保存できませんでした。元ジャーナルは保持しています。".into(),
+                tr!("appActorAsrRecovery.replayPendingJournal6").into(),
             ));
         }
         events
@@ -347,12 +346,12 @@ impl Actor {
         let pending = self
             .pending_recovery
             .as_mut()
-            .ok_or_else(|| "復旧トランザクションがありません。".to_owned())?;
+            .ok_or_else(|| tr!("appActorAsrRecovery.verifyPendingRecoverySave").to_owned())?;
         if pending.token != token
             || pending.project_id != self.core.project_state().project_id().to_string()
             || pending.boundary_save != boundary
         {
-            return Err("復旧トランザクションの識別情報が一致しません。".into());
+            return Err(tr!("appActorAsrRecovery.verifyPendingRecoverySave2").into());
         }
         let outcome = result.as_ref().map_err(std::string::ToString::to_string)?;
         if boundary {
@@ -384,9 +383,9 @@ impl Actor {
             Ok(()) => {
                 self.pending_recovery = None;
                 self.inspect_startup_asr_recovery();
-                let mut message = "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".to_owned();
+                let mut message = tr!("appActorAsrRecovery.finishRecoverySave").to_owned();
                 if self.core.resume_position().is_some() {
-                    message.push_str("残りの音声は「続きから文字起こし」で文字にできます。");
+                    message.push_str(tr!("appActorAsrRecovery.finishRecoverySave2"));
                 }
                 vec![restart_recovery_completed("asrRecoveryCompleted", message)]
             }
@@ -394,9 +393,7 @@ impl Actor {
                 self.pending_recovery = None;
                 vec![restart_recovery_notice(
                     "asrRecoveryFailed",
-                    format!(
-                        "復旧スナップショットの検証に失敗しました: {reason}。元ジャーナルは保持しています。"
-                    ),
+                    tr!("appActorAsrRecovery.finishRecoverySave3", reason = reason),
                 )]
             }
         }

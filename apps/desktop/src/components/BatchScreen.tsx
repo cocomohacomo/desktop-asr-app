@@ -14,6 +14,7 @@ import {
 } from "./WorkspaceShell.tsx";
 import styles from "./BatchScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
+import { tr } from "../i18n.ts";
 
 export interface BatchScreenProps {
   batch: BatchView | null;
@@ -26,23 +27,23 @@ export interface BatchScreenProps {
 function stateLabel(state: string): string {
   switch (state) {
     case "queued":
-      return "待機";
+      return tr("batchScreen.queuedStateLabel");
     case "running":
-      return "処理中";
+      return tr("batchScreen.runningStateLabel");
     case "publishing":
-      return "公開中";
+      return tr("batchScreen.publishingStateLabel");
     case "unconfirmed":
-      return "要確認";
+      return tr("batchScreen.unconfirmedStateLabel");
     case "completed":
-      return "完了";
+      return tr("batchScreen.completedStateLabel");
     case "failed":
-      return "エラー";
+      return tr("batchScreen.failedStateLabel");
     case "interrupted":
-      return "中断";
+      return tr("batchScreen.interruptedStateLabel");
     case "cancelled":
-      return "取消";
+      return tr("common.cancelShort");
     case "needsInput":
-      return "入力要";
+      return tr("batchScreen.needsInputStateLabel");
     default:
       return state;
   }
@@ -51,11 +52,11 @@ function stateLabel(state: string): string {
 function stageLabel(stage: BatchJobView["stage"]): string {
   switch (stage) {
     case "checking":
-      return "入力を確認";
+      return tr("batchScreen.checkingStageLabel");
     case "recognizing":
-      return "音声認識";
+      return tr("batchScreen.recognizingStageLabel");
     case "saving":
-      return "出力を保存";
+      return tr("batchScreen.savingStageLabel");
     default:
       return "";
   }
@@ -64,9 +65,9 @@ function stageLabel(stage: BatchJobView["stage"]): string {
 function throttleLabel(throttle: BatchView["throttle"]): string | null {
   switch (throttle) {
     case "reduced":
-      return "リアルタイム処理を優先して速度を制限中";
+      return tr("batchScreen.reducedThrottleLabel");
     case "waiting":
-      return "リアルタイム処理を優先して待機中";
+      return tr("batchScreen.waitingThrottleLabel");
     default:
       return null;
   }
@@ -78,15 +79,15 @@ function progressLabel(job: BatchJobView): string {
   if (job.progress.kind === "determinate" && job.progress.total > 0) {
     return `${Math.floor((job.progress.done / job.progress.total) * 100)}%`;
   }
-  if (job.progress.kind === "indeterminate") return "算出不可";
+  if (job.progress.kind === "indeterminate") return tr("batchScreen.progressLabel");
   return "—";
 }
 
 /** 処理段階の列: エラー・出力・段階のいずれか。 */
 function detailLabel(job: BatchJobView): string {
   if (job.error) return job.error;
-  if (job.state === "completed") return "出力を保存・検証済み";
-  if (job.state === "needsInput") return "入力元の同一性を確認できません";
+  if (job.state === "completed") return tr("batchScreen.detailLabel");
+  if (job.state === "needsInput") return tr("batchScreen.detailLabel2");
   return stageLabel(job.stage) || "—";
 }
 
@@ -109,21 +110,21 @@ export function BatchScreen({
     <WorkspaceShell
       active="batch"
       nav={nav}
-      title="バッチ処理"
-      description="複数の音声を独立したジョブとして処理します。"
+      title={tr("common.batch")}
+      description={tr("batchScreen.description")}
     >
       {batch?.unavailable && <p className={styles.warn}>{batch.unavailable}</p>}
 
       <div className={ws.cards}>
-        <section className={ws.card} aria-label="ファイルを追加">
+        <section className={ws.card} aria-label={tr("batchScreen.label")}>
           <h2 className={ws.cardTitle}>
             <Upload size={18} aria-hidden="true" />
-            ファイルを追加
+            {tr("batchScreen.label")}
           </h2>
           <p className={ws.cardText}>
-            音声ファイルと出力先を選び、ジョブとして登録します。
+            {tr("batchScreen.text")}
           </p>
-          <p className={ws.cardMeta}>出力先：{batch?.lastOutputDir ?? "—"}</p>
+          <p className={ws.cardMeta}>{tr("batchScreen.text2", { lastOutputDir: batch?.lastOutputDir ?? "—" })}</p>
           <Button
             className={ws.cardAction}
             variant="primary"
@@ -139,73 +140,72 @@ export function BatchScreen({
               });
             }}
           >
-            ファイルを追加
+            {tr("batchScreen.label")}
           </Button>
         </section>
-        <section className={ws.card} aria-label="全体の進捗">
+        <section className={ws.card} aria-label={tr("batchScreen.label2")}>
           <h2 className={ws.cardTitle}>
             <ListChecks size={18} aria-hidden="true" />
-            全体の進捗
+            {tr("batchScreen.label2")}
           </h2>
           <p className={styles.summary}>
-            完了 {batch?.completed ?? 0} / {batch?.total ?? 0} 件
-            {batch?.paused ? " · 一時停止中" : ""}
+            {tr("batchScreen.text4", { completed: batch?.completed ?? 0, total: batch?.total ?? 0, value: batch?.paused ? tr("batchScreen.text3") : "" })}
           </p>
-          <p className={ws.cardMeta}>全体の進捗率は算出できません</p>
+          <p className={ws.cardMeta}>{tr("batchScreen.text5")}</p>
           {throttle && <p className={ws.cardMeta}>{throttle}</p>}
           <div className={ws.cardActions}>
             {batch?.paused ? (
               <Button onClick={() => void onCommand({ type: "ResumeBatch" })}>
-                再開
+                {tr("common.resume")}
               </Button>
             ) : (
               <Button onClick={() => void onCommand({ type: "PauseBatch" })}>
-                一時停止
+                {tr("common.pause")}
               </Button>
             )}
             <Button onClick={() => void onCommand({ type: "CancelBatch" })}>
-              すべて取消
+              {tr("batchScreen.text6")}
             </Button>
           </div>
         </section>
-        <section className={ws.card} aria-label="失敗したファイル">
+        <section className={ws.card} aria-label={tr("batchScreen.label3")}>
           <h2 className={ws.cardTitle}>
             <RotateCcw size={18} aria-hidden="true" />
-            失敗したファイル
+            {tr("batchScreen.label3")}
           </h2>
           <p className={ws.cardText}>
-            エラー {failed} 件 · 入力要 {needsInput} 件
+            {tr("batchScreen.text7", { failed, needsInput })}
           </p>
           <p className={ws.cardMeta}>
-            1件のエラーで他のファイルは停止しません。
+            {tr("batchScreen.text8")}
           </p>
           <Button
             className={ws.cardAction}
             onClick={() => void onCommand({ type: "RetryFailedBatch" })}
           >
-            失敗のみ再試行
+            {tr("batchScreen.text9")}
           </Button>
         </section>
       </div>
 
-      <section className={ws.panel} aria-label="ファイル別の処理">
-        <h2 className={ws.panelTitle}>ファイル別の処理</h2>
+      <section className={ws.panel} aria-label={tr("batchScreen.label4")}>
+        <h2 className={ws.panelTitle}>{tr("batchScreen.label4")}</h2>
         <div className={ws.tableWrap}>
           <table className={styles.table}>
             <thead>
               <tr>
-                <th scope="col">入力ファイル</th>
-                <th scope="col">状態</th>
-                <th scope="col">処理段階</th>
-                <th scope="col">個別進捗</th>
-                <th scope="col">操作</th>
+                <th scope="col">{tr("batchScreen.text10")}</th>
+                <th scope="col">{tr("common.status")}</th>
+                <th scope="col">{tr("batchScreen.text11")}</th>
+                <th scope="col">{tr("batchScreen.text12")}</th>
+                <th scope="col">{tr("common.actions")}</th>
               </tr>
             </thead>
             <tbody>
               {jobs.length === 0 && (
                 <tr>
                   <td colSpan={5} className={styles.empty}>
-                    ジョブはありません。「ファイルを追加」から登録します。
+                    {tr("batchScreen.text13")}
                   </td>
                 </tr>
               )}
@@ -217,7 +217,7 @@ export function BatchScreen({
                       <div className={styles.meta}>{job.outputPath}</div>
                     )}
                     {job.attempts > 1 && (
-                      <div className={styles.meta}>試行 {job.attempts} 回</div>
+                      <div className={styles.meta}>{tr("batchScreen.text14", { attempts: job.attempts })}</div>
                     )}
                   </td>
                   <td>
@@ -253,7 +253,7 @@ export function BatchScreen({
                             })
                           }
                         >
-                          再試行
+                          {tr("batchScreen.text15")}
                         </Button>
                       )}
                       {(job.state === "needsInput" ||
@@ -270,7 +270,7 @@ export function BatchScreen({
                             });
                           }}
                         >
-                          入力を変更
+                          {tr("batchScreen.text16")}
                         </Button>
                       )}
                       {(job.state === "queued" ||
@@ -284,7 +284,7 @@ export function BatchScreen({
                             })
                           }
                         >
-                          取消
+                          {tr("common.cancelShort")}
                         </Button>
                       )}
                       {/* 待機・中断は、コアが先に取り消すよう求める。 */}
@@ -304,7 +304,7 @@ export function BatchScreen({
                               });
                             }}
                           >
-                            削除
+                            {tr("common.delete")}
                           </Button>
                         )}
                     </div>
@@ -315,13 +315,13 @@ export function BatchScreen({
           </table>
         </div>
         <p className={styles.note}>
-          各行は独立して処理され、1件のエラーで他のファイルは停止しません。
+          {tr("batchScreen.text17")}
         </p>
         {discarding && (
           <ConfirmDialog
-            title="認識の結果を捨てますか？"
-            body={`「${discarding.inputName}」の結果は、出力先に保存し終えたことを確かめられていません。一覧から外すと「再試行」で続きを行えなくなり、残してある一時ファイルも消えます。出力先に書けている成果物は消しません。`}
-            confirmLabel="捨てて一覧から外す"
+            title={tr("batchScreen.title")}
+            body={tr("batchScreen.body", { inputName: discarding.inputName })}
+            confirmLabel={tr("batchScreen.confirmLabel")}
             onConfirm={() => {
               setDiscarding(null);
               void onCommand({

@@ -5,6 +5,7 @@
 //! - [`apply_recognition`] は再認識の結果でそれらを一括で置き換える（正常完了時だけ呼ぶ）。
 //!   Chunk は前・対象・後の 3 つ（音声の無い側は作らない）に再構成し、ID は常に新規。
 
+use messages::tr;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -112,7 +113,7 @@ pub fn plan_recognition(
     if audio_frames == 0 || target.end().0 > audio_frames {
         return fail(
             ErrorKind::InvalidRange,
-            format!("再認識の対象が音声の範囲外です: {target}"),
+            tr!("domainRecognition.planRecognition", target = target),
         );
     }
     // 短い対象は音声の範囲内で広げる。
@@ -214,11 +215,14 @@ fn check_plan(document: &TranscriptDocument, plan: &RecognitionPlan) -> DomainRe
     if let Some(id) = plan.chunks.iter().find(|id| document.chunk(**id).is_none()) {
         return fail(
             ErrorKind::UnknownChunk,
-            format!("チャンクがありません: {id}"),
+            tr!("domainRecognition.checkPlan", id = id),
         );
     }
     if let Some(id) = plan.segments.iter().find(|id| !document.contains(**id)) {
-        return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+        return fail(
+            ErrorKind::UnknownSegment,
+            tr!("domainRecognition.checkPlan2", id = id),
+        );
     }
     Ok(())
 }

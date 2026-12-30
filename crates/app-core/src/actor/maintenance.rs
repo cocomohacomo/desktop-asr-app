@@ -6,6 +6,7 @@
 //!   強制終了で残った目印から、保存先のフォルダに残った一時ファイルを起動時に探す。
 //! - バックアップ: `backups/` に置く。周期の判定は 1 分ごとの合図で行い、作成は別スレッド。
 
+use messages::tr;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -197,9 +198,10 @@ impl Actor {
         };
         let mut events = match std::fs::create_dir_all(data_dir) {
             Ok(()) => self.open_app_db(data_dir, &data_dir.join(DATABASE), sealer),
-            Err(e) => self.core.attach_settings_failed(&format!(
-                "アプリ管理領域を作れません（{}）: {e}",
-                data_dir.display()
+            Err(e) => self.core.attach_settings_failed(&tr!(
+                "appActorMaintenance.attachDataDir",
+                data_dir = data_dir.display(),
+                e = e
             )),
         };
         self.maintenance.asr_dir = Some(data_dir.join(ASR_DIR));
@@ -265,7 +267,10 @@ impl Actor {
             Err(rejected) => return (rejected, Vec::new()),
         };
         let Some(store) = self.maintenance.store.clone() else {
-            let error = vdoc::VdocError::new(vdoc::VdocErrorKind::Io, "置き場がありません");
+            let error = vdoc::VdocError::new(
+                vdoc::VdocErrorKind::Io,
+                tr!("appActorMaintenance.startBackup"),
+            );
             let events = self.core.backup_finished(&Err(error), Vec::new());
             return (CommandResult::Accepted, events);
         };
@@ -292,7 +297,7 @@ impl Actor {
             Err(e) => {
                 let error = vdoc::VdocError::new(
                     vdoc::VdocErrorKind::Io,
-                    format!("バックアップを始められません: {e}"),
+                    tr!("appActorMaintenance.startBackup2", e = e),
                 );
                 let items = self.core.backup_state().items().to_vec();
                 events = self.core.backup_finished(&Err(error), items);
@@ -422,9 +427,9 @@ impl Actor {
                 let outcome = self.core.restore_revision(id, restored);
                 self.stop_after(outcome)
             }
-            Err(e) => unreadable(format!(
-                "保存履歴を読めません: {}。ファイルは変更していません。",
-                e.message
+            Err(e) => unreadable(tr!(
+                "appActorMaintenance.restoreRevision",
+                message = e.message
             )),
         }
     }
@@ -444,7 +449,7 @@ impl Actor {
             Err(rejected) => return (rejected, Vec::new()),
         };
         let Some(store) = self.maintenance.store.clone() else {
-            return unreadable("バックアップの置き場がありません。".into());
+            return unreadable(tr!("appActorMaintenance.restoreBackup").into());
         };
         self.maintenance.save_started(&target);
         let restored = store.restore(&info, &target);
@@ -452,9 +457,9 @@ impl Actor {
         let restored = match restored {
             Ok(restored) => restored,
             Err(e) => {
-                return unreadable(format!(
-                    "バックアップを復元できません: {}。復元先は変更していません。",
-                    e.message
+                return unreadable(tr!(
+                    "appActorMaintenance.restoreBackup2",
+                    message = e.message
                 ));
             }
         };
@@ -465,11 +470,8 @@ impl Actor {
                 level: NoticeLevel::Info,
                 code: "backupRestored".into(),
                 message: match &restored.kept {
-                    Some(kept) => format!(
-                        "バックアップから復元しました。置き換える前のファイルは {} に残しています。",
-                        kept.display()
-                    ),
-                    None => "バックアップから復元しました。".into(),
+                    Some(kept) => tr!("appActorMaintenance.restoreBackup3", kept = kept.display()),
+                    None => tr!("appActorMaintenance.restoreBackup4").into(),
                 },
             });
         }
@@ -486,16 +488,17 @@ impl Actor {
             return (rejection, Vec::new());
         }
         if let Some(problem) = &leftover.problem {
-            return unreadable(format!(
-                "検査に通らない一時ファイルは回収できません（{problem}）。ファイルは変更していません。"
+            return unreadable(tr!(
+                "appActorMaintenance.recoverLeftover",
+                problem = problem
             ));
         }
         let recovered = match vdoc::recover_leftover(&leftover.temp, &leftover.target) {
             Ok(path) => path,
             Err(e) => {
-                return unreadable(format!(
-                    "回収できません: {}。ファイルは変更していません。",
-                    e.message
+                return unreadable(tr!(
+                    "appActorMaintenance.recoverLeftover2",
+                    message = e.message
                 ));
             }
         };
@@ -506,15 +509,15 @@ impl Actor {
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "leftoverRecovered".into(),
-            message: format!(
-                "保存の途中だったファイルを {} として回収しました{}。元の {} は変更していません。",
-                recovered.display(),
-                if opened {
+            message: tr!(
+                "appActorMaintenance.recoverLeftover4",
+                recovered = recovered.display(),
+                tr = if opened {
                     ""
                 } else {
-                    "（開けませんでした）"
+                    tr!("appActorMaintenance.recoverLeftover3")
                 },
-                leftover.target.display()
+                target = leftover.target.display()
             ),
         });
         (result, events)

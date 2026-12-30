@@ -19,6 +19,7 @@ import type {
 } from "./Backend.ts";
 import { channelSubscription } from "./channelSubscription.ts";
 import { sharedSubscription } from "./sharedSubscription.ts";
+import { tr } from "../i18n.ts";
 
 /** コアの知らせを受け取れなくなったときに画面へ出す知らせ。 */
 export const SUBSCRIPTION_FAILED: CoreEvent = {
@@ -26,7 +27,7 @@ export const SUBSCRIPTION_FAILED: CoreEvent = {
   level: "error",
   code: "subscriptionFailed",
   message:
-    "コアからの知らせを受け取れません。表示が古いままの可能性があります。保存してからアプリを再起動してください。",
+    tr("tauriBackend.subscriptionFailedMessage"),
 };
 
 export function createTauriBackend(): Backend {

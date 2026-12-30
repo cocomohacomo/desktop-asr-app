@@ -10,6 +10,7 @@
 //!   違う・無いときは新しい未保存のプロジェクトとして開く（元の .vdoc は上書きしない）。
 //!   記録は復旧したものを保存した後に片付ける（自動では消さない）。
 
+use messages::tr;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -224,14 +225,14 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     // must describe one complete generation before the writer reports success.
     let reopened = inspect(path)?;
     if reopened.seq != meta_value.seq || reopened.project_id != meta_value.project_id {
-        return Err("再度開いた編集の記録が書き込んだ世代と一致しません。".into());
+        return Err(tr!("appEditJournal.write").into());
     }
     fault::point("edit_journal.primary_reopen_verification")?;
     match saved.durability {
         // Unix はディレクトリの同期を確かめられる。失敗は書けなかったものとして扱う。
-        vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => Err(format!(
-            "記録の置き換えを永続化できたか確かめられません: {reason}"
-        )),
+        vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => {
+            Err(tr!("appEditJournal.write2", reason = reason))
+        }
         // それ以外の OS は標準の手段でディレクトリを同期できない（rename の置き換えまでが
         // 保証の範囲。基本仕様 16.26.3）。
         _ => Ok(()),
@@ -265,7 +266,7 @@ fn create_temp_file(target: &Path) -> Result<(PathBuf, File), String> {
             Err(error) => return Err(error.to_string()),
         }
     }
-    Err("一時ファイル名を確保できません。".into())
+    Err(tr!("appEditJournal.createTempFile").into())
 }
 
 fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
@@ -358,7 +359,7 @@ fn sync_parent(path: &Path) -> Result<(), String> {
             .unwrap_or_else(|| Path::new("."));
         File::open(parent)
             .and_then(|dir| dir.sync_all())
-            .map_err(|error| format!("親ディレクトリを永続化できません: {error}"))
+            .map_err(|error| tr!("appEditJournal.syncParent", error = error))
     }
     #[cfg(not(unix))]
     {

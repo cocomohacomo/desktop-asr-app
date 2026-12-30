@@ -1,5 +1,6 @@
 //! アクターの認識（開始の保存、供給スレッド、終了の記録と保存、イベントのジャーナル）。
 
+use messages::tr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,7 +66,7 @@ impl Actor {
         journal_events: bool,
     ) -> (CommandResult, Vec<CoreEvent>) {
         let Some(recognizer) = self.services.recognizer.clone() else {
-            return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
+            return unavailable(tr!("appActorRecognition.startRecognition"));
         };
         let durable_start = journal_events && self.services.engines.is_some();
         let target = match self.recognition_start_target(durable_start) {
@@ -158,7 +159,7 @@ impl Actor {
                 core.start_text_recognition().ok_or_else(|| {
                     CommandResult::rejected(
                         RejectCode::NoTargetSegment,
-                        "再認識する発話がありません。",
+                        tr!("appActorRecognition.continueTextRecognition"),
                     )
                 })
             },
@@ -181,25 +182,28 @@ impl Actor {
         let Some(path) = project.path().map(Path::to_path_buf) else {
             return Err(CommandResult::rejected(
                 RejectCode::SaveLocationRequired,
-                "認識を開始する前にプロジェクトを .vdoc として保存してください。",
+                tr!("appActorRecognition.recognitionStartTarget"),
             ));
         };
         if let Some(reason) = self.core.read_only() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                format!("読み取り専用プロジェクトでは耐久認識を開始できません: {reason}"),
+                tr!(
+                    "appActorRecognition.recognitionStartTarget2",
+                    reason = reason
+                ),
             ));
         }
         if project.is_saving() {
             return Err(CommandResult::rejected(
                 RejectCode::Saving,
-                "保存中は認識を開始できません。",
+                tr!("appActorRecognition.recognitionStartTarget3"),
             ));
         }
         let Some(revision) = project.base_revision() else {
             return Err(CommandResult::rejected(
                 RejectCode::SaveLocationRequired,
-                "保存済みの文書 Revision がありません。先に .vdoc を保存してください。",
+                tr!("appActorRecognition.recognitionStartTarget4"),
             ));
         };
         Ok(Some(RecognitionStartTarget {
@@ -208,6 +212,7 @@ impl Actor {
         }))
     }
 
+    #[allow(clippy::too_many_lines)] // 文言の引数を改行して書く分だけ長い
     fn begin_durable_recognition_start(
         &mut self,
         job: crate::recognition::ActiveJob,
@@ -233,7 +238,7 @@ impl Actor {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(active) = active.as_ref().filter(|active| active.job == job.id) else {
-                let reason = "認識ジャーナルの開始情報を確認できません。".to_owned();
+                let reason = tr!("appActorRecognition.beginDurableRecognitionStart").to_owned();
                 drop(active);
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
@@ -248,7 +253,10 @@ impl Actor {
         let content_epoch = match self.core.ensure_content_epoch() {
             Ok(epoch) => epoch,
             Err(error) => {
-                let reason = format!("認識の内容世代を確認できません: {error}");
+                let reason = tr!(
+                    "appActorRecognition.beginDurableRecognitionStart2",
+                    error = error
+                );
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
                 return (
@@ -272,7 +280,10 @@ impl Actor {
         let binding = match binding {
             Ok(binding) => binding,
             Err(error) => {
-                let reason = format!("認識の復旧情報を構築できません: {error}");
+                let reason = tr!(
+                    "appActorRecognition.beginDurableRecognitionStart3",
+                    error = error
+                );
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
                 return (
@@ -282,7 +293,10 @@ impl Actor {
             }
         };
         if let Err(error) = self.core.upsert_journal_recovery_binding(binding) {
-            let reason = format!("認識の復旧情報を登録できません: {error}");
+            let reason = tr!(
+                "appActorRecognition.beginDurableRecognitionStart4",
+                error = error
+            );
             self.close_event_journal(job.id);
             events.extend(self.core.finish_job(job.id, Some(reason.clone())));
             return (
@@ -312,7 +326,7 @@ impl Actor {
         if !matches!(result, CommandResult::Accepted) {
             events.extend(self.abort_pending_recognition_start(
                 token,
-                "認識開始前の保存を開始できませんでした。",
+                tr!("appActorRecognition.beginDurableRecognitionStart5"),
             ));
             return (result, events);
         }
@@ -414,10 +428,7 @@ impl Actor {
             if saved {
                 return self.core.finish_job(
                     pending.job,
-                    Some(
-                        "保存完了時に認識開始対象が変わっていたため、認識は開始していません。"
-                            .into(),
-                    ),
+                    Some(tr!("appActorRecognition.finishPendingRecognitionStart").into()),
                 );
             }
             // 認識の失敗ではなく保存の失敗。認識設定ではなく保存先を見直すよう案内する。
@@ -425,8 +436,7 @@ impl Actor {
             events.push(CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,
                 code: "asrStartNotSaved".into(),
-                message: "文字起こしを始める前の保存を確かめられなかったため、始めていません。"
-                    .into(),
+                message: tr!("appActorRecognition.finishPendingRecognitionStart2").into(),
             });
             return events;
         }
@@ -491,7 +501,7 @@ impl Actor {
                     );
                     if signal_for_worker.failed.load(Ordering::Acquire) {
                         let _ = recognizer.finish();
-                        Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
+                        Err(tr!("appActorRecognition.spawnRecognitionFeeder").into())
                     } else {
                         result
                     }
@@ -610,7 +620,7 @@ impl Actor {
                 return Ok(None);
             };
             if session.job != job {
-                return Err("終了対象の認識 Job と耐久ジャーナルが一致しません。".into());
+                return Err(tr!("appActorRecognition.appendTerminalRecord").into());
             }
             (
                 session.journal_id.clone(),
@@ -623,7 +633,7 @@ impl Actor {
             .core
             .project_state()
             .journal_recovery_bindings()
-            .map_err(|error| format!("認識の復旧情報を読み取れません: {error}"))?
+            .map_err(|error| tr!("appActorRecognition.appendTerminalRecord2", error = error))?
             .into_iter()
             .find(|binding| {
                 binding.journal_id == identity.0
@@ -633,7 +643,7 @@ impl Actor {
                     && binding.lifecycle == vdoc::RecoveryLifecycle::Active
                     && binding.terminal_sequence.is_none()
             })
-            .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
+            .ok_or_else(|| tr!("appActorRecognition.appendTerminalRecord3").to_owned())?;
 
         // The callback shares this mutex. Closing acceptance under the same lock
         // waits for any in-flight append and prevents a new append between drain and
@@ -645,14 +655,14 @@ impl Actor {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(session) = active.as_mut() else {
-                return Err("終了境界を書き込む認識ジャーナルがありません。".into());
+                return Err(tr!("appActorRecognition.appendTerminalRecord4").into());
             };
             if session.job != job
                 || session.journal_id != identity.0
                 || session.generation != identity.1
                 || session.session_id != identity.2
             {
-                return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
+                return Err(tr!("appActorRecognition.appendTerminalRecord5").into());
             }
             session.stop_accepting_events();
         }
@@ -666,18 +676,18 @@ impl Actor {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(session) = active.as_mut() else {
-                return Err("終了境界を書き込む認識ジャーナルがありません。".into());
+                return Err(tr!("appActorRecognition.appendTerminalRecord4").into());
             };
             if session.job != job
                 || session.journal_id != identity.0
                 || session.generation != identity.1
                 || session.session_id != identity.2
             {
-                return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
+                return Err(tr!("appActorRecognition.appendTerminalRecord5").into());
             }
             session.append_terminal().map_err(|error| {
                 session.fail();
-                format!("認識ジャーナルの終了境界を永続化できません: {error}")
+                tr!("appActorRecognition.appendTerminalRecord6", error = error)
             })?
         };
 
@@ -712,14 +722,14 @@ impl Actor {
             Err(error) => {
                 return self.rollback_pending_recognition_terminal_with_error(
                     token,
-                    format!("認識の復旧情報を読み取れません: {error}"),
+                    tr!("appActorRecognition.appendTerminalRecord2", error = error),
                 );
             }
         };
         let Some(binding) = binding else {
             return self.rollback_pending_recognition_terminal_with_error(
                 token,
-                "終了対象のActive Recovery Bindingがありません。",
+                tr!("appActorRecognition.appendTerminalRecord3"),
             );
         };
         // Clone the validated Active binding so immutable ownership metadata,
@@ -730,7 +740,10 @@ impl Actor {
         if let Err(error) = self.core.upsert_journal_recovery_binding(completed) {
             return self.rollback_pending_recognition_terminal_with_error(
                 token,
-                format!("終了時の復旧情報を更新できません: {error}"),
+                tr!(
+                    "appActorRecognition.startPendingRecognitionTerminalSave",
+                    error = error
+                ),
             );
         }
         if let Some(pending) = self.pending_terminal.as_mut() {
@@ -759,7 +772,10 @@ impl Actor {
         events.push(CoreEvent::Notice {
             level: contract::NoticeLevel::Error,
             code: "asrFailed".into(),
-            message: format!("{reason}。Active の復旧情報とジャーナルを保持しています。"),
+            message: tr!(
+                "appActorRecognition.rollbackPendingRecognitionTerminalWithError",
+                reason = reason
+            ),
         });
         events
     }
@@ -812,27 +828,30 @@ impl Actor {
             return vec![CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,
                 code: "asrFailed".into(),
-                message: "終了境界はジャーナルへ記録しましたが、終了状態はまだ .vdoc に反映していません。Active の復旧情報とジャーナルを保持しています。".into(),
+                message: tr!("appActorRecognition.rollbackPendingRecognitionTerminalState").into(),
             }];
         }
-        match self.core.rollback_journal_recovery_binding(
-            &pending.journal_id,
-            pending.terminal_sequence,
-        ) {
+        match self
+            .core
+            .rollback_journal_recovery_binding(&pending.journal_id, pending.terminal_sequence)
+        {
             Ok(true) => vec![CoreEvent::Notice {
                 level: contract::NoticeLevel::Warning,
                 code: "asrFailed".into(),
-                message: "認識の終了境界は保存しましたが、終了状態を .vdoc に永続化できませんでした。復旧情報を Active に戻し、ジャーナルを保持しています。".into(),
+                message: tr!("appActorRecognition.rollbackPendingRecognitionTerminalState2").into(),
             }],
             Ok(false) => vec![CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,
                 code: "asrFailed".into(),
-                message: "認識終了状態の永続化を確認できず、Active 状態へ戻せませんでした。ジャーナルを保持して手動確認が必要です。".into(),
+                message: tr!("appActorRecognition.rollbackPendingRecognitionTerminalState3").into(),
             }],
             Err(error) => vec![CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,
                 code: "asrFailed".into(),
-                message: format!("認識終了状態を Active に戻せません。ジャーナルを保持しています: {error}"),
+                message: tr!(
+                    "appActorRecognition.rollbackPendingRecognitionTerminalState4",
+                    error = error
+                ),
             }],
         }
     }
@@ -852,7 +871,7 @@ impl Actor {
                     job.id == session.job && job.generation.0 == session.generation
                 }) {
                     session.fail();
-                    return Err("認識イベントジャーナルの Job / generation が Core の実行中 Job と一致しません。".into());
+                    return Err(tr!("appActorRecognition.drainActiveEventJournal").into());
                 }
                 let applied = self
                     .core
@@ -876,7 +895,7 @@ impl Actor {
             };
             let Some(event) = record.event else {
                 self.fail_event_journal(job);
-                return Err("認識ジョブの終了境界がイベント適用前に現れました。".into());
+                return Err(tr!("appActorRecognition.drainActiveEventJournal2").into());
             };
             let applied = self.core.apply_journaled_event(
                 &journal_id,
@@ -910,17 +929,17 @@ impl Actor {
         generation: u64,
         signal: engine::JournalFailureSignal,
     ) -> Result<(), String> {
-        let asr_dir = self.maintenance.asr_dir().ok_or_else(|| {
-            "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
-                .to_owned()
-        })?;
+        let asr_dir = self
+            .maintenance
+            .asr_dir()
+            .ok_or_else(|| tr!("appActorRecognition.openEventJournal").to_owned())?;
         let mut active = self
             .engine
             .journal
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if active.is_some() {
-            return Err("前の認識ジャーナルが閉じられていません。".into());
+            return Err(tr!("appActorRecognition.openEventJournal2").into());
         }
         let project_id = self.core.project_state().project_id().to_string();
         let journal = engine::ActiveJournal::open(
@@ -931,7 +950,7 @@ impl Actor {
             self.engine.generation(),
             signal,
         )
-        .map_err(|error| format!("認識イベントの保全領域を開けません: {error}"))?;
+        .map_err(|error| tr!("appActorRecognition.openEventJournal3", error = error))?;
         *active = Some(journal);
         Ok(())
     }
@@ -984,7 +1003,7 @@ pub(super) fn guarded<T>(
 ) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
         let _ = sender.send(Message::EnginePanicked(generation));
-        Err("音声認識エンジンが異常終了しました。".into())
+        Err(tr!("appActorRecognition.guarded").into())
     })
 }
 

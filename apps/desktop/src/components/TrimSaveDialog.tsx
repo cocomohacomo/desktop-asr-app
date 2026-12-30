@@ -1,6 +1,7 @@
 import type { DocumentView } from "@desktop-asr/contract";
 import { trimSummary } from "../app/trim.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { tr } from "../i18n.ts";
 
 /** 保存する理由。`continue` は、文字起こし・書き出しの前に保存する。 */
 export type TrimSavePurpose = "save" | "saveAs" | "continue";
@@ -18,24 +19,24 @@ export function TrimSaveDialog({
   const cuts = new Set(document.trim?.discarded.map((part) => part.segmentId)).size;
   return (
     <ConfirmDialog
-      title="切り取った音声を廃棄して保存しますか？"
+      title={tr("trimSaveDialog.title")}
       body={
-        (purpose === "continue" ? "続けるには、切り取りを保存する必要があります。\n" : "") +
-        "保存すると、切り取った所は元に戻せません。"
+        (purpose === "continue" ? tr("trimSaveDialog.body") : "") +
+        tr("trimSaveDialog.body2")
       }
       details={[
-        { label: "音声", text: `${trimSummary(document) ?? ""}を廃棄` },
-        { label: "本文", text: cuts > 0 ? `発話 ${cuts} 件の全部か一部が消える` : "変わらない" },
+        { label: tr("common.audio"), text: tr("trimSaveDialog.text", { trimSummary: trimSummary(document) ?? "" }) },
+        { label: tr("common.body"), text: cuts > 0 ? tr("trimSaveDialog.text2", { cuts }) : tr("trimSaveDialog.text3") },
         {
-          label: "以前の版",
+          label: tr("trimSaveDialog.label"),
           text:
             purpose === "saveAs"
-              ? "元の文書のファイルは切り取る前のまま残る"
-              : "この文書の保存履歴とバックアップも消える",
+              ? tr("trimSaveDialog.text4")
+              : tr("trimSaveDialog.text5"),
         },
-        { label: "元の音声", text: "取り込んだ元の音声ファイルは残る" },
+        { label: tr("trimSaveDialog.label2"), text: tr("trimSaveDialog.text6") },
       ]}
-      confirmLabel={purpose === "saveAs" ? "保存先を選ぶ" : "廃棄して保存"}
+      confirmLabel={purpose === "saveAs" ? tr("trimSaveDialog.confirmLabel") : tr("trimSaveDialog.confirmLabel2")}
       onCancel={() => onClose(false)}
       onConfirm={() => onClose(true)}
     />

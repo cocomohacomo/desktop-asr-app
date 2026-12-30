@@ -14,6 +14,7 @@
 //! それ以降は復旧で捨てる。書き込みに失敗したときは、書きかけのブロックを切り詰め、
 //! 失敗した音声はメモリに残して次の永続化で再試行する（取得済み音声を失わない, AT-003）。
 
+use messages::tr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -94,7 +95,7 @@ impl JournalWriter<File> {
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(|e| AudioError::io("録音ファイルを作れません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioJournal.create"), &e))?;
         // The path was created exclusively by this call. If writing or syncing the
         // header fails, remove the incomplete file so a later emergency-spill retry can
         // create a fresh journal at the same deterministic path.
@@ -117,10 +118,10 @@ impl JournalWriter<File> {
             .read(true)
             .write(true)
             .open(path)
-            .map_err(|e| AudioError::io("録音ファイルを開けません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioJournal.openAppend"), &e))?;
         let len = file
             .metadata()
-            .map_err(|e| AudioError::io("録音ファイルを調べられません", &e))?
+            .map_err(|e| AudioError::io(tr!("audioJournal.openAppend2"), &e))?
             .len();
         Ok(Self {
             storage: file,
@@ -146,30 +147,28 @@ pub fn merge_part<S: Storage>(
     // Do not treat a damaged/truncated tail as clean EOF. Preserve the part and
     // report the damage; after the valid prefix is repaired, a later retry can
     // merge that prefix idempotently without silently deleting the source.
-    let file = File::open(part).map_err(|e| AudioError::io("退避した録音を開けません", &e))?;
+    let file = File::open(part).map_err(|e| AudioError::io(tr!("audioJournal.mergePart"), &e))?;
     let mut reader = JournalReader::new(io::BufReader::new(file))?;
     if reader.format() != main.format {
-        return Err(AudioError::Format(
-            "退避した録音の形式が合いません。".into(),
-        ));
+        return Err(AudioError::Format(tr!("audioJournal.mergePart2").into()));
     }
     if start > main.persisted_frames {
-        return Err(AudioError::Format(format!(
-            "退避した録音の位置（{start}）が録音ファイルの終わり（{}）と続いていません。",
-            main.persisted_frames
+        return Err(AudioError::Format(tr!(
+            "audioJournal.mergePart3",
+            start = start,
+            persisted_frames = main.persisted_frames
         )));
     }
     let channels = usize::from(main.format.channels);
     // When a spill overlaps already-persisted audio, compare the actual PCM bytes
     // before skipping it. Matching frame counts alone cannot prove idempotency.
     let mut existing = if start < main.persisted_frames {
-        let main_path = main.path.as_ref().ok_or_else(|| {
-            AudioError::Format(
-                "重複区間の音声を照合できないため、退避録音を統合できません。".into(),
-            )
-        })?;
+        let main_path = main
+            .path
+            .as_ref()
+            .ok_or_else(|| AudioError::Format(tr!("audioJournal.mergePart4").into()))?;
         let file = File::open(main_path)
-            .map_err(|e| AudioError::io("録音ファイルを照合用に開けません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioJournal.mergePart5"), &e))?;
         Some(ExistingPcmCursor::new(
             JournalReader::new(io::BufReader::new(file))?,
             channels,
@@ -181,10 +180,10 @@ pub fn merge_part<S: Storage>(
     let mut position = start;
     while let Some(block) = reader.next_block()? {
         let block_frames = u64::try_from(block.len() / channels)
-            .map_err(|_| AudioError::Format("退避した録音の長さが不正です。".into()))?;
+            .map_err(|_| AudioError::Format(tr!("audioJournal.mergePart6").into()))?;
         let end = position
             .checked_add(block_frames)
-            .ok_or_else(|| AudioError::Format("退避した録音の位置が上限を超えています。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioJournal.mergePart7").into()))?;
         // Only compare against audio that existed before this merge began. Frames
         // appended earlier in this same pass are already covered by the source block.
         let have = existing_frames;
@@ -198,7 +197,7 @@ pub fn merge_part<S: Storage>(
                 let overlap_samples = usize::try_from(overlap_frames)
                     .ok()
                     .and_then(|frames| frames.checked_mul(channels))
-                    .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
+                    .ok_or_else(|| AudioError::Format(tr!("audioJournal.mergePart8").into()))?;
                 cursor.consume(Some(&block[..overlap_samples]), overlap_frames)?;
             }
         }
@@ -208,7 +207,7 @@ pub fn merge_part<S: Storage>(
                 .ok()
                 .and_then(|frames| frames.checked_mul(channels))
                 .filter(|&samples| samples <= block.len())
-                .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
+                .ok_or_else(|| AudioError::Format(tr!("audioJournal.mergePart8").into()))?;
             main.append(&block[skip..]);
             if let Err(e) = main.persist() {
                 main.pending.clear();
@@ -218,9 +217,7 @@ pub fn merge_part<S: Storage>(
         position = end;
     }
     if reader.has_damaged_tail() {
-        return Err(AudioError::Format(
-            "退避した録音の末尾が破損しているため、退避ファイルを保持しました。".into(),
-        ));
+        return Err(AudioError::Format(tr!("audioJournal.mergePart9").into()));
     }
     Ok(())
 }
@@ -230,7 +227,8 @@ pub fn merge_part<S: Storage>(
 /// 退避を消してよいのは、これが `Ok(true)` を返したときだけ。
 pub fn part_is_merged(main: &Path, part: &Path, start: u64) -> Result<bool, AudioError> {
     let open = |path: &Path| -> Result<JournalReader<io::BufReader<File>>, AudioError> {
-        let file = File::open(path).map_err(|e| AudioError::io("録音を照合用に開けません", &e))?;
+        let file =
+            File::open(path).map_err(|e| AudioError::io(tr!("audioJournal.partIsMerged"), &e))?;
         JournalReader::new(io::BufReader::new(file))
     };
     let mut part_reader = open(part)?;
@@ -245,7 +243,7 @@ pub fn part_is_merged(main: &Path, part: &Path, start: u64) -> Result<bool, Audi
     }
     while let Some(block) = part_reader.next_block()? {
         let frames = u64::try_from(block.len() / channels)
-            .map_err(|_| AudioError::Format("退避した録音の長さが不正です。".into()))?;
+            .map_err(|_| AudioError::Format(tr!("audioJournal.mergePart6").into()))?;
         if cursor.consume(Some(&block), frames).is_err() {
             return Ok(false);
         }
@@ -278,17 +276,18 @@ impl<R: Read> ExistingPcmCursor<R> {
         let sample_count = usize::try_from(frames)
             .ok()
             .and_then(|count| count.checked_mul(self.channels))
-            .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioJournal.mergePart8").into()))?;
         if expected.is_some_and(|samples| samples.len() != sample_count) {
-            return Err(AudioError::Format("重複区間の長さが一致しません。".into()));
+            return Err(AudioError::Format(tr!("audioJournal.consume").into()));
         }
 
         let mut consumed = 0usize;
         while consumed < sample_count {
             if self.offset == self.block.len() {
-                self.block = self.reader.next_block()?.ok_or_else(|| {
-                    AudioError::Format("録音本体の重複区間が途中で終わっています。".into())
-                })?;
+                self.block = self
+                    .reader
+                    .next_block()?
+                    .ok_or_else(|| AudioError::Format(tr!("audioJournal.consume2").into()))?;
                 self.offset = 0;
             }
             let count = (sample_count - consumed).min(self.block.len() - self.offset);
@@ -300,10 +299,7 @@ impl<R: Read> ExistingPcmCursor<R> {
                     .zip(wanted)
                     .any(|(left, right)| left.to_bits() != right.to_bits())
                 {
-                    return Err(AudioError::Format(
-                        "退避録音の重複区間が既存の録音内容と一致しません。原本を保持しました。"
-                            .into(),
-                    ));
+                    return Err(AudioError::Format(tr!("audioJournal.consume3").into()));
                 }
             }
             self.offset += count;
@@ -321,13 +317,13 @@ impl<S: Storage> JournalWriter<S> {
         created_ms: u64,
     ) -> Result<Self, AudioError> {
         if format.sample_rate == 0 || format.channels == 0 || format.channels > MAX_CHANNELS {
-            return Err(AudioError::Format("録音形式が不正です。".into()));
+            return Err(AudioError::Format(tr!("audioJournal.withStorage").into()));
         }
         let header = encode_header(format, created_ms);
         storage
             .write_at(0, &header)
             .and_then(|()| storage.sync())
-            .map_err(|e| AudioError::io("録音ファイルへ書けません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioJournal.withStorage2"), &e))?;
         Ok(Self {
             storage,
             format,
@@ -423,9 +419,11 @@ impl<S: Storage> JournalWriter<S> {
                 let failure = IoFailure::from_io(&e);
                 self.failure = Some(failure.clone());
                 let message = match repair {
-                    Ok(()) => format!("録音を保存できません: {e}"),
-                    Err(truncate_error) => format!(
-                        "録音の書き込みに失敗し（{e}）、書きかけ部分の切り詰めにも失敗しました（{truncate_error}）。未保存音声は保持しています。"
+                    Ok(()) => tr!("audioJournal.persist", e = e),
+                    Err(truncate_error) => tr!(
+                        "audioJournal.persist2",
+                        e = e,
+                        truncate_error = truncate_error
                     ),
                 };
                 return Err(AudioError::Io { failure, message });
@@ -481,7 +479,7 @@ pub fn recover(path: &Path) -> Result<Recovered, AudioError> {
         .read(true)
         .write(true)
         .open(path)
-        .map_err(|e| AudioError::io("録音ファイルを開けません", &e))?;
+        .map_err(|e| AudioError::io(tr!("audioJournal.openAppend"), &e))?;
     let mut reader = JournalReader::new(&mut file)?;
     while reader.next_block()?.is_some() {}
     let (format, created_ms, frames, blocks, valid_len) = (
@@ -493,12 +491,12 @@ pub fn recover(path: &Path) -> Result<Recovered, AudioError> {
     );
     let total = file
         .metadata()
-        .map_err(|e| AudioError::io("録音ファイルを調べられません", &e))?
+        .map_err(|e| AudioError::io(tr!("audioJournal.openAppend2"), &e))?
         .len();
     if total > valid_len {
         file.set_len(valid_len)
             .and_then(|()| file.sync_all())
-            .map_err(|e| AudioError::io("録音ファイルを修復できません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioJournal.recover"), &e))?;
     }
     Ok(Recovered {
         format,
@@ -527,9 +525,9 @@ impl<R: Read> JournalReader<R> {
         let mut header = [0u8; HEADER_SIZE];
         inner.read_exact(&mut header).map_err(|e| {
             if e.kind() == io::ErrorKind::UnexpectedEof {
-                AudioError::Format("録音ファイルのヘッダーがありません。".into())
+                AudioError::Format(tr!("audioJournal.journalReaderNew").into())
             } else {
-                AudioError::io("録音ファイルを読めません", &e)
+                AudioError::io(tr!("audioJournal.journalReaderNew2"), &e)
             }
         })?;
         let (format, created_ms) = decode_header(&header)?;
@@ -575,14 +573,17 @@ impl<R: Read> JournalReader<R> {
         match self.inner.read(&mut head[..1]) {
             Ok(0) => return Ok(None),
             Ok(_) => {}
-            Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
+            Err(e) => return Err(AudioError::io(tr!("audioJournal.journalReaderNew2"), &e)),
         }
         if let Err(error) = self.inner.read_exact(&mut head[1..]) {
             if error.kind() == io::ErrorKind::UnexpectedEof {
                 self.damaged_tail = true;
                 return Ok(None);
             }
-            return Err(AudioError::io("録音ファイルを読めません", &error));
+            return Err(AudioError::io(
+                tr!("audioJournal.journalReaderNew2"),
+                &error,
+            ));
         }
         if &head[..4] != BLOCK_MAGIC {
             self.damaged_tail = true;
@@ -617,7 +618,7 @@ impl<R: Read> JournalReader<R> {
                 self.damaged_tail = true;
                 return Ok(None);
             }
-            Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
+            Err(e) => return Err(AudioError::io(tr!("audioJournal.journalReaderNew2"), &e)),
         }
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&head[4..16]);
@@ -650,12 +651,12 @@ pub(crate) struct BlockIndex {
 pub(crate) fn index_blocks(
     file: &mut File,
 ) -> Result<(JournalFormat, Vec<BlockIndex>), AudioError> {
-    let io = |e: &io::Error| AudioError::io("録音ファイルを読めません", e);
+    let io = |e: &io::Error| AudioError::io(tr!("audioJournal.journalReaderNew2"), e);
     let length = file.metadata().map_err(|e| io(&e))?.len();
     file.seek(SeekFrom::Start(0)).map_err(|e| io(&e))?;
     let mut header = [0u8; HEADER_SIZE];
     file.read_exact(&mut header)
-        .map_err(|_| AudioError::Format("録音ファイルのヘッダーがありません。".into()))?;
+        .map_err(|_| AudioError::Format(tr!("audioJournal.journalReaderNew").into()))?;
     let (format, _) = decode_header(&header)?;
     let frame_bytes = u64::from(format.channels) * 4;
     let mut blocks = Vec::new();
@@ -675,7 +676,7 @@ pub(crate) fn index_blocks(
         let crc = u32::from_le_bytes([head[16], head[17], head[18], head[19]]);
         let body = u64::from(frames)
             .checked_mul(frame_bytes)
-            .ok_or_else(|| AudioError::Format("録音ブロックの長さが不正です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioJournal.indexBlocks").into()))?;
         let body_offset = offset + BLOCK_HEADER_LEN as u64;
         if frames == 0
             || frames > MAX_BLOCK_FRAMES
@@ -703,13 +704,13 @@ pub(crate) fn read_block_at(
     block: &BlockIndex,
     format: JournalFormat,
 ) -> Result<Vec<f32>, AudioError> {
-    let io = |e: &io::Error| AudioError::io("録音ファイルを読めません", e);
+    let io = |e: &io::Error| AudioError::io(tr!("audioJournal.journalReaderNew2"), e);
     let len = usize::try_from(block.frames)
         .ok()
         .and_then(|frames| frames.checked_mul(usize::from(format.channels)))
         .and_then(|samples| samples.checked_mul(4))
         .filter(|len| *len <= MAX_BLOCK_BYTES)
-        .ok_or_else(|| AudioError::Format("録音ブロックの長さが不正です。".into()))?;
+        .ok_or_else(|| AudioError::Format(tr!("audioJournal.indexBlocks").into()))?;
     let mut body = vec![0u8; len];
     file.seek(SeekFrom::Start(block.offset))
         .map_err(|e| io(&e))?;
@@ -719,9 +720,9 @@ pub(crate) fn read_block_at(
     hasher.update(&block.first_frame.to_le_bytes());
     hasher.update(&body);
     if hasher.finalize() != block.crc {
-        return Err(AudioError::Format(format!(
-            "録音ファイルが壊れています（{} フレーム目から）。",
-            block.first_frame
+        return Err(AudioError::Format(tr!(
+            "audioJournal.readBlockAt",
+            first_frame = block.first_frame
         )));
     }
     Ok(body
@@ -743,23 +744,27 @@ fn encode_header(format: JournalFormat, created_ms: u64) -> [u8; HEADER_SIZE] {
 }
 
 fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioError> {
-    let bad = |m: &str| AudioError::Format(format!("録音ファイルではありません（{m}）。"));
+    let bad = |m: &str| AudioError::Format(tr!("audioJournal.decodeHeader", m = m));
     if &h[..8] != MAGIC {
-        return Err(bad("識別子"));
+        return Err(bad(tr!("audioJournal.decodeHeader2")));
     }
     let crc = u32::from_le_bytes([h[28], h[29], h[30], h[31]]);
     if crc32fast::hash(&h[..28]) != crc {
-        return Err(bad("ヘッダーの破損"));
+        return Err(bad(tr!("audioJournal.decodeHeader3")));
     }
     let version = u16::from_le_bytes([h[8], h[9]]);
     if version != VERSION {
-        return Err(bad("未対応の版"));
+        return Err(bad(tr!("audioJournal.decodeHeader4")));
     }
     let channels = u16::from_le_bytes([h[10], h[11]]);
     let sample_rate = u32::from_le_bytes([h[12], h[13], h[14], h[15]]);
-    let created_ms = u64::from_le_bytes(h[16..24].try_into().map_err(|_| bad("長さ"))?);
+    let created_ms = u64::from_le_bytes(
+        h[16..24]
+            .try_into()
+            .map_err(|_| bad(tr!("audioJournal.decodeHeader5")))?,
+    );
     if channels == 0 || channels > MAX_CHANNELS || sample_rate == 0 {
-        return Err(bad("形式"));
+        return Err(bad(tr!("audioJournal.decodeHeader6")));
     }
     Ok((
         JournalFormat {

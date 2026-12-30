@@ -15,6 +15,7 @@ import {
 } from "./transcriptExport.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import { tr } from "../i18n.ts";
 
 /** 書き出し先を選ぶ（書き込める Backend のとき）。 */
 export type AskExportPath = (
@@ -52,20 +53,20 @@ export function exportCommands({
       if (!path) return;
       try {
         await backend.writeFile(path, data);
-        session.notify(`${what}を書き出しました: ${path}`);
+        session.notify(tr("exportCommands.writeOutNotify", { what, path }));
       } catch {
-        session.notify("書き出せませんでした", "error");
+        session.notify(tr("exportCommands.writeOutNotify2"), "error");
       }
       return;
     }
     downloadBytes(fileName, data, file.mime);
-    session.notify(`${what}をダウンロードしました: ${fileName}`);
+    session.notify(tr("exportCommands.writeOutNotify3", { what, fileName }));
   };
 
   const exportHistoryCsv = (records: ChangeRecordView[]) => {
-    const title = (session.project?.name ?? "無題").replace(/\.vdoc$/i, "");
+    const title = (session.project?.name ?? tr("common.untitled")).replace(/\.vdoc$/i, "");
     const data = new TextEncoder().encode(toChangeCsv(records));
-    return writeOut("変更履歴", `${title}_変更履歴.csv`, data, {
+    return writeOut(tr("common.changeHistory"), tr("exportCommands.exportHistoryCsvWriteOut", { title }), data, {
       label: "CSV",
       ext: "csv",
       mime: "text/csv",
@@ -77,7 +78,7 @@ export function exportCommands({
     const doc = await currentDocument();
     if (!doc) return;
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
-    const title = session.project?.name ?? "無題";
+    const title = session.project?.name ?? tr("common.untitled");
     const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
     if (isAudioFormat(format)) {
       // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
@@ -100,7 +101,7 @@ export function exportCommands({
   const copyText = (text: string, copied: string) => {
     void navigator.clipboard?.writeText(text).then(
       () => session.notify(copied),
-      () => session.notify("クリップボードに書けませんでした", "error"),
+      () => session.notify(tr("exportCommands.copyTextNotify"), "error"),
     );
   };
 
@@ -116,7 +117,7 @@ export function exportCommands({
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
       clipboardText(doc.segments, speakerNames(doc), rate, getUiPrefs().copy),
-      `全文をコピーしました（${doc.segments.length} 発話）`,
+      tr("exportCommands.copyAllCopyText", { count: doc.segments.length }),
     );
   };
 
@@ -133,7 +134,7 @@ export function exportCommands({
         timestamps: false,
         blankLine: getUiPrefs().copy.paragraphGap,
       }),
-      "話者つきでコピーしました",
+      tr("exportCommands.copyWithSpeakersCopyText"),
     );
   };
 

@@ -2,6 +2,7 @@
 //!
 //! どの操作も、結果が不変条件を満たさない場合は失敗を返し、入力文書を変更しない（全体ロールバック）。
 
+use messages::tr;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -28,10 +29,7 @@ pub fn split_segment(
 ) -> DomainResult<EditResult> {
     let (index, segment) = locate(document, position)?;
     if position.offset == 0 || position.offset >= segment.len() {
-        return fail(
-            ErrorKind::SplitAtEdge,
-            "発話の先頭・末尾では分割できません（空発話を作らない）。",
-        );
+        return fail(ErrorKind::SplitAtEdge, tr!("domainStructure.splitSegment"));
     }
 
     let (left_chars, right_chars) = segment.chars().split_at(position.offset);
@@ -65,7 +63,7 @@ pub fn split_segment(
         None => {
             return fail(
                 ErrorKind::SplitTimeUndetermined,
-                "この発話は音の長さが足りないため、ここでは分けられません。",
+                tr!("domainStructure.splitSegment2"),
             );
         }
     };
@@ -137,24 +135,27 @@ pub fn merge_segments(
     ids: &mut dyn IdSource,
 ) -> DomainResult<EditResult> {
     if segment_ids.len() < 2 {
-        return fail(ErrorKind::MergeTooFew, "結合には2つ以上の発話が必要です。");
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.mergeSegments"));
     }
     let mut indexes = Vec::with_capacity(segment_ids.len());
     for &id in segment_ids {
         let Some(i) = document.index_of(id) else {
-            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+            return fail(
+                ErrorKind::UnknownSegment,
+                tr!("domainStructure.mergeSegments2", id = id),
+            );
         };
         indexes.push(i);
     }
     indexes.sort_unstable();
     indexes.dedup();
     if indexes.len() < 2 {
-        return fail(ErrorKind::MergeTooFew, "結合には2つ以上の発話が必要です。");
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.mergeSegments"));
     }
     if indexes.windows(2).any(|w| w[1] != w[0] + 1) {
         return fail(
             ErrorKind::MergeNotAdjacent,
-            "隣接していない発話は結合できません（間の発話を暗黙に結合しない）。",
+            tr!("domainStructure.mergeSegments3"),
         );
     }
 
@@ -382,7 +383,10 @@ pub fn assign_speaker(
     let mut segments = document.segments().to_vec();
     for &id in segment_ids {
         let Some(index) = document.index_of(id) else {
-            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+            return fail(
+                ErrorKind::UnknownSegment,
+                tr!("domainStructure.mergeSegments2", id = id),
+            );
         };
         let segment = &document.segments()[index];
         let chars = segment
@@ -440,7 +444,7 @@ pub fn merge_chunks(
         let Some(chunk) = document.chunk(id) else {
             return fail(
                 ErrorKind::UnknownChunk,
-                format!("チャンクがありません: {id}"),
+                tr!("domainStructure.mergeChunks", id = id),
             );
         };
         if !targets.contains(chunk) {
@@ -448,10 +452,7 @@ pub fn merge_chunks(
         }
     }
     if targets.len() < 2 {
-        return fail(
-            ErrorKind::MergeTooFew,
-            "結合には2つ以上のチャンクが必要です。",
-        );
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.mergeChunks2"));
     }
     targets.sort_by_key(|c| c.range.start());
     if targets
@@ -460,7 +461,7 @@ pub fn merge_chunks(
     {
         return fail(
             ErrorKind::ChunksNotAdjacent,
-            "隣接していないチャンクは結合できません。",
+            tr!("domainStructure.mergeChunks3"),
         );
     }
     replace_with_one_chunk(document, &targets, ids)
@@ -505,7 +506,7 @@ pub fn join_into_chunk(
     ids: &mut dyn IdSource,
 ) -> DomainResult<(TranscriptDocument, SegmentId)> {
     let Some(&first) = segment_ids.first() else {
-        return fail(ErrorKind::MergeTooFew, "結合する発話を選んでください。");
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.joinIntoChunk"));
     };
     let (joined, id) = if segment_ids.iter().all(|&id| id == first) {
         (document.clone(), first)
@@ -515,14 +516,14 @@ pub fn join_into_chunk(
         (merged.document, id)
     };
     let Some(segment) = joined.segment(id) else {
-        return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+        return fail(
+            ErrorKind::UnknownSegment,
+            tr!("domainStructure.mergeSegments2", id = id),
+        );
     };
     let range = segment.range();
     if chunks_in(document, range).len() < 2 {
-        return fail(
-            ErrorKind::MergeTooFew,
-            "結合には2つ以上のチャンクが必要です。",
-        );
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.mergeChunks2"));
     }
     let targets = chunks_in(&joined, range);
     // 発話の分割で作った境界だけなら、発話の結合で1つに戻っている。
@@ -631,7 +632,7 @@ pub fn extract_chunk(
     ids: &mut dyn IdSource,
 ) -> DomainResult<(TranscriptDocument, Vec<SegmentId>, bool)> {
     let Some((first, start, last, end)) = selected_segments(document, from, to)? else {
-        return fail(ErrorKind::MergeTooFew, "切り出す文字を選んでください。");
+        return fail(ErrorKind::MergeTooFew, tr!("domainStructure.extractChunk"));
     };
     let mut estimated = false;
     let mut split = |document: &TranscriptDocument, at: TextPosition, ids: &mut dyn IdSource| {
@@ -641,7 +642,7 @@ pub fn extract_chunk(
         let undetermined = || {
             fail(
                 ErrorKind::SplitTimeUndetermined,
-                "選んだ範囲の音の長さが足りないため、チャンクに切り出せません。",
+                tr!("domainStructure.extractChunk2"),
             )
         };
         let split = match split_segment(document, at, ids) {
@@ -715,7 +716,7 @@ pub fn move_chunk_edge(
     let Some(index) = chunks.iter().position(|c| c.id == chunk_id) else {
         return fail(
             ErrorKind::UnknownChunk,
-            format!("チャンクがありません: {chunk_id}"),
+            tr!("domainStructure.moveChunkEdge", chunk_id = chunk_id),
         );
     };
     let chunk = chunks[index];
@@ -751,16 +752,22 @@ pub fn move_chunk_edge(
         high.saturating_sub(to.0)
     };
     if to == at {
-        return fail(ErrorKind::NoValidTime, "境界が動いていません。");
+        return fail(
+            ErrorKind::NoValidTime,
+            tr!("domainStructure.moveChunkEdge2"),
+        );
     }
     if to.0 < low || to.0 > high {
         return fail(
             ErrorKind::NoValidTime,
-            "境界は隣のチャンクと音声の範囲の中に置いてください。",
+            tr!("domainStructure.moveChunkEdge3"),
         );
     }
     if shrunk.is_some() && left_over < min_len.max(1) {
-        return fail(ErrorKind::NoValidTime, "動かした後のチャンクが短すぎます。");
+        return fail(
+            ErrorKind::NoValidTime,
+            tr!("domainStructure.moveChunkEdge4"),
+        );
     }
 
     let moved = with_edge(chunks, left, right, to)?;
@@ -821,7 +828,7 @@ fn with_edge(
         let range =
             SampleRange::from_positions(start.unwrap_or(range.start()), end.unwrap_or(range.end()));
         let Some(range) = range else {
-            return fail(ErrorKind::NoValidTime, "境界の位置が不正です。");
+            return fail(ErrorKind::NoValidTime, tr!("domainStructure.withEdge"));
         };
         moved[i].range = range;
     }
@@ -866,10 +873,7 @@ fn move_text(
     }
     let rebuild = |segment: &Segment, chars: Vec<TranscriptChar>, range: Option<SampleRange>| {
         let Some(range) = range else {
-            return fail(
-                ErrorKind::NoValidTime,
-                "発話の時間が無くなる位置には境界を置けません。",
-            );
+            return fail(ErrorKind::NoValidTime, tr!("domainStructure.moveText"));
         };
         let last = SamplePosition(range.end().0 - 1);
         let chars = chars
@@ -936,30 +940,33 @@ pub fn move_segment_boundary(
     let Some(index) = document.index_of(segment_id) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("発話がありません: {segment_id}"),
+            tr!(
+                "domainStructure.moveSegmentBoundary",
+                segment_id = segment_id
+            ),
         );
     };
     let not_adjacent = |reason: &str| fail(ErrorKind::SegmentsNotAdjacent, reason.to_owned());
     let Some(next) = document.segments().get(index + 1) else {
-        return not_adjacent("後ろに続く発話がないため境界を動かせません。");
+        return not_adjacent(tr!("domainStructure.moveSegmentBoundary2"));
     };
     let current = &document.segments()[index];
     let (before, after) = (current.range(), next.range());
     if current.precision() != TimePrecision::Segment || next.precision() != TimePrecision::Segment {
         return fail(
             ErrorKind::NoValidTime,
-            "発話ごとの時刻を持たない発話の境界は動かせません（時刻を推測しない）。",
+            tr!("domainStructure.moveSegmentBoundary3"),
         );
     }
     if before.start() >= after.start() || before.end() > after.start() {
-        return not_adjacent("時間が重なる・前後が入れ替わった発話の境界は動かせません。");
+        return not_adjacent(tr!("domainStructure.moveSegmentBoundary4"));
     }
     let chunk = document
         .chunks()
         .iter()
         .find(|chunk| chunk.range.contains(before.start()));
     let Some(chunk) = chunk.filter(|chunk| chunk.range.contains(after.start())) else {
-        return not_adjacent("チャンクをまたぐ境界はチャンク境界の移動で動かしてください。");
+        return not_adjacent(tr!("domainStructure.moveSegmentBoundary5"));
     };
     let fits_chars = current
         .chars()
@@ -976,13 +983,13 @@ pub fn move_segment_boundary(
     let (Some(left), Some(right)) = ranges else {
         return fail(
             ErrorKind::NoValidTime,
-            "境界は前の発話の始まりと後の発話の終わりの間に置いてください。",
+            tr!("domainStructure.moveSegmentBoundary6"),
         );
     };
     if !fits_chars || !chunk.range.contains(to) {
         return fail(
             ErrorKind::NoValidTime,
-            "文字の時刻と合わない位置には境界を置けません。",
+            tr!("domainStructure.moveSegmentBoundary7"),
         );
     }
     if left == before && right == after {
@@ -1140,7 +1147,7 @@ pub fn set_paragraph(
     let Some(index) = document.index_of(target) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("発話がありません: {target}"),
+            tr!("domainStructure.setParagraph", target = target),
         );
     };
     let segment = &document.segments()[index];
@@ -1221,14 +1228,14 @@ pub fn set_paragraph_starts(
     let Some(index) = document.index_of(target) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("発話がありません: {target}"),
+            tr!("domainStructure.setParagraph", target = target),
         );
     };
     let segment = &document.segments()[index];
     if let Some(bad) = starts.iter().find(|&&at| at == 0 || at >= segment.len()) {
         return fail(
             ErrorKind::InvalidPosition,
-            format!("段落の始まりが発話の中にありません: {bad}"),
+            tr!("domainStructure.setParagraphStarts", bad = bad),
         );
     }
     let next = segment.as_ref().clone().with_paragraph_starts(starts);
@@ -1292,7 +1299,10 @@ pub fn set_reviewed(
     let mut segments = document.segments().to_vec();
     for id in targets {
         let Some(index) = segments.iter().position(|s| s.id() == *id) else {
-            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+            return fail(
+                ErrorKind::UnknownSegment,
+                tr!("domainStructure.mergeSegments2", id = id),
+            );
         };
         let segment = &segments[index];
         if segment.marks().reviewed == reviewed {
@@ -1318,7 +1328,7 @@ pub fn set_note(
     let Some(index) = segments.iter().position(|s| s.id() == target) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("発話がありません: {target}"),
+            tr!("domainStructure.setParagraph", target = target),
         );
     };
     let segment = &segments[index];

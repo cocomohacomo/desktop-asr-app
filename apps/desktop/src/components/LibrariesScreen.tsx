@@ -52,6 +52,7 @@ import {
   WorkspaceShell,
   type WorkspaceNavHandlers,
 } from "./WorkspaceShell.tsx";
+import { tr } from "../i18n.ts";
 
 export type LibraryTab = "voiceprints" | "dictionaries" | "settings";
 
@@ -59,32 +60,32 @@ export type LibraryTab = "voiceprints" | "dictionaries" | "settings";
 function voiceprintStateLabel(
   state: VoiceprintLibraryView["state"] | undefined,
 ): string {
-  if (!state) return "未確認";
+  if (!state) return tr("librariesScreen.voiceprintStateLabel");
   switch (state.kind) {
     case "ready":
-      return "利用可能";
+      return tr("librariesScreen.readyVoiceprintStateLabel");
     case "loading":
-      return "読み込み中";
+      return tr("librariesScreen.loadingVoiceprintStateLabel");
     case "unavailable":
-      return "利用不可: " + state.reason;
+      return tr("librariesScreen.unavailableVoiceprintStateLabel", { reason: state.reason });
     case "accessDenied":
-      return "アクセスできません: " + state.reason;
+      return tr("librariesScreen.accessDeniedVoiceprintStateLabel", { reason: state.reason });
   }
 }
 
 function featureStateLabel(entry: FeatureEntry | undefined): string {
-  if (!entry) return "未確認";
+  if (!entry) return tr("librariesScreen.voiceprintStateLabel");
   switch (entry.state.kind) {
     case "available":
-      return "利用可能";
+      return tr("librariesScreen.readyVoiceprintStateLabel");
     case "experimental":
-      return "試験的";
+      return tr("librariesScreen.experimentalFeatureStateLabel");
     case "modelDependent":
-      return "モデル依存";
+      return tr("librariesScreen.modelDependentFeatureStateLabel");
     case "unverified":
-      return "未検証";
+      return tr("librariesScreen.unverifiedFeatureStateLabel");
     case "unavailable":
-      return "利用不可: " + entry.state.reason;
+      return tr("librariesScreen.unavailableVoiceprintStateLabel", { reason: entry.state.reason });
   }
 }
 
@@ -92,13 +93,13 @@ function featureStateLabel(entry: FeatureEntry | undefined): string {
 function engineApplyLabel(apply: SettingsApply | undefined): string {
   switch (apply?.kind) {
     case "applying":
-      return "モデルを読み込み直しています…";
+      return tr("librariesScreen.applyingEngineApplyLabel");
     case "waitingForIdle":
-      return "認識が終わったらモデルを読み込み直します";
+      return tr("librariesScreen.waitingForIdleEngineApplyLabel");
     case "failed":
-      return `モデルに反映できませんでした: ${apply.reason}`;
+      return tr("librariesScreen.failedEngineApplyLabel", { reason: apply.reason });
     case "applied":
-      return "モデルに反映済み";
+      return tr("librariesScreen.appliedEngineApplyLabel");
     default:
       return "";
   }
@@ -106,17 +107,17 @@ function engineApplyLabel(apply: SettingsApply | undefined): string {
 
 const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   voiceprints: {
-    title: "話者ライブラリ",
+    title: tr("common.speakerLibrary"),
     description:
-      "話者割当はプロジェクト、声紋本体は ASR ライブラリの暗号化声紋ストア（この PC）で管理します。",
+      tr("librariesScreen.voiceprintsDescription"),
   },
   dictionaries: {
-    title: "辞書ライブラリ",
-    description: "辞書を作成・編集し、使う辞書を選んで有効にします。",
+    title: tr("common.dictionaryLibrary"),
+    description: tr("librariesScreen.dictionariesDescription"),
   },
   settings: {
-    title: "設定",
-    description: "編集画面の歯車と同じ設定です。",
+    title: tr("common.settings"),
+    description: tr("librariesScreen.settingsDescription"),
   },
 };
 
@@ -289,14 +290,14 @@ export function LibrariesScreen({
       if (!path) return;
       try {
         await backend.writeFile(path, data);
-        notify?.(`辞書を CSV に書き出しました: ${path}`);
+        notify?.(tr("librariesScreen.exportCsvNotify", { path }));
       } catch {
-        notify?.("CSV を書き出せませんでした", "error");
+        notify?.(tr("librariesScreen.exportCsvNotify2"), "error");
       }
       return;
     }
     downloadBytes(fileName, data, "text/csv");
-    notify?.(`辞書の CSV をダウンロードしました: ${fileName}`);
+    notify?.(tr("librariesScreen.exportCsvNotify3", { fileName }));
   };
 
   const profiles = voiceprints?.profiles ?? [];
@@ -326,54 +327,52 @@ export function LibrariesScreen({
       {tab === "voiceprints" && (
         <>
           <div className={ws.cards}>
-            <section className={ws.card} aria-label="声紋の状態">
+            <section className={ws.card} aria-label={tr("librariesScreen.label")}>
               <h2 className={ws.cardTitle}>
                 <ShieldCheck size={18} aria-hidden="true" />
-                声紋の状態
+                {tr("librariesScreen.label")}
               </h2>
               <p className={ws.cardText}>
                 {voiceprintStateLabel(voiceprints?.state)}
-                {voiceprints?.working ? " · 更新中" : ""}
+                {voiceprints?.working ? tr("librariesScreen.text") : ""}
               </p>
               <p className={ws.cardMeta}>
-                声紋機能:{" "}
-                {featureStateLabel(
+                {tr("librariesScreen.text2", { featureStateLabel: featureStateLabel(
                   features.find((f) => f.key === "voiceprint"),
-                )}
-                {" · "}登録 {profiles.length} 人
+                ), count: profiles.length })}
               </p>
               <Button
                 className={ws.cardAction}
                 disabled={voiceprints?.working}
                 onClick={() => void onCommand({ type: "RefreshVoiceprints" })}
               >
-                再読込
+                {tr("librariesScreen.text3")}
               </Button>
             </section>
-            <section className={ws.card} aria-label="声紋の登録">
+            <section className={ws.card} aria-label={tr("librariesScreen.label2")}>
               <h2 className={ws.cardTitle}>
                 <UserRound size={18} aria-hidden="true" />
-                声紋の登録
+                {tr("librariesScreen.label2")}
               </h2>
               <p className={ws.cardText}>
-                編集画面で発話にキャレットを置き、コマンドメニュー（{keysLabel(resolveBindings(keyBindings), "commandMenu")}）の「声紋を登録」から確認して登録します。
+                {tr("librariesScreen.text4", { keysLabel: keysLabel(resolveBindings(keyBindings), "commandMenu") })}
               </p>
               {onReturnToEditor && (
                 <Button className={ws.cardAction} onClick={onReturnToEditor}>
-                  編集画面に戻る
+                  {tr("common.backToEditor")}
                 </Button>
               )}
             </section>
-            <section className={ws.card} aria-label="声紋のバックアップ">
+            <section className={ws.card} aria-label={tr("librariesScreen.label3")}>
               <h2 className={ws.cardTitle}>
                 <DatabaseBackup size={18} aria-hidden="true" />
-                声紋のバックアップ
+                {tr("librariesScreen.label3")}
               </h2>
               <p className={ws.cardText}>
-                パスフレーズ付き、またはこの PC 用に暗号化して保存します。
+                {tr("librariesScreen.text5")}
               </p>
               <p className={ws.cardMeta}>
-                バックアップ {(voiceprints?.backups ?? []).length} 件
+                {tr("librariesScreen.text6", { count: (voiceprints?.backups ?? []).length })}
               </p>
               <Button
                 className={ws.cardAction}
@@ -387,14 +386,14 @@ export function LibrariesScreen({
                   });
                 }}
               >
-                声紋バックアップ
+                {tr("librariesScreen.text7")}
               </Button>
             </section>
           </div>
-          <section className={ws.panel} aria-label="登録済みの話者">
-            <h2 className={ws.panelTitle}>登録済みの話者</h2>
+          <section className={ws.panel} aria-label={tr("librariesScreen.label4")}>
+            <h2 className={ws.panelTitle}>{tr("librariesScreen.label4")}</h2>
             {profiles.length === 0 && (
-              <p className={styles.meta}>登録済みの声紋はありません。</p>
+              <p className={styles.meta}>{tr("librariesScreen.text8")}</p>
             )}
             <ul className={styles.list}>
               {profiles.map((profile) => (
@@ -402,8 +401,7 @@ export function LibrariesScreen({
                   <div>
                     <div className={styles.name}>{profile.displayName}</div>
                     <div className={styles.meta}>
-                      {profile.samples} サンプル / {profile.seconds} 秒 ·{" "}
-                      {profile.active ? "識別オン" : "識別オフ"}
+                      {tr("librariesScreen.text11", { samples: profile.samples, seconds: profile.seconds, value: profile.active ? tr("librariesScreen.text9") : tr("librariesScreen.text10") })}
                     </div>
                   </div>
                   <div className={styles.actions}>
@@ -416,12 +414,12 @@ export function LibrariesScreen({
                         })
                       }
                     >
-                      {profile.active ? "オフ" : "オン"}
+                      {profile.active ? tr("common.off") : tr("common.on")}
                     </Button>
                     <Button
                       onClick={() => {
                         const name = window.prompt(
-                          "表示名",
+                          tr("librariesScreen.namePrompt"),
                           profile.displayName,
                         );
                         if (!name) return;
@@ -432,7 +430,7 @@ export function LibrariesScreen({
                         });
                       }}
                     >
-                      改名
+                      {tr("librariesScreen.text12")}
                     </Button>
                     <Button
                       onClick={() =>
@@ -442,32 +440,30 @@ export function LibrariesScreen({
                         })
                       }
                     >
-                      削除
+                      {tr("common.delete")}
                     </Button>
                   </div>
                 </li>
               ))}
             </ul>
           </section>
-          <section className={ws.panel} aria-label="声紋のバックアップ一覧">
-            <h2 className={ws.panelTitle}>バックアップ</h2>
+          <section className={ws.panel} aria-label={tr("librariesScreen.label5")}>
+            <h2 className={ws.panelTitle}>{tr("common.backup")}</h2>
             {(voiceprints?.backups ?? []).length === 0 && (
-              <p className={styles.meta}>バックアップはまだありません。</p>
+              <p className={styles.meta}>{tr("librariesScreen.text13")}</p>
             )}
             <ul className={styles.list}>
               {(voiceprints?.backups ?? []).map((backup) => (
                 <li key={backup.id} className={styles.row}>
                   <span>
-                    {formatDateTime(backup.createdAt)} ·{" "}
-                    {backup.kind === "passphrase"
-                      ? "パスフレーズ用"
-                      : "この PC 用"}{" "}
-                    · {backup.profiles} 人
+                    {tr("librariesScreen.text16", { dateTime: formatDateTime(backup.createdAt), value: backup.kind === "passphrase"
+                      ? tr("librariesScreen.text14")
+                      : tr("librariesScreen.text15"), profiles: backup.profiles })}
                   </span>
                   <Button
                     onClick={() => void restoreVoiceprints(backup)}
                   >
-                    復元
+                    {tr("common.restore")}
                   </Button>
                 </li>
               ))}
@@ -479,73 +475,70 @@ export function LibrariesScreen({
       {tab === "dictionaries" && (
         <>
           <div className={ws.cards}>
-            <section className={ws.card} aria-label="辞書を作成">
+            <section className={ws.card} aria-label={tr("librariesScreen.label6")}>
               <h2 className={ws.cardTitle}>
                 <BookPlus size={18} aria-hidden="true" />
-                辞書を作成
+                {tr("librariesScreen.label6")}
               </h2>
               <p className={ws.cardText}>
-                用途ごとに追加辞書を作り、使う辞書を有効にして使い分けます。
+                {tr("librariesScreen.text17")}
               </p>
               <Button
                 className={ws.cardAction}
                 variant="primary"
                 onClick={() => setDictWindow({ kind: "create" })}
               >
-                辞書を作成…
+                {tr("librariesScreen.text18")}
               </Button>
             </section>
-            <section className={ws.card} aria-label="辞書を編集">
+            <section className={ws.card} aria-label={tr("librariesScreen.label7")}>
               <h2 className={ws.cardTitle}>
                 <BookOpen size={18} aria-hidden="true" />
-                辞書を編集
+                {tr("librariesScreen.label7")}
               </h2>
               <select
                 className={styles.dictSelect}
-                aria-label="編集する辞書"
+                aria-label={tr("librariesScreen.label8")}
                 value={selectedDict}
                 onChange={(event) => setSelectedDict(event.target.value)}
               >
                 {dictionaries.map((dict) => (
                   <option key={dict.id} value={dict.id}>
-                    {dict.name}
-                    {dict.common ? "（共通）" : ""} · {dict.termCount} 語
+                    {tr("librariesScreen.text19", { name: dict.name, value: dict.common ? tr("common.sharedMark") : "", termCount: dict.termCount })}
                   </option>
                 ))}
               </select>
               <p className={ws.cardMeta}>
-                共通辞書 {commonDicts.length} 件 · 追加辞書{" "}
-                {dictionaries.length - commonDicts.length} 件 · 合計{" "}
-                {dictionaries.reduce((n, d) => n + d.termCount, 0)} 語
+                {tr("librariesScreen.text20", { count: commonDicts.length, count2: dictionaries.length - commonDicts.length, reduce: dictionaries.reduce((n, d) => n + d.termCount, 0) })}
               </p>
               <Button
                 className={ws.cardAction}
                 disabled={!selected}
                 onClick={() => setDictWindow({ kind: "edit" })}
               >
-                辞書を編集…
+                {tr("librariesScreen.text21")}
               </Button>
             </section>
-            <section className={ws.card} aria-label="有効な辞書">
+            <section className={ws.card} aria-label={tr("librariesScreen.label9")}>
               <h2 className={ws.cardTitle}>
                 <Library size={18} aria-hidden="true" />
-                有効な辞書
+                {tr("librariesScreen.label9")}
               </h2>
               <ul className={styles.activeList}>
                 {commonDicts.map((dict) => (
                   <li key={dict.id}>
-                    {dict.name} <span className={styles.tag}>共通</span>
+                    {dict.name} <span className={styles.tag}>{tr("librariesScreen.text22")}</span>
                   </li>
                 ))}
                 {activeDicts.map((dict) => (
                   <li key={dict.id} className={dict.available ? "" : styles.unavailable}>
                     {dict.name}
                     {!dict.available && (
-                      <span className={styles.tag}>この PC に無い</span>
+                      <span className={styles.tag}>{tr("librariesScreen.text23")}</span>
                     )}
                   </li>
                 ))}
-                {commonDicts.length + activeDicts.length === 0 && <li>なし</li>}
+                {commonDicts.length + activeDicts.length === 0 && <li>{tr("common.none")}</li>}
               </ul>
               <p className={ws.cardMeta} role="status">
                 {activationBlocked ?? engineApplyLabel(asrSettings?.engine)}
@@ -557,8 +550,8 @@ export function LibrariesScreen({
                 title={
                   activationBlocked ??
                   (selectionChanged
-                    ? "一覧でチェックした辞書を有効にし、モデルを読み込み直します"
-                    : "一覧のチェックを変えると有効化できます")
+                    ? tr("librariesScreen.title")
+                    : tr("librariesScreen.title2"))
                 }
                 onClick={() =>
                   void onCommand({
@@ -567,16 +560,16 @@ export function LibrariesScreen({
                   })
                 }
               >
-                辞書を有効化
+                {tr("librariesScreen.text24")}
               </Button>
             </section>
           </div>
-          <section className={ws.panel} aria-label="辞書一覧">
+          <section className={ws.panel} aria-label={tr("librariesScreen.label10")}>
             <div className={ws.panelHead}>
-              <h2 className={ws.panelTitle}>辞書一覧</h2>
+              <h2 className={ws.panelTitle}>{tr("librariesScreen.label10")}</h2>
               <span className={ws.spacer} />
               <span className={styles.hint}>
-                チェックした辞書を「辞書を有効化」で使います（共通辞書はいつも有効）。書き出し・取り込みは 1 つずつ CSV で行います
+                {tr("librariesScreen.text25")}
               </span>
             </div>
             <ul className={styles.list}>
@@ -586,11 +579,11 @@ export function LibrariesScreen({
                 const state = dict.common
                   ? null
                   : checked && !active
-                    ? "有効化待ち"
+                    ? tr("librariesScreen.state")
                     : !checked && active
-                      ? "外す予定"
+                      ? tr("librariesScreen.state2")
                       : active
-                        ? "有効"
+                        ? tr("librariesScreen.state3")
                         : null;
                 return (
                   <li key={dict.id} className={styles.row}>
@@ -599,7 +592,7 @@ export function LibrariesScreen({
                         type="checkbox"
                         checked={checked}
                         disabled={dict.common}
-                        title={dict.common ? "共通辞書はいつも有効です" : undefined}
+                        title={dict.common ? tr("librariesScreen.checkboxTitle") : undefined}
                         onChange={(event) => {
                           const next = new Set(checkedDicts);
                           if (event.target.checked) next.add(dict.id);
@@ -608,18 +601,18 @@ export function LibrariesScreen({
                         }}
                       />
                       <span className={styles.dictName}>{dict.name}</span>
-                      {dict.common && <span className={styles.tag}>共通</span>}
+                      {dict.common && <span className={styles.tag}>{tr("librariesScreen.text22")}</span>}
                       {state && (
                         <span
                           className={[
                             styles.tag,
-                            state === "有効" ? styles.tagOn : styles.tagPending,
+                            state === tr("librariesScreen.state3") ? styles.tagOn : styles.tagPending,
                           ].join(" ")}
                         >
                           {state}
                         </span>
                       )}
-                      <span className={styles.count}>{dict.termCount} 語</span>
+                      <span className={styles.count}>{tr("librariesScreen.text26", { termCount: dict.termCount })}</span>
                     </label>
                     <div className={styles.actions}>
                       <DictionaryCsvActions
@@ -636,7 +629,7 @@ export function LibrariesScreen({
                           setDictWindow({ kind: "edit" });
                         }}
                       >
-                        編集…
+                        {tr("librariesScreen.text27")}
                       </Button>
                     </div>
                   </li>

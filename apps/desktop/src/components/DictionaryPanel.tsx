@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryPanel.module.css";
+import { tr } from "../i18n.ts";
 
 /** 一度に並べる語の数（多い辞書でも画面を重くしない。続きは絞り込みか辞書の画面で見る）。 */
 const SHOWN_TERMS = 200;
@@ -40,15 +41,15 @@ export function DictionaryPanel({
       (t) => !q || [t.term, t.reading ?? "", ...t.aliases].some((s) => s.toLowerCase().includes(q)),
     );
   }, [terms, query]);
-  if (!dictionary) return <p className={styles.note}>辞書がまだありません。</p>;
+  if (!dictionary) return <p className={styles.note}>{tr("dictionaryPanel.text")}</p>;
   return (
     <>
       <label className={styles.field}>
-        <span>辞書</span>
+        <span>{tr("common.dictionary")}</span>
         <select value={dictionary.id} onChange={(e) => setChosen(e.target.value)}>
           {dictionaries.map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name}（{d.termCount} 語）
+              {tr("dictionaryPanel.text2", { name: d.name, termCount: d.termCount })}
             </option>
           ))}
         </select>
@@ -74,11 +75,11 @@ export function DictionaryPanel({
         }}
       >
         <label className={styles.field}>
-          <span>正しい書き方</span>
+          <span>{tr("dictionaryPanel.text3")}</span>
           <input ref={termRef} value={term} maxLength={64} onChange={(e) => setTerm(e.target.value)} />
         </label>
         <label className={styles.field}>
-          <span>よくある聞き取りの誤り（任意）</span>
+          <span>{tr("dictionaryPanel.text4")}</span>
           <input value={alias} maxLength={64} onChange={(e) => setAlias(e.target.value)} />
         </label>
         {error && (
@@ -87,36 +88,36 @@ export function DictionaryPanel({
           </p>
         )}
         <Button type="submit" variant="primary" disabled={!term.trim()}>
-          辞書に追加
+          {tr("dictionaryPanel.text5")}
         </Button>
       </form>
       <input
         className={styles.search}
         type="search"
         value={query}
-        placeholder="登録した語を絞り込む"
-        aria-label="登録した語を絞り込む"
+        placeholder={tr("dictionaryPanel.searchPlaceholder")}
+        aria-label={tr("dictionaryPanel.searchPlaceholder")}
         onChange={(e) => setQuery(e.target.value)}
       />
-      <ul className={styles.terms} aria-label="登録した語">
+      <ul className={styles.terms} aria-label={tr("dictionaryPanel.label")}>
         {found.slice(0, SHOWN_TERMS).map((t) => (
           <li key={t.term}>
             <span>{t.term}</span>
             {(t.reading || t.aliases.length > 0) && (
               <span className={styles.note}>
-                {[t.reading, t.aliases.length > 0 ? `誤り: ${t.aliases.join("、")}` : null]
+                {[t.reading, t.aliases.length > 0 ? tr("dictionaryPanel.text6", { list: t.aliases.join("、") }) : null]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
             )}
           </li>
         ))}
-        {terms === null && <li className={styles.note}>読み込み中…</li>}
+        {terms === null && <li className={styles.note}>{tr("common.loading")}</li>}
         {terms !== null && found.length === 0 && (
-          <li className={styles.note}>{terms.length === 0 ? "まだ語がありません。" : "当てはまる語はありません。"}</li>
+          <li className={styles.note}>{terms.length === 0 ? tr("dictionaryPanel.text7") : tr("dictionaryPanel.text8")}</li>
         )}
         {found.length > SHOWN_TERMS && (
-          <li className={styles.note}>ほか {found.length - SHOWN_TERMS} 語。絞り込むと出ます。</li>
+          <li className={styles.note}>{tr("dictionaryPanel.text9", { count: found.length - SHOWN_TERMS })}</li>
         )}
       </ul>
     </>

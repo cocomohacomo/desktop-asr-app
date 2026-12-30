@@ -4,6 +4,7 @@
 //! 失敗しても録音は続ける（音声はメモリに保持して再試行, AT-003）。ASR への供給は呼び出し側の
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
+use messages::tr;
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -384,7 +385,7 @@ fn sync_gap_parent(path: &Path) -> std::io::Result<ParentSync> {
 #[allow(clippy::unnecessary_wraps)]
 fn sync_gap_parent(_path: &Path) -> std::io::Result<ParentSync> {
     Ok(ParentSync::Unconfirmed(
-        "この OS ではフォルダの永続化を行えません".into(),
+        tr!("audioRecorder.syncGapParent").into(),
     ))
 }
 
@@ -463,9 +464,10 @@ impl<S: Storage> UnsavedTail<S> {
     /// 録音ファイルへ書き足して閉じる。書けたら `Some(録音のフレーム数)`、
     /// もう書き終えていれば `None`。失敗したら末尾はそのまま持ち続ける。
     pub fn retry(&self) -> Result<Option<u64>, AudioError> {
-        let mut slot = self.0.lock().map_err(|_| {
-            AudioError::Device("録音の末尾を書き直せません（内部の状態が壊れています）".into())
-        })?;
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| AudioError::Device(tr!("audioRecorder.retry").into()))?;
         let Some(mut state) = slot.take() else {
             return Ok(None);
         };
@@ -502,16 +504,17 @@ impl UnsavedTail<File> {
     /// If the recording destination still cannot be written at shutdown, persist the
     /// in-memory tail as an independently recoverable emergency part in the OS temp area.
     pub fn persist_emergency(&self, fallback_dir: &Path) -> Result<Option<PathBuf>, AudioError> {
-        let slot = self.0.lock().map_err(|_| {
-            AudioError::Device("録音の末尾を退避できません（内部の状態が壊れています）".into())
-        })?;
+        let slot = self
+            .0
+            .lock()
+            .map_err(|_| AudioError::Device(tr!("audioRecorder.persistEmergency").into()))?;
         let Some(state) = slot.as_ref() else {
             return Ok(None);
         };
         let main_path = state
             .main
             .path()
-            .ok_or_else(|| AudioError::Format("録音ファイルの保存先が分かりません。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioRecorder.persistEmergency2").into()))?;
         let (dir, start, samples) = if let Some((part_path, part_start, part_frames)) = &state.part
         {
             let dir = part_path.parent().map_or_else(
@@ -533,7 +536,8 @@ impl UnsavedTail<File> {
         if samples.is_empty() {
             return Ok(None);
         }
-        std::fs::create_dir_all(&dir).map_err(|e| AudioError::io("緊急退避先を作れません", &e))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AudioError::io(tr!("audioRecorder.persistEmergency3"), &e))?;
         let path = emergency_part_path(&dir, main_path, start);
         let mut writer = if path.exists() {
             JournalWriter::open_append(&path)?
@@ -542,17 +546,17 @@ impl UnsavedTail<File> {
         };
         if writer.format() != state.main.format() {
             return Err(AudioError::Format(
-                "緊急退避した録音の形式が合いません。".into(),
+                tr!("audioRecorder.persistEmergency4").into(),
             ));
         }
         let channels = usize::from(writer.format().channels);
         let skip = usize::try_from(writer.persisted_frames())
             .ok()
             .and_then(|frames| frames.checked_mul(channels))
-            .ok_or_else(|| AudioError::Format("緊急退避した録音の長さが不正です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioRecorder.persistEmergency5").into()))?;
         if skip > samples.len() {
             return Err(AudioError::Format(
-                "緊急退避した録音が末尾より長くなっています。".into(),
+                tr!("audioRecorder.persistEmergency6").into(),
             ));
         }
         // Emergency chunks must begin and end on interleaved frame boundaries.
@@ -560,7 +564,7 @@ impl UnsavedTail<File> {
         // so reject malformed in-memory tails rather than silently losing samples.
         if channels == 0 || skip % channels != 0 || (samples.len() - skip) % channels != 0 {
             return Err(AudioError::Format(
-                "緊急退避する録音がチャンネルフレーム境界に揃っていません。".into(),
+                tr!("audioRecorder.persistEmergency7").into(),
             ));
         }
         // Persist in bounded frame-aligned chunks so the fallback does not duplicate
@@ -568,7 +572,7 @@ impl UnsavedTail<File> {
         let chunk_frames = (EMERGENCY_CHUNK_SAMPLES / channels).max(1);
         let chunk_samples = chunk_frames
             .checked_mul(channels)
-            .ok_or_else(|| AudioError::Format("緊急退避チャンクの長さが不正です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioRecorder.persistEmergency8").into()))?;
         for chunk in samples[skip..].chunks(chunk_samples) {
             writer.append(chunk);
             writer.persist()?;
@@ -672,7 +676,7 @@ impl Recorder {
         let worker = thread::Builder::new()
             .name("recorder".into())
             .spawn(move || worker.run())
-            .map_err(|e| AudioError::Device(format!("録音スレッドを起動できません: {e}")))?;
+            .map_err(|e| AudioError::Device(tr!("audioRecorder.start", e = e)))?;
         Ok(Self {
             stop,
             paused,
@@ -796,7 +800,7 @@ impl Worker {
         let start = self.journal.persisted_frames();
         let path = emergency_part_path(dir, &self.path, start);
         let created = std::fs::create_dir_all(dir)
-            .map_err(|e| AudioError::io("退避先を作れません", &e))
+            .map_err(|e| AudioError::io(tr!("audioRecorder.spill"), &e))
             .and_then(|()| JournalWriter::create(&path, self.journal.format(), 0));
         let Ok(mut writer) = created else {
             return;
@@ -812,9 +816,7 @@ impl Worker {
         // everything already copied into the journal's pending buffer and emit Stopped.
         if catch_unwind(AssertUnwindSafe(|| self.run_loop())).is_err() {
             let _ = catch_unwind(AssertUnwindSafe(|| self.source.stop()));
-            self.emit_event(RecorderEvent::SourceFailed(
-                "録音処理が異常終了しました。取得済み音声を永続化しています。".into(),
-            ));
+            self.emit_event(RecorderEvent::SourceFailed(tr!("audioRecorder.run").into()));
         }
         self.finish();
     }
@@ -836,7 +838,7 @@ impl Worker {
                 // Preserve that partial output before terminating the input loop.
                 self.take(&buffer);
                 self.emit_event(RecorderEvent::SourceFailed(
-                    "録音入力が異常終了しました。読み取り済み音声を永続化しています。".into(),
+                    tr!("audioRecorder.wait").into(),
                 ));
                 break;
             };
@@ -1027,9 +1029,7 @@ impl Worker {
             remaining -= u64::try_from(count).expect("count is bounded by u64");
         }
         if let Err(e) = gap_result {
-            let message = format!(
-                "入力欠落の補助情報を保存できないため録音を停止します（音声と時間軸は保全しました）: {e}"
-            );
+            let message = tr!("audioRecorder.fillDropped", e = e);
             self.emit_event(RecorderEvent::SourceFailed(message));
             self.stop.store(true, Ordering::Release);
         }

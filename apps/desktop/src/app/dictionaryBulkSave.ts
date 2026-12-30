@@ -1,4 +1,5 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /** 保存の成功・拒否・例外で UI 状態を一貫して閉じる。 */
 export async function saveDictionaryGrid(
@@ -17,8 +18,8 @@ export async function saveDictionaryGrid(
   } catch (error) {
     setProblem(
       error instanceof Error
-        ? `保存に失敗しました: ${error.message}`
-        : "保存に失敗しました。もう一度お試しください。",
+        ? tr("dictionaryBulkSave.saveDictionaryGridSetProblem", { message: error.message })
+        : tr("dictionaryBulkSave.saveDictionaryGridSetProblem2"),
     );
   } finally {
     setSaving(false);

@@ -5,6 +5,7 @@
 //! OS の確認画面を本体から出す。選べば録音を通常の道（`StopRecording`）で止め、画面だけを
 //! 作り直す。文書・認識・控えは本体にあるので、作り直した画面にそのまま出る。
 
+use messages::tr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -125,13 +126,13 @@ fn watch_frame(app: &AppHandle) {
             if page.pinged.swap(true, Ordering::AcqRel) {
                 missed += 1;
                 if missed == PINGS_MISSED {
-                    applog::log("画面から返事がありません。OS のタイトルバーを出します");
+                    applog::log(tr!("shellHungPage.watchFrame"));
                     let _ = window.set_decorations(true);
                 }
                 continue;
             }
             if missed >= PINGS_MISSED {
-                applog::log("画面が戻りました。OS のタイトルバーを隠します");
+                applog::log(tr!("shellHungPage.watchFrame2"));
                 let _ = window.set_decorations(false);
             }
             missed = 0;
@@ -157,7 +158,7 @@ pub fn close_requested(app: &AppHandle) {
         std::thread::sleep(ANSWER_WAIT);
         let page = app.state::<HungPage>();
         if page.unanswered() {
-            applog::log("画面から返事がありません。確認画面を出します");
+            applog::log(tr!("shellHungPage.closeRequested"));
             offer_reopen(&app, &page);
         }
         page.watching.store(false, Ordering::Release);
@@ -168,13 +169,13 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
     let recording = page.recording.load(Ordering::Acquire);
     let (message, action) = if recording {
         (
-            "画面が応答していません。録音は続いています。\n\n録音を止めて、画面を読み込み直しますか？録音した音声と文字起こしは残ります。",
-            "録音を止めて読み込み直す",
+            tr!("shellHungPage.offerReopen"),
+            tr!("shellHungPage.offerReopen2"),
         )
     } else {
         (
-            "画面が応答していません。\n\n画面を読み込み直しますか？文書はそのまま残ります。確定していない入力は失われることがあります。",
-            "画面を読み込み直す",
+            tr!("shellHungPage.offerReopen3"),
+            tr!("shellHungPage.offerReopen4"),
         )
     };
     let accepted = app
@@ -184,17 +185,17 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             action.into(),
-            "待つ".into(),
+            tr!("shellHungPage.offerReopen5").into(),
         ))
         .blocking_show();
     if !accepted {
-        applog::log("画面の応答を待ちます");
+        applog::log(tr!("shellHungPage.offerReopen6"));
         return;
     }
     if recording {
         let core = app.state::<CoreState>().0.clone();
         if let CommandResult::Rejected { message, .. } = core.execute(Command::StopRecording) {
-            applog::log(&format!("録音を止められません: {message}"));
+            applog::log(&tr!("shellHungPage.offerReopen7", message = message));
         }
     }
     // 確認画面を出している間に画面が戻っていたら、作り直さない（画面の側の確認が出ている）。
@@ -203,13 +204,13 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
     }
     if let Err(e) = reopen(app, page) {
         // 画面を出せないままでは使えない。通常の終了で録音の末尾と控えを書き切る。
-        applog::log(&format!("画面を作り直せません。終了します: {e}"));
+        applog::log(&tr!("shellHungPage.offerReopen8", e = e));
         app.exit(1);
     }
 }
 
 fn reopen(app: &AppHandle, page: &HungPage) -> Result<(), String> {
-    applog::log("画面を作り直します");
+    applog::log(tr!("shellHungPage.reopen"));
     page.reopening.store(true, Ordering::Release);
     let result = replace_window(app);
     page.answer();
@@ -227,7 +228,7 @@ fn replace_window(app: &AppHandle) -> Result<(), String> {
     let mut waited = Duration::ZERO;
     while app.get_webview_window(window_ui::MAIN).is_some() {
         if waited >= DESTROY_WAIT {
-            return Err("古いウィンドウが閉じません".into());
+            return Err(tr!("shellHungPage.replaceWindow").into());
         }
         std::thread::sleep(step);
         waited += step;

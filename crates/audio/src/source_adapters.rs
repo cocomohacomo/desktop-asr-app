@@ -1,5 +1,6 @@
 //! 録音の音源に重ねる部品（UX-06）: 使うチャンネルだけを取り出す、入力レベルを測る。
 
+use messages::tr;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
@@ -29,9 +30,10 @@ impl PickChannels {
         let mut pick: Vec<usize> = Vec::new();
         for &c in channels {
             if c >= total {
-                return Err(format!(
-                    "入力チャンネル {} はありません（このデバイスは {total} チャンネル）。",
-                    c + 1
+                return Err(tr!(
+                    "audioSourceAdapters.pickChannelsNew",
+                    c = c + 1,
+                    total = total
                 ));
             }
             if !pick.contains(&usize::from(c)) {
@@ -39,7 +41,7 @@ impl PickChannels {
             }
         }
         if pick.is_empty() {
-            return Err("使う入力チャンネルを 1 つ以上選んでください。".into());
+            return Err(tr!("audioSourceAdapters.pickChannelsNew2").into());
         }
         Ok(Self {
             inner,
@@ -219,7 +221,7 @@ impl Conform {
             return Ok(inner);
         }
         if channels == 0 {
-            return Err(AudioError::Format("0 チャンネルは扱えません。".into()));
+            return Err(AudioError::Format(tr!("audioSourceAdapters.wrap").into()));
         }
         let mix = inner.channels() != channels;
         let resampler = ChannelResampler::with_target(

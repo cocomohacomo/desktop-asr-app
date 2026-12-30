@@ -1,3 +1,4 @@
+use messages::tr;
 use std::fmt;
 
 /// Adapter の失敗。ライブラリのエラーコード（`ASR_ERR_*`）があれば保持する。
@@ -29,10 +30,10 @@ pub enum AsrError {
 impl fmt::Display for AsrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Load(m) => write!(f, "ASRライブラリを読み込めません: {m}"),
-            Self::Incompatible(m) => write!(f, "ASRライブラリの版が合いません: {m}"),
-            Self::InvalidOptions(m) => write!(f, "ASRの設定が不正です: {m}"),
-            Self::Create(m) => write!(f, "ASRエンジンを作れません: {m}"),
+            Self::Load(m) => write!(f, "{}", tr!("asrError.asrError", m = m)),
+            Self::Incompatible(m) => write!(f, "{}", tr!("asrError.asrError2", m = m)),
+            Self::InvalidOptions(m) => write!(f, "{}", tr!("asrError.asrError3", m = m)),
+            Self::Create(m) => write!(f, "{}", tr!("asrError.asrError4", m = m)),
             Self::Call {
                 call,
                 code,
@@ -40,16 +41,24 @@ impl fmt::Display for AsrError {
                 message,
             } => write!(
                 f,
-                "{call} が失敗しました（{code} {}）: {}",
-                name.as_deref().unwrap_or("?"),
-                message.as_deref().unwrap_or("")
+                "{}",
+                tr!(
+                    "asrError.asrError5",
+                    call = call,
+                    code = code,
+                    unwrap_or = name.as_deref().unwrap_or("?"),
+                    unwrap_or2 = message.as_deref().unwrap_or("")
+                )
             ),
-            Self::Stopped => write!(f, "ASRエンジンは停止しています"),
-            Self::Decode(m) => write!(f, "音声を読み込めません: {m}"),
+            Self::Stopped => write!(f, "{}", tr!("asrError.asrError6")),
+            Self::Decode(m) => write!(f, "{}", tr!("asrError.asrError7", m = m)),
             Self::Backlog { samples } => write!(
                 f,
-                "認識が追いついていないため {:.1} 秒分の音声を認識に渡せませんでした",
-                *samples as f64 / crate::SAMPLE_RATE as f64
+                "{}",
+                tr!(
+                    "asrError.asrError8",
+                    value = format_args!("{:.1}", *samples as f64 / crate::SAMPLE_RATE as f64)
+                )
             ),
         }
     }

@@ -4,6 +4,7 @@
 //!   試験の設定（`DESKTOP_ASR_PATH_PROMPT`、ダイアログを出さず入力欄で聞く）では入力されたパスへ書ける。
 //! - 同じフォルダの一時ファイルへ書いて flush してから置き換える。途中で失敗しても元のファイルを壊さない。
 
+use messages::tr;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -79,7 +80,7 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
                 .get(i + 1..i + 3)
                 .and_then(|h| std::str::from_utf8(h).ok())
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-                .ok_or_else(|| "パスの符号化が正しくありません".to_string())?;
+                .ok_or_else(|| tr!("shellExportFile.percentDecode").to_string())?;
             out.push(hex);
             i += 3;
         } else {
@@ -87,7 +88,7 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| "パスが UTF-8 ではありません".to_string())
+    String::from_utf8(out).map_err(|_| tr!("shellExportFile.percentDecode2").to_string())
 }
 
 /// 一時ファイルに書いてから置き換える。
@@ -97,6 +98,7 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// 許可時に記録した実ディレクトリと一致する場合だけ書き出す。
+#[allow(clippy::too_many_lines)] // 文言の引数を改行して書く分だけ長い
 pub fn write_atomically_in_parent(
     path: &Path,
     data: &[u8],
@@ -105,24 +107,30 @@ pub fn write_atomically_in_parent(
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "書き出し先は絶対パスで指定してください",
+            tr!("shellExportFile.writeAtomicallyInParent"),
         ));
     }
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                tr!("shellExportFile.writeAtomicallyInParent2"),
+            )
         })?;
     let canonical_dir = std::fs::canonicalize(dir)?;
     if expected_parent.is_some_and(|expected| expected != canonical_dir.as_path()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "選択した保存先のフォルダが変更されています",
+            tr!("shellExportFile.writeAtomicallyInParent3"),
         ));
     }
     let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "ファイル名がありません")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            tr!("shellExportFile.writeAtomicallyInParent4"),
+        )
     })?;
     // 親の symlink は選択時に解決した実ディレクトリへ固定し、対象ファイル自体の symlink は拒否する。
     let target = canonical_dir.join(name);
@@ -130,20 +138,20 @@ pub fn write_atomically_in_parent(
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "書き出し先にシンボリックリンクは指定できません",
+                tr!("shellExportFile.writeAtomicallyInParent5"),
             ));
         }
         Ok(metadata) if metadata.is_dir() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "書き出し先がフォルダです",
+                tr!("shellExportFile.writeAtomicallyInParent6"),
             ));
         }
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "通常のファイル以外には書き出せません",
+                tr!("shellExportFile.writeAtomicallyInParent7"),
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -176,11 +184,12 @@ pub fn write_atomically_in_parent(
         let temp = temp_path.as_ref().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                "一時ファイルを確保できません",
+                tr!("shellExportFile.writeAtomicallyInParent8"),
             )
         })?;
-        let mut file =
-            file.ok_or_else(|| std::io::Error::other("一時ファイルのハンドルがありません"))?;
+        let mut file = file.ok_or_else(|| {
+            std::io::Error::other(tr!("shellExportFile.writeAtomicallyInParent9"))
+        })?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
@@ -188,7 +197,7 @@ pub fn write_atomically_in_parent(
         if std::fs::canonicalize(dir)? != canonical_dir {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "選択した保存先のフォルダが変更されています",
+                tr!("shellExportFile.writeAtomicallyInParent3"),
             ));
         }
         std::fs::rename(temp, &target)

@@ -3,6 +3,7 @@ import { EXPORT_FORMATS, isAudioFormat, type ExportFormat, type TextOptions } fr
 import { updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./ExportDialog.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ExportChoice {
   format: ExportFormat;
@@ -47,16 +48,16 @@ export function ExportDialog({
 
   return (
     <ConfirmDialog
-      title="エクスポート"
+      title={tr("common.export")}
       body={
-        audio ? "録音・取り込んだ音声を書き出します。" : `${segmentCount} 件の発話を書き出します。`
+        audio ? tr("exportDialog.body") : tr("exportDialog.body2", { segmentCount })
       }
-      confirmLabel={asksPath || audio ? "保存先を選ぶ…" : "ダウンロード"}
+      confirmLabel={asksPath || audio ? tr("exportDialog.confirmLabel") : tr("exportDialog.confirmLabel2")}
       confirmDisabled={audio ? !audioAvailable || !asksPath : segmentCount === 0}
       onCancel={onCancel}
       onConfirm={() => onConfirm({ format, options: { speakers, timestamps }, info: exportInfo })}
     >
-      <div className={styles.formats} role="radiogroup" aria-label="形式">
+      <div className={styles.formats} role="radiogroup" aria-label={tr("exportDialog.label")}>
         {formats.map((f) => {
           const disabled = isAudioFormat(f.format) && (!audioAvailable || !asksPath);
           return (
@@ -81,7 +82,7 @@ export function ExportDialog({
                   <span className={styles.ext}>.{f.ext}</span>
                 </span>
                 <span className={styles.formatNote}>
-                  {disabled ? (audioAvailable ? "保存先を選べないため使えません" : "音声がありません（録音中も不可）") : f.description}
+                  {disabled ? (audioAvailable ? tr("exportDialog.text") : tr("exportDialog.text2")) : f.description}
                 </span>
               </span>
             </label>
@@ -96,7 +97,7 @@ export function ExportDialog({
             disabled={!paragraphLike}
             onChange={(e) => setSpeakers(e.target.checked)}
           />
-          話者名
+          {tr("common.speakerName")}
         </label>
         <label className={styles.check}>
           <input
@@ -105,7 +106,7 @@ export function ExportDialog({
             disabled={!paragraphLike}
             onChange={(e) => setTimestamps(e.target.checked)}
           />
-          時刻
+          {tr("common.time")}
         </label>
         <label className={styles.check}>
           <input
@@ -114,16 +115,16 @@ export function ExportDialog({
             disabled={!paragraphLike || infoLabels.length === 0}
             onChange={(e) => updateUiPrefs({ exportInfo: e.target.checked })}
           />
-          冒頭に文書情報
+          {tr("exportDialog.text3")}
         </label>
         <span className={styles.optionsNote}>
           {paragraphLike
             ? infoLabels.length > 0
-              ? `文書情報は、書いてある項目（${infoLabels.join("・")}）を本文の前に付けます。`
-              : "文書情報は、まだ何も書いていないので付けられません。サイドメニューの「文書情報」で書けます。"
+              ? tr("exportDialog.text4", { list: infoLabels.join("・") })
+              : tr("exportDialog.text5")
             : format === "srt" || format === "vtt"
-              ? "字幕の分け方は 設定 › コピーと書き出し › 字幕の分け方 で変えます。"
-              : "この形式には選べる設定がありません。"}
+              ? tr("exportDialog.text6")
+              : tr("exportDialog.text7")}
         </span>
       </div>
     </ConfirmDialog>

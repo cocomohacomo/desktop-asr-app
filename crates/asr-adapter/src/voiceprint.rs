@@ -14,6 +14,7 @@
 //! 呼び出しはロック待ち（最大 10 秒）や話者モデルの読み込み（最初の登録）で止まることがある。
 //! UI のスレッドから呼ばない。
 
+use messages::tr;
 use std::ffi::{CString, c_char};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -117,7 +118,7 @@ impl Library {
         let raw = unsafe { (self.api.asr_voiceprint_db_open)(text.as_ptr()) };
         if raw.is_null() {
             return Err(AsrError::Create(
-                "声紋ストアを開けません（メモリ不足）".into(),
+                tr!("asrVoiceprint.openVoiceprintStore").into(),
             ));
         }
         Ok(VoiceprintStore {
@@ -208,8 +209,9 @@ impl VoiceprintStore {
         name: Option<&str>,
     ) -> Result<usize> {
         let (id, name) = (cstring(id)?, optional(name)?);
-        let rate = i32::try_from(sample_rate)
-            .map_err(|_| AsrError::InvalidOptions(format!("サンプルレート {sample_rate}")))?;
+        let rate = i32::try_from(sample_rate).map_err(|_| {
+            AsrError::InvalidOptions(tr!("asrVoiceprint.enroll", sample_rate = sample_rate))
+        })?;
         // SAFETY: samples は len 個の float。文字列は有効か NULL。
         let rc = unsafe {
             (self.api.asr_voiceprint_db_enroll)(
@@ -286,7 +288,7 @@ impl VoiceprintStore {
             call,
             code: sys::ERR_FORMAT,
             name: None,
-            message: Some(format!("JSON を読めません: {error}")),
+            message: Some(tr!("asrVoiceprint.str", error = error)),
         }
     }
 }
@@ -345,13 +347,13 @@ fn checked_seconds(seconds: f64) -> serde_json::Result<f64> {
     if seconds.is_finite() && seconds >= 0.0 {
         Ok(seconds)
     } else {
-        Err(invalid("長さ（seconds）が不正です"))
+        Err(invalid(tr!("asrVoiceprint.checkedSeconds")))
     }
 }
 
 fn profile(json: ProfileJson) -> serde_json::Result<VoiceprintProfile> {
     if json.id.is_empty() {
-        return Err(invalid("ID が空です"));
+        return Err(invalid(tr!("asrVoiceprint.profile")));
     }
     Ok(VoiceprintProfile {
         id: json.id,

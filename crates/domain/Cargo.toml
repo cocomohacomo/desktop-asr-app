@@ -12,6 +12,7 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
+messages.workspace = true
 unicode-segmentation.workspace = true
 rand.workspace = true
 

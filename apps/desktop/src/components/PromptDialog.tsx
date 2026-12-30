@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./ConfirmDialog.module.css";
 import promptStyles from "./PromptDialog.module.css";
+import { tr } from "../i18n.ts";
 
 export interface PromptDialogProps {
   title: string;
@@ -59,7 +60,7 @@ export function PromptDialog({
           />
         </label>
         <div className={styles.actions}>
-          <Button onClick={onCancel}>キャンセル</Button>
+          <Button onClick={onCancel}>{tr("common.cancel")}</Button>
           <Button
             variant="primary"
             disabled={!canConfirm}

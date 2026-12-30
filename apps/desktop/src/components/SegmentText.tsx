@@ -27,6 +27,7 @@ import type { CrossSelect } from "../app/useCrossSelection.ts";
 import { moveCaretVertically, type CaretGoal } from "../app/verticalCaret.ts";
 import { paintTextRuns, type SuggestionUi } from "./paintTextRuns.ts";
 import styles from "./Transcript.module.css";
+import { tr } from "../i18n.ts";
 
 /**
  * Shift+←→ で発話の端を越えるとき、選択を隣の発話の 1 文字目（前なら最後の文字）まで伸ばす。
@@ -247,7 +248,7 @@ export function SegmentText({
       contentEditable={editable}
       suppressContentEditableWarning
       spellCheck={false}
-      title={segment.locked ? "再認識中のため編集できません" : undefined}
+      title={segment.locked ? tr("segmentText.title") : undefined}
       onMouseDown={() => {
         caretGoal.x = null;
       }}

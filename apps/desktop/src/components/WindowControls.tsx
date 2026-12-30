@@ -2,6 +2,7 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { useContext, useEffect } from "react";
 import { useMaximized, WindowFrameContext } from "../app/windowFrame.ts";
 import styles from "./WindowControls.module.css";
+import { tr } from "../i18n.ts";
 
 /** 画面が描くタイトルバーの右端: 最小化・最大化・閉じる。OS の枠があるときは出さない。 */
 export function WindowControls() {
@@ -29,12 +30,12 @@ export function WindowControls() {
     </button>
   );
   return (
-    <div className={styles.controls} role="group" aria-label="ウィンドウ">
-      {button("最小化", Minus, 16, frame.minimize)}
+    <div className={styles.controls} role="group" aria-label={tr("windowControls.label")}>
+      {button(tr("windowControls.button"), Minus, 16, frame.minimize)}
       {maximized
-        ? button("元の大きさに戻す", Copy, 14, frame.toggleMaximize)
-        : button("最大化", Square, 13, frame.toggleMaximize)}
-      {button("閉じる", X, 18, frame.close, true)}
+        ? button(tr("windowControls.button2"), Copy, 14, frame.toggleMaximize)
+        : button(tr("windowControls.button3"), Square, 13, frame.toggleMaximize)}
+      {button(tr("common.close"), X, 18, frame.close, true)}
     </div>
   );
 }

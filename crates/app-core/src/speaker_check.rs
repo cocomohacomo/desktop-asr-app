@@ -9,6 +9,7 @@
 //! - 短い・ラベルが割れる・見本と比べられないときは、元の話者のまま。
 //! - 変えた話者は、発話を分けた操作と一緒に元に戻る。
 
+use messages::tr;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -422,9 +423,7 @@ impl Core {
             return vec![CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "splitRecognitionFailed".into(),
-                message: format!(
-                    "分けた発話の話者を判定できませんでした: {message}。元の話者のままにしています。"
-                ),
+                message: tr!("appSpeakerCheck.finishSpeakerCheck", message = message),
             }];
         }
         let verdicts = decide(running.check.origin, &running.heard());
@@ -477,7 +476,10 @@ impl Core {
         }
         SpeakerEntry {
             id,
-            name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
+            name: name.map_or_else(
+                || tr!("appSpeakerCheck.unknownSpeaker", number = number),
+                str::to_owned,
+            ),
             role: None,
         }
     }
@@ -518,7 +520,7 @@ impl Core {
                     extra.extend(ops);
                 }
             } else {
-                let label = "分けた発話の話者の判定";
+                let label = tr!("appSpeakerCheck.setCheckedSpeaker");
                 core.history.record_result(label, change, ops, &replaced);
             }
             core.commit(document)

@@ -8,6 +8,7 @@
 //!   出力先を読めない・同期できない間は、記録と一時成果物を残す。
 //! - `completed`: 公開先が無い・大きさが違えば完了扱いにしない（エラー。再処理はしない）。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 
 use crate::publish::{Settled, finish, keep, looks_like_partial_copy, settle};
@@ -66,7 +67,7 @@ pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
                 db.set_state(
                     &job.id,
                     JobState::Interrupted,
-                    Some("前回の終了時に処理中でした。先頭から処理し直します。"),
+                    Some(tr!("batchRecover.recover")),
                 )?;
                 report.interrupted.push(job.id);
             }
@@ -87,10 +88,7 @@ pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
                     std::fs::metadata(p).is_ok_and(|m| Some(m.len()) == job.output_size)
                 });
                 if !present {
-                    db.mark_output_lost(
-                        &job.id,
-                        "完了の記録はありますが、成果物が見つからないか変わっています。",
-                    )?;
+                    db.mark_output_lost(&job.id, tr!("batchRecover.recover2"))?;
                     report.lost.push(job.id);
                 }
             }
@@ -106,9 +104,9 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
     let output_dir = Path::new(&job.output_dir);
     if !output_dir.is_dir() {
         // 外付け・共有のフォルダにつながっていないだけかもしれない: 成果物が無いとはみなさない。
-        return unconfirmed(&format!(
-            "出力先のフォルダを開けません: {}。",
-            output_dir.display()
+        return unconfirmed(&tr!(
+            "batchRecover.resume",
+            output_dir = output_dir.display()
         ));
     }
     let sha = job.output_sha256.as_deref();
@@ -138,12 +136,16 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
                     }
                 }
                 Some((_, Err(e))) => {
-                    return unconfirmed(&format!("一時成果物を読めません: {e}。"));
+                    return unconfirmed(&tr!("batchRecover.resume2", e = e));
                 }
                 Some((_, Ok(false))) | None => None,
             },
             Err(e) => {
-                return unconfirmed(&format!("成果物 {} を読めません: {e}。", target.display()));
+                return unconfirmed(&tr!(
+                    "batchRecover.resume3",
+                    target = target.display(),
+                    e = e
+                ));
             }
         }
     } else {
@@ -157,7 +159,7 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
             db.set_state(
                 &job.id,
                 JobState::Interrupted,
-                Some("成果物の公開が終わっておらず、続きに使えるファイルもありません。先頭から処理し直します。"),
+                Some(tr!("batchRecover.resume4")),
             )?;
             Ok(Resumed::Lost { kept })
         }

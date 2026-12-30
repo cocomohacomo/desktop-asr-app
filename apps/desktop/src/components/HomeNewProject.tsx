@@ -13,6 +13,7 @@ import { ImportReview } from "./ImportReview.tsx";
 import { RecordingSourcePicker } from "./RecordingSourcePicker.tsx";
 import styles from "./HomeScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
+import { tr } from "../i18n.ts";
 
 /** 新規プロジェクトの作り方（ホームの 4 つのカード）。 */
 /** `media` は音声と動画のどちらも。 */
@@ -74,7 +75,7 @@ function StartCard({
           <button
             type="button"
             className={styles.info}
-            aria-label={`${title}の詳しい説明`}
+            aria-label={tr("homeNewProject.buttonLabel", { title })}
             aria-expanded={open}
             aria-controls={id}
             onClick={() => setOpen((v) => !v)}
@@ -145,76 +146,76 @@ export function HomeNewProject({
     >
       <div className={styles.groupHead}>
         <h2 id="home-new" className={styles.groupTitle}>
-          新規プロジェクト
+          {tr("homeNewProject.text")}
         </h2>
         <span className={styles.groupHint}>
           <Upload size={14} aria-hidden="true" />
-          ファイルをドロップしても始められます
+          {tr("homeNewProject.text2")}
         </span>
       </div>
       <div className={styles.starts}>
         <StartCard
           icon={Mic}
-          title="録音して始める"
-          lead="すぐ録音して文字起こし。"
+          title={tr("homeNewProject.title")}
+          lead={tr("homeNewProject.lead")}
           notes={[
-            "空のプロジェクトを作り、すぐ録音とリアルタイムの文字起こしを始めます",
-            "Web会議（自分のマイクと相手の声の両方）、マイクだけ、PC の音だけから選べます",
-            "一時停止・再開ができ、機器を差し替えても自動で再開",
-            "保存先は録音のあとで決めます",
+            tr("homeNewProject.notes"),
+            tr("homeNewProject.notes2"),
+            tr("homeNewProject.notes3"),
+            tr("homeNewProject.notes4"),
           ]}
         >
           {onCommand && (
             <RecordingSourcePicker inputDevices={inputDevices} onCommand={onCommand} backend={backend} />
           )}
           <Button className={ws.cardAction} variant="primary" onClick={onStartRecording}>
-            録音を開始
+            {tr("homeNewProject.text3")}
           </Button>
         </StartCard>
         <StartCard
           icon={FileAudio}
-          title="ファイルから作る"
-          lead="音声・動画を 1 件取り込む。"
+          title={tr("homeNewProject.title2")}
+          lead={tr("homeNewProject.lead2")}
           notes={[
-            "検査してから新しいプロジェクトに取り込みます",
-            `音声: ${list(AUDIO_EXTENSIONS)}`,
-            `動画: ${list(VIDEO_EXTENSIONS)}（音声を取り出します）`,
-            "原本は変更せず .vdoc に保持。保存先は元のフォルダ",
+            tr("homeNewProject.notes5"),
+            tr("homeNewProject.notes6", { list: list(AUDIO_EXTENSIONS) }),
+            tr("homeNewProject.notes7", { list: list(VIDEO_EXTENSIONS) }),
+            tr("homeNewProject.notes8"),
           ]}
         >
           <div className={ws.cardActions}>
-            <Button onClick={() => onChooseMedia("video")}>動画を選ぶ</Button>
+            <Button onClick={() => onChooseMedia("video")}>{tr("homeNewProject.text4")}</Button>
             <Button variant="primary" onClick={() => onChooseMedia("audio")}>
-              音声を選ぶ
+              {tr("homeNewProject.text5")}
             </Button>
           </div>
         </StartCard>
         <StartCard
           icon={Layers}
-          title="まとめて作る"
-          lead="複数をバッチで文字起こし。"
+          title={tr("homeNewProject.title3")}
+          lead={tr("homeNewProject.lead3")}
           notes={[
-            "いくつもの音声・動画を順に文字起こしします",
-            "1 ファイルごとに 1 つの .vdoc を作ります",
-            "保存先のフォルダを選べます",
-            "進み具合は「バッチ処理」で確認・中止",
+            tr("homeNewProject.notes9"),
+            tr("homeNewProject.notes10"),
+            tr("homeNewProject.notes11"),
+            tr("homeNewProject.notes12"),
           ]}
         >
           <Button className={ws.cardAction} onClick={() => onChooseMedia("batch")}>
-            ファイルを選ぶ
+            {tr("homeNewProject.text6")}
           </Button>
         </StartCard>
         <StartCard
           icon={FilePlus}
-          title="空のプロジェクト"
-          lead="空の .vdoc を作る。"
+          title={tr("homeNewProject.title4")}
+          lead={tr("homeNewProject.lead4")}
           notes={[
-            "あとから録音・音声の取り込みができます",
-            "題名・作成者・タグなどは編集画面の「文書情報」で",
+            tr("homeNewProject.notes13"),
+            tr("homeNewProject.notes14"),
           ]}
         >
           <Button className={ws.cardAction} onClick={onNewProject}>
-            新規作成
+            {tr("homeNewProject.text7")}
           </Button>
         </StartCard>
       </div>

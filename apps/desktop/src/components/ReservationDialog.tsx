@@ -13,8 +13,9 @@ import { Button } from "./Button.tsx";
 import { DialogWindow } from "./DialogWindow.tsx";
 import { RecordingSourcePicker } from "./RecordingSourcePicker.tsx";
 import styles from "./ReservationDialog.module.css";
+import { tr } from "../i18n.ts";
 
-const WEEK = "日月火水木金土";
+const WEEK = tr("reservationDialog.week");
 
 /** 録音の予約: 始める日時・録る長さ・音源を決める。 */
 export function ReservationDialog({
@@ -44,7 +45,7 @@ export function ReservationDialog({
   const [problem, setProblem] = useState<string | null>(null);
   const days = Array.from({ length: RESERVE_DAYS }, (_, n) => {
     const d = new Date(startTime(opened, n, 0, 0));
-    const name = n === 0 ? "今日 " : n === 1 ? "明日 " : "";
+    const name = n === 0 ? tr("reservationDialog.daysName") : n === 1 ? tr("reservationDialog.daysName2") : "";
     return `${name}${d.getMonth() + 1}/${d.getDate()}（${WEEK[d.getDay()]}）`;
   });
   const numbers = (count: number) =>
@@ -55,13 +56,13 @@ export function ReservationDialog({
     ));
   const reserve = () => {
     const startAt = startTime(opened, day, hour, minute);
-    if (startAt <= Date.now()) return setProblem("過ぎた時刻です。これからの時刻を選んでください。");
+    if (startAt <= Date.now()) return setProblem(tr("reservationDialog.reserveSetProblem"));
     onReserve({ startAt, minutes });
     onClose();
   };
   return (
     <DialogWindow
-      title="録音を予約する"
+      title={tr("common.reserveRecording")}
       onClose={onClose}
       footer={
         <>
@@ -72,22 +73,22 @@ export function ReservationDialog({
                 onClose();
               }}
             >
-              予約を取り消す
+              {tr("reservationDialog.text")}
             </Button>
           )}
           <span className={styles.spacer} />
-          <Button onClick={onClose}>閉じる</Button>
+          <Button onClick={onClose}>{tr("common.close")}</Button>
           <Button variant="primary" onClick={reserve}>
-            {reservation ? "予約を変える" : "予約する"}
+            {reservation ? tr("reservationDialog.text2") : tr("reservationDialog.text3")}
           </Button>
         </>
       }
     >
       <div className={styles.row}>
-        <span className={styles.label}>始める時刻</span>
+        <span className={styles.label}>{tr("reservationDialog.text4")}</span>
         <span className={styles.fields}>
           <select
-            aria-label="日"
+            aria-label={tr("reservationDialog.label")}
             value={day}
             onChange={(e) => {
               setProblem(null);
@@ -101,7 +102,7 @@ export function ReservationDialog({
             ))}
           </select>
           <select
-            aria-label="時"
+            aria-label={tr("reservationDialog.label2")}
             data-autofocus=""
             value={hour}
             onChange={(e) => {
@@ -113,7 +114,7 @@ export function ReservationDialog({
           </select>
           <span aria-hidden="true">:</span>
           <select
-            aria-label="分"
+            aria-label={tr("common.minutes")}
             value={minute}
             onChange={(e) => {
               setProblem(null);
@@ -130,7 +131,7 @@ export function ReservationDialog({
         </p>
       )}
       <label className={styles.row}>
-        <span className={styles.label}>録る長さ</span>
+        <span className={styles.label}>{tr("reservationDialog.text5")}</span>
         <select
           value={minutes ?? ""}
           onChange={(e) => setMinutes(e.target.value === "" ? null : Number(e.target.value))}
@@ -143,13 +144,13 @@ export function ReservationDialog({
         </select>
       </label>
       <div className={styles.source}>
-        <span className={styles.label}>録音するもの</span>
+        <span className={styles.label}>{tr("reservationDialog.text6")}</span>
         <RecordingSourcePicker inputDevices={inputDevices} onCommand={onCommand} backend={backend} />
       </div>
       <ul className={styles.notes}>
-        <li>アプリを開いたままにしてください。最小化していても始まります。</li>
-        <li>PC がスリープしていると始まりません。ノート PC は蓋を閉じないでください。</li>
-        <li>新しい文書に録音します。時刻に開いていた文書の変更は、自動で保存してから始めます。</li>
+        <li>{tr("reservationDialog.text7")}</li>
+        <li>{tr("reservationDialog.text8")}</li>
+        <li>{tr("reservationDialog.text9")}</li>
       </ul>
     </DialogWindow>
   );

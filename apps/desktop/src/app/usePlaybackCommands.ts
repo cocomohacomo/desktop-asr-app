@@ -4,6 +4,7 @@ import { hasLoopPoints, nextLoopMode } from "./playbackMode.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import type { StreamStore } from "./useStreamVisuals.ts";
+import { tr } from "../i18n.ts";
 
 /** 再生・頭出し・ループの操作。 */
 export function usePlaybackCommands({
@@ -128,7 +129,7 @@ export function usePlaybackCommands({
     if (result.status === "rejected") return session.notify(result.message);
     if (a !== null && b !== null) {
       await session.run({ type: "SetLoop", mode: "range" });
-      session.notify("A-B ループにしました");
+      session.notify(tr("usePlaybackCommands.setLoopPointNotify"));
     }
   };
   const toggleSlowPlayback = () => {
@@ -136,7 +137,7 @@ export function usePlaybackCommands({
     const current = session.playback?.rate ?? 1;
     const next = Math.abs(current - slow) < 0.01 ? 1 : slow;
     void session.run({ type: "SetRate", rate: next });
-    session.notify(next === 1 ? "等速で再生します" : `${next} 倍速で再生します`);
+    session.notify(next === 1 ? tr("usePlaybackCommands.toggleSlowPlaybackNotify") : tr("usePlaybackCommands.toggleSlowPlaybackNotify2", { next }));
   };
   const stepRate = (step: -1 | 1) => {
     const next = Math.round((session.playback?.rate ?? 1) * 10 + step) / 10;

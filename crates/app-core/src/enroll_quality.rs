@@ -1,6 +1,8 @@
 //! 声紋登録に使う音声の品質の検査（UX-02）。短すぎる・雑音が多い・音が割れているときは
 //! 登録せず、その理由を知らせる（悪い声紋は話者識別を誤らせる）。
 
+use messages::tr;
+
 /// 声とみなす区間の合計の下限（秒）。`ENROLL_SECONDS` の下限と同じ。
 pub const MIN_VOICED_SECONDS: f64 = 3.0;
 /// 声と雑音の差（dB）の下限。
@@ -33,21 +35,23 @@ impl EnrollQuality {
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         if self.voiced_seconds < MIN_VOICED_SECONDS {
-            problems.push(format!(
-                "声の部分が約 {:.1} 秒しかありません（無音を除いて {MIN_VOICED_SECONDS:.0} 秒以上が必要）",
-                self.voiced_seconds
+            problems.push(tr!(
+                "appEnrollQuality.problems",
+                voiced_seconds = format_args!("{:.1}", self.voiced_seconds),
+                MIN_VOICED_SECONDS = format_args!("{:.0}", MIN_VOICED_SECONDS)
             ));
         }
         if self.snr_db < MIN_SNR_DB {
-            problems.push(format!(
-                "雑音が多すぎます（声と雑音の差が約 {:.0} dB。{MIN_SNR_DB:.0} dB 以上が必要）",
-                self.snr_db.max(0.0)
+            problems.push(tr!(
+                "appEnrollQuality.problems2",
+                max = format_args!("{:.0}", self.snr_db.max(0.0)),
+                MIN_SNR_DB = format_args!("{:.0}", MIN_SNR_DB)
             ));
         }
         if self.clipped_ratio > MAX_CLIPPED_RATIO {
-            problems.push(format!(
-                "音が割れています（{:.1}% のサンプルが上限に達しています）",
-                self.clipped_ratio * 100.0
+            problems.push(tr!(
+                "appEnrollQuality.problems3",
+                clipped_ratio = format_args!("{:.1}", self.clipped_ratio * 100.0)
             ));
         }
         problems

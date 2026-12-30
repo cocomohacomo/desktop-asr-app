@@ -2,6 +2,7 @@ import type { Command, CommandResult, KeyBinding } from "@desktop-asr/contract";
 import { ChevronDown, ChevronRight, Keyboard, X } from "lucide-react";
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  CATEGORY_LABEL,
   FIXED_SHORTCUTS,
   SHORTCUT_ACTIONS,
   WHEN_LABEL,
@@ -21,6 +22,7 @@ import { spaceCombo } from "../app/spaceKey.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./ShortcutSettings.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ShortcutSettingsProps {
   /** 保存済みの変更（既定から変えた操作だけ）。 */
@@ -33,14 +35,7 @@ export interface ShortcutSettingsProps {
 /** 1 つの操作に割り当てられるキーの数（コアの検査と同じ）。 */
 const MAX_KEYS = 4;
 
-const CATEGORIES: ShortcutCategory[] = [
-  "ファイル",
-  "編集",
-  "話者",
-  "再生・認識",
-  "検索",
-  "表示",
-];
+const CATEGORIES: ShortcutCategory[] = ["file", "edit", "speaker", "playback", "search", "view"];
 
 type Show = ShortcutCategory | "all" | "changed" | "unassigned" | "clash";
 
@@ -201,49 +196,49 @@ export function ShortcutSettings({
   return (
     <section
       className={[styles.root, layout === "bar" ? styles.bar : styles.settings, layout === "page" ? styles.page : ""].join(" ")}
-      aria-label="キーボードショートカット"
+      aria-label={tr("shortcutSettings.label")}
     >
       <div className={styles.toolbar}>
         {pressed === "" ? (
           <CaptureButton
-            label="探すキーを押してください（Esc で取消）"
+            label={tr("shortcutSettings.label2")}
             onKey={setPressed}
             onLeave={() => setPressed((p) => p || null)}
           />
         ) : pressed ? (
           <span className={styles.pressed}>
-            <kbd className={styles.key}>{pressed}</kbd> を使う操作
-            <IconButton icon={X} label="キーでの絞り込みをやめる" onClick={() => setPressed(null)} />
+            <kbd className={styles.key}>{pressed}</kbd>{tr("shortcutSettings.text")}
+            <IconButton icon={X} label={tr("shortcutSettings.label3")} onClick={() => setPressed(null)} />
           </span>
         ) : (
           <input
             type="search"
             className={styles.search}
-            placeholder="操作・キーで検索"
-            aria-label="ショートカットを検索"
+            placeholder={tr("shortcutSettings.searchPlaceholder")}
+            aria-label={tr("shortcutSettings.searchLabel")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
         <Button onClick={() => setPressed("")}>
           <Keyboard size={14} aria-hidden="true" />
-          キーを押して探す
+          {tr("shortcutSettings.text2")}
         </Button>
         <select
           className={styles.category}
-          aria-label="表示する操作"
+          aria-label={tr("shortcutSettings.label4")}
           value={show}
           onChange={(e) => setShow(e.target.value as Show)}
         >
-          <option value="all">すべての操作</option>
-          <option value="changed">変更したもの（{changed.size}）</option>
-          <option value="unassigned">キーの無いもの</option>
+          <option value="all">{tr("shortcutSettings.text3")}</option>
+          <option value="changed">{tr("shortcutSettings.text4", { count: changed.size })}</option>
+          <option value="unassigned">{tr("shortcutSettings.text5")}</option>
           {(clashes.size > 0 || show === "clash") && (
-            <option value="clash">キーが重なっているもの（{clashes.size}）</option>
+            <option value="clash">{tr("shortcutSettings.text6", { count: clashes.size })}</option>
           )}
           {CATEGORIES.map((c) => (
             <option key={c} value={c}>
-              {c}
+              {CATEGORY_LABEL[c]}
             </option>
           ))}
         </select>
@@ -251,7 +246,7 @@ export function ShortcutSettings({
           disabled={changed.size === 0}
           onClick={() => void save(resolveBindings())}
         >
-          すべて既定に戻す
+          {tr("shortcutSettings.text7")}
         </Button>
       </div>
       {problem && (
@@ -267,19 +262,21 @@ export function ShortcutSettings({
                   )
                 }
               >
-                「{SHORTCUT_ACTIONS.find((d) => d.action === problem.action)?.label}」に付け替える
+                {tr("shortcutSettings.text8", {
+                  label: SHORTCUT_ACTIONS.find((d) => d.action === problem.action)?.label ?? "",
+                })}
               </Button>
-              <Button onClick={() => setProblem(null)}>やめる</Button>
+              <Button onClick={() => setProblem(null)}>{tr("common.quit")}</Button>
             </>
           )}
         </p>
       )}
-      {groups.length === 0 && <p className={styles.empty}>当てはまる操作がありません</p>}
+      {groups.length === 0 && <p className={styles.empty}>{tr("shortcutSettings.text9")}</p>}
       {groups.map(({ category, rows, fixed }) => (
         <div key={category} className={styles.group}>
           <h3 className={styles.heading}>
             {layout === "bar" || narrowed ? (
-              category
+              CATEGORY_LABEL[category]
             ) : (
               <button
                 type="button"
@@ -292,7 +289,7 @@ export function ShortcutSettings({
                 ) : (
                   <ChevronRight size={14} aria-hidden="true" />
                 )}
-                {category}
+                {CATEGORY_LABEL[category]}
                 <span className={styles.count}>{rows.length + fixed.length}</span>
               </button>
             )}
@@ -308,7 +305,7 @@ export function ShortcutSettings({
                 capture={
                   capturing?.action === def.action && (
                     <CaptureButton
-                      label="キーを押してください（Esc で取消）"
+                      label={tr("shortcutSettings.label5")}
                       onKey={onCaptured}
                       onLeave={() => setCapturing(null)}
                     />
@@ -339,7 +336,7 @@ export function ShortcutSettings({
                   <kbd className={styles.key}>{f.keys}</kbd>
                 </span>
                 <span className={styles.actions}>
-                  <span className={styles.fixed}>固定</span>
+                  <span className={styles.fixed}>{tr("shortcutSettings.text10")}</span>
                 </span>
               </li>
             ))}
@@ -376,19 +373,19 @@ function ShortcutRow({
     <li className={styles.row}>
       <Label text={def.label} where={def.when && WHEN_LABEL[def.when]} />
       <span className={styles.keys}>
-        {keys.length === 0 && !capture && <span className={styles.fixed}>なし</span>}
+        {keys.length === 0 && !capture && <span className={styles.fixed}>{tr("common.none")}</span>}
         {keys.map((key) => (
           <kbd
             key={key}
             className={[styles.key, clashes.includes(key) ? styles.clash : ""].join(" ")}
-            title={clashes.includes(key) ? "ほかの操作と重なっています" : undefined}
+            title={clashes.includes(key) ? tr("shortcutSettings.shortcutRowTitle") : undefined}
           >
             {key}
             <button
               type="button"
               className={styles.removeKey}
-              aria-label={`${def.label}の ${key} を外す`}
-              title="このキーを外す"
+              aria-label={tr("shortcutSettings.buttonLabel", { label: def.label, key })}
+              title={tr("shortcutSettings.buttonTitle")}
               onClick={() => onRemove(key)}
             >
               ×
@@ -403,21 +400,21 @@ function ShortcutRow({
               <button
                 type="button"
                 className={styles.action}
-                aria-label={`${def.label}のキーを変更`}
+                aria-label={tr("shortcutSettings.buttonLabel2", { label: def.label })}
                 onClick={() => onCapture(false)}
               >
-                変更
+                {tr("common.change")}
               </button>
             )}
             <button
               type="button"
               className={styles.action}
               disabled={full}
-              title={full ? `1 つの操作に割り当てられるキーは ${MAX_KEYS} つまでです` : undefined}
-              aria-label={`${def.label}にキーを${keys.length > 0 ? "追加" : "割り当て"}`}
+              title={full ? tr("shortcutSettings.buttonTitle2", { maxKeys: MAX_KEYS }) : undefined}
+              aria-label={tr("shortcutSettings.buttonLabel4", { label: def.label, value: keys.length > 0 ? tr("common.add") : tr("shortcutSettings.buttonLabel3") })}
               onClick={() => onCapture(true)}
             >
-              {keys.length > 0 ? "追加" : "割り当て"}
+              {keys.length > 0 ? tr("common.add") : tr("shortcutSettings.buttonLabel3")}
             </button>
           </>
         )}
@@ -425,10 +422,10 @@ function ShortcutRow({
           <button
             type="button"
             className={styles.action}
-            aria-label={`${def.label}を既定に戻す`}
+            aria-label={tr("shortcutSettings.buttonLabel5", { label: def.label })}
             onClick={onReset}
           >
-            既定に戻す
+            {tr("shortcutSettings.shortcutRowText")}
           </button>
         )}
       </span>
@@ -439,7 +436,7 @@ function ShortcutRow({
 /** 操作の名前と、その下の補足（効く場所と、名前の後ろの括弧の中）。 */
 function Label({ text, where }: { text: string; where?: string }) {
   const [, name, note] = /^(.+?)（(.+)）$/.exec(text) ?? [null, text, ""];
-  const desc = [where && `効く場所: ${where}`, note].filter(Boolean).join("。");
+  const desc = [where && tr("shortcutSettings.labelDesc", { where }), note].filter(Boolean).join("。");
   return (
     <span className={styles.label}>
       <span className={styles.name}>{name}</span>

@@ -8,6 +8,7 @@
 //! - 機械が作った話者のうち、付け直しで発話が無くなったものは、名前を付けていなければ一覧から外す。
 //! - 再認識の結果には使わない（話者を付けない, ADR-0002 I-13）。
 
+use messages::tr;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -216,7 +217,7 @@ impl Core {
             .filter(|id| !used.contains(id))
             .collect();
         let ops = self.remove_unused_speakers(&vacated);
-        self.commit_with_speakers("話者の自動修正", change, ops, after)
+        self.commit_with_speakers(tr!("appSpeakerFix.applyRelabel"), change, ops, after)
     }
 
     /// `vacated` のうち、機械が作って利用者が手を付けていない話者を外す操作。
@@ -225,7 +226,7 @@ impl Core {
             speaker.role.is_none()
                 && speaker
                     .name
-                    .strip_prefix("話者")
+                    .strip_prefix(tr!("appSpeakerFix.removeUnusedSpeakers"))
                     .is_some_and(|n| n.parse::<usize>().is_ok())
         };
         // 後ろから外すので、前の話者の位置は変わらない。

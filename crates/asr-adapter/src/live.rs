@@ -16,6 +16,7 @@
 //! - 配送待ちには上限がある（MEM-002）。超えたらコールバックを待たせ、Final は捨てない。
 //! - [`LiveEngine::cancel`] は呼んだ時点で以後の配送を止め（世代の無効化）、ネイティブの停止は裏で待つ。
 
+use messages::tr;
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -159,10 +160,7 @@ impl Turn {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 if ahead >= MAX_ENGINES {
-                    return Err(AsrError::Create(
-                        "前の音声認識の片付けが終わらないため、新しく読み込めません。少し待ってから設定し直すか、アプリを再起動してください。"
-                            .into(),
-                    ));
+                    return Err(AsrError::Create(tr!("asrLive.wait").into()));
                 }
                 for (_, stuck) in state.alive.range_mut(..self.number) {
                     *stuck = true;
@@ -522,14 +520,12 @@ where
     #[cfg(test)]
     if FAIL_NEXT_WORKER_SPAWN.swap(false, Ordering::AcqRel) {
         drop(body);
-        return Err(AsrError::Create(
-            "エンジンのスレッドを起動できません: 試験で注入した失敗".into(),
-        ));
+        return Err(AsrError::Create(tr!("asrLive.spawnWorker").into()));
     }
     thread::Builder::new()
         .name("asr-engine".into())
         .spawn(body)
-        .map_err(|e| AsrError::Create(format!("エンジンのスレッドを起動できません: {e}")))
+        .map_err(|e| AsrError::Create(tr!("asrLive.spawnWorker2", e = e)))
 }
 
 /// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
@@ -616,7 +612,7 @@ impl LiveEngine {
             },
             item_payload_bytes,
         )
-        .map_err(|e| AsrError::Create(format!("配送スレッドを起動できません: {e}")))?;
+        .map_err(|e| AsrError::Create(tr!("asrLive.spawn", e = e)))?;
         let configured = config
             .options
             .extra
@@ -719,7 +715,7 @@ impl LiveEngine {
         let channels = channels.max(1);
         if samples.len() % usize::from(channels) != 0 {
             return Err(AsrError::InvalidOptions(
-                "多チャンネルの音声がフレームの途中で切れています".into(),
+                tr!("asrLive.feedInterleaved").into(),
             ));
         }
         let n =
@@ -748,7 +744,7 @@ impl LiveEngine {
         let channels = channels.max(1);
         if samples.len() % usize::from(channels) != 0 {
             return Err(AsrError::InvalidOptions(
-                "多チャンネルの音声がフレームの途中で切れています".into(),
+                tr!("asrLive.feedInterleaved").into(),
             ));
         }
         let n =

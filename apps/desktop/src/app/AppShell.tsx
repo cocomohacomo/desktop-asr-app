@@ -49,6 +49,7 @@ import { ReservationDialog } from "../components/ReservationDialog.tsx";
 import { formatWhen, rescueName, saveSettled } from "./reservation.ts";
 import { useReservation } from "./useReservation.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
+import { tr } from "../i18n.ts";
 
 export interface AppShellProps {
   backend: Backend;
@@ -158,8 +159,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   documentRef.current = session.document;
   const locksRef = useRef(session.recognitionLocks);
   locksRef.current = session.recognitionLocks;
-  const projectNameRef = useRef("無題");
-  projectNameRef.current = session.project?.name ?? "無題";
+  const projectNameRef = useRef(tr("common.untitled"));
+  projectNameRef.current = session.project?.name ?? tr("common.untitled");
   const { supported: canReserve, reservation, reserve } = useReservation(backend, {
     status: () => closeState.current.status,
     // 終わらないものを待ち続けて、録音を逃さない。
@@ -167,7 +168,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       Promise.race([
         waitForStatus(predicate),
         new Promise<never>((_, reject) => {
-          window.setTimeout(() => reject(new Error("状態が変わりません")), RESERVE_WAIT_MS);
+          window.setTimeout(() => reject(new Error(tr("appShell.waitForError"))), RESERVE_WAIT_MS);
         }),
       ]),
     run: session.run,
@@ -313,7 +314,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   /** 名前を付けて保存の初期のファイル名。 */
   const suggestedName = () => {
-    const name = session.project?.name ?? "無題";
+    const name = session.project?.name ?? tr("common.untitled");
     return name.endsWith(".vdoc")
       ? name
       : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
@@ -449,7 +450,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     setImportSaveFallback(false);
   };
 
-  const fileNameOf = (path: string) => path.split(/[/\\]/).pop() || "無題";
+  const fileNameOf = (path: string) => path.split(/[/\\]/).pop() || tr("common.untitled");
 
   const placeFor = async (path: string) => {
     const folder = resolveImportFolder(path, true, "").folder;
@@ -542,7 +543,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       setImportSavePath(folder);
       return;
     }
-    const name = importInspection?.fileName ?? "無題";
+    const name = importInspection?.fileName ?? tr("common.untitled");
     const picked = await backend.choosePaths?.(
       PATH_KINDS.saveAs,
       suggestedProjectName(name),
@@ -611,7 +612,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   const hasProject =
     Boolean(session.project?.path) ||
-    Boolean(session.project && session.project.name !== "無題");
+    Boolean(session.project && session.project.name !== tr("common.untitled"));
   const editingFile =
     hasProject ||
     Boolean(
@@ -632,7 +633,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       setScreen("libraries");
     },
     onBack: editingFile ? () => setScreen("editor") : undefined,
-    editingName: session.project?.name ?? "無題",
+    editingName: session.project?.name ?? tr("common.untitled"),
     fileProgress: session.fileProgress,
     reservation: reservationChip,
   };
@@ -693,7 +694,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
   const versionNote =
     session.coreVersion && session.coreVersion !== CONTRACT_VERSION
-      ? `（契約不一致 UI ${CONTRACT_VERSION} / コア ${session.coreVersion}）`
+      ? tr("appShell.versionNote", { contractVersion: CONTRACT_VERSION, coreVersion: session.coreVersion })
       : "";
 
   const noticeHandlers: NoticeHandlers = {
@@ -762,7 +763,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           }}
           editing={
             editingFile
-              ? { name: session.project?.name ?? "無題", dirty: Boolean(session.project?.dirty) }
+              ? { name: session.project?.name ?? tr("common.untitled"), dirty: Boolean(session.project?.dirty) }
               : null
           }
           onResumeEditing={() => setScreen("editor")}
@@ -827,7 +828,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           activationBlocked={
             hasProject || session.document
               ? null
-              : "プロジェクトを開くと、辞書を有効にできます"
+              : tr("appShell.activationBlocked")
           }
           features={session.features}
           appDbBackups={session.appDbBackups}
@@ -889,9 +890,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       {overwritePath && (
         <ConfirmDialog
-          title="同じ名前のファイルがあります"
-          body={`${overwritePath}\n取り込んで保存すると、このファイルを上書きします。`}
-          confirmLabel="上書きする"
+          title={tr("appShell.title")}
+          body={tr("appShell.body", { overwritePath })}
+          confirmLabel={tr("appShell.confirmLabel")}
           onCancel={() => setOverwritePath(null)}
           onConfirm={() => {
             setImportSavePath(overwritePath);
@@ -902,21 +903,21 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       {closeReasons && (
         <ConfirmDialog
-          title="アプリを終了しますか？"
+          title={tr("appShell.title2")}
           body={
             closeBusy
-              ? "文字起こしの残りと保存を済ませています。終わったら閉じます…"
+              ? tr("appShell.body2")
               : [
                   ...closeReasons,
                   ...(trimmed && canSaveBeforeClose
-                    ? ["保存すると、切り取った前後の音声と本文は廃棄され、元に戻せません。"]
+                    ? [tr("appShell.body3")]
                     : []),
                   ...(closeError ? [closeError] : []),
                 ].join("\n")
           }
-          confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
+          confirmLabel={canSaveBeforeClose ? tr("appShell.confirmLabel2") : tr("common.finish")}
           confirmDisabled={closeBusy}
-          secondaryLabel={canSaveBeforeClose && !closeBusy ? "保存せずに終了" : undefined}
+          secondaryLabel={canSaveBeforeClose && !closeBusy ? tr("appShell.secondaryLabel") : undefined}
           onSecondary={() => {
             setCloseReasons(null);
             void backend.confirmClose?.();
@@ -965,12 +966,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       {unsavedResolver && (
         <ConfirmDialog
-          title="保存していない変更があります"
+          title={tr("appShell.title3")}
           body={
-            "続行すると未保存の編集内容は破棄されます。\n" +
-            "先に保存する場合はキャンセルしてから保存してください。"
+            tr("appShell.body4")
           }
-          confirmLabel="破棄して続行"
+          confirmLabel={tr("appShell.confirmLabel3")}
           onCancel={() => {
             unsavedResolver("cancel");
             setUnsavedResolver(null);
@@ -984,16 +984,16 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       {prompt && promptResolver && prompt.type === "passphrase" && (
         <PromptDialog
-          title="声紋バックアップのパスフレーズ"
+          title={tr("appShell.title4")}
           body={
             prompt.purpose === "restore"
-              ? "このバックアップを作ったときのパスフレーズを入力してください。"
-              : "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+              ? tr("appShell.body5")
+              : tr("appShell.body6")
           }
-          label="パスフレーズ"
+          label={tr("appShell.label")}
           allowEmpty
           initialValue=""
-          confirmLabel={prompt.purpose === "restore" ? "復元" : "バックアップ"}
+          confirmLabel={prompt.purpose === "restore" ? tr("common.restore") : tr("common.backup")}
           onCancel={() => {
             promptResolver(null);
             setPromptResolver(null);

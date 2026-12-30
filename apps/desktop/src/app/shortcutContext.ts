@@ -1,4 +1,5 @@
 import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * ショートカットの表示（画面下, v3.0）で出す、いまフォーカスのある場所でよく使うキー。
@@ -7,14 +8,14 @@ import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboard
 export type ShortcutContext = "text" | "range" | "name" | "boundary" | "find" | "menu" | "space" | "general";
 
 export const CONTEXT_LABEL: Record<ShortcutContext, string> = {
-  text: "本文",
-  range: "本文（範囲選択中）",
-  name: "話者の名前欄",
-  boundary: "タイムラインの境界",
-  find: "本文内の検索",
-  menu: "コマンドメニュー",
-  space: "Space を押している間",
-  general: "編集画面",
+  text: tr("common.body"),
+  range: tr("shortcutContext.contextLabelRange"),
+  name: tr("shortcutContext.contextLabelName"),
+  boundary: tr("shortcutContext.contextLabelBoundary"),
+  find: tr("shortcutContext.contextLabelFind"),
+  menu: tr("shortcutContext.contextLabelMenu"),
+  space: tr("shortcutContext.contextLabelSpace"),
+  general: tr("shortcutContext.contextLabelGeneral"),
 };
 
 /** フォーカスのある要素と本文の選択から、場所を決める。 */
@@ -40,22 +41,22 @@ export interface ShortcutHint {
 
 /** Space を押している間に出すキー。 */
 const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
-  ["playFromCaret", "ここから続けて再生 / 停止"],
-  ["togglePlayback", "止めた所から再開 / 一時停止"],
-  ["seekBack", "3 秒戻る"],
-  ["seekForward", "3 秒進む"],
-  ["chunkEndEarlier", "チャンクの終了を前へ"],
-  ["chunkEndLater", "チャンクの終了を後ろへ"],
-  ["chunkStartEarlier", "チャンクの開始を前へ"],
-  ["chunkStartLater", "チャンクの開始を後ろへ"],
-  ["slower", "0.1 倍遅く"],
-  ["faster", "0.1 倍速く"],
-  ["slowPlayback", "聞き直しの速さ / 1.0×"],
-  ["cyclePlaybackMode", "ループを切り替え"],
-  ["setLoopA", "A を置く"],
-  ["setLoopB", "B を置く"],
-  ["volumeUp", "音量を上げる"],
-  ["volumeDown", "音量を下げる"],
+  ["playFromCaret", tr("shortcutContext.playFromCaretSpaceHints")],
+  ["togglePlayback", tr("shortcutContext.togglePlaybackSpaceHints")],
+  ["seekBack", tr("shortcutContext.seekBackSpaceHints")],
+  ["seekForward", tr("shortcutContext.seekForwardSpaceHints")],
+  ["chunkEndEarlier", tr("shortcutContext.chunkEndEarlierSpaceHints")],
+  ["chunkEndLater", tr("shortcutContext.chunkEndLaterSpaceHints")],
+  ["chunkStartEarlier", tr("shortcutContext.chunkStartEarlierSpaceHints")],
+  ["chunkStartLater", tr("shortcutContext.chunkStartLaterSpaceHints")],
+  ["slower", tr("shortcutContext.slowerSpaceHints")],
+  ["faster", tr("shortcutContext.fasterSpaceHints")],
+  ["slowPlayback", tr("shortcutContext.slowPlaybackSpaceHints")],
+  ["cyclePlaybackMode", tr("shortcutContext.cyclePlaybackModeSpaceHints")],
+  ["setLoopA", tr("shortcutContext.setLoopASpaceHints")],
+  ["setLoopB", tr("shortcutContext.setLoopBSpaceHints")],
+  ["volumeUp", tr("shortcutContext.volumeUpSpaceHints")],
+  ["volumeDown", tr("shortcutContext.volumeDownSpaceHints")],
 ];
 
 /** 場所ごとのよく使うキー。変更できる操作は今の割り当てを引く（割り当てが無ければ出さない）。 */
@@ -75,68 +76,68 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
   switch (context) {
     case "text":
       return [
-        ...k("breakParagraph", "改段落（話者はそのまま）"),
-        ...k("splitSpeaker", "改段落して別の話者にする"),
-        ...fixed("Backspace / Delete（段落の端）", "前 / 次の段落とつなげる"),
-        ...k("commandMenu", "コマンドメニュー（話者・提案・操作）"),
-        ...speakers("話者を割り当て / 未割当"),
-        ...k("renameSpeaker", "段落の話者名を直す"),
-        ...k("loopFromCaret", "ここから発話をくり返し再生 / 停止"),
-        ...k("playFromCaret", "ここから続けて再生 / 停止"),
-        ...fixed("Space を押したまま", "再生とチャンク境界のキーを表示"),
-        ...fixed("Shift+Space", "空白を入力"),
-        ...k("nextReview", "次の要確認箇所"),
-        ...k("focusBoundary", "近くの境界を動かす"),
-        ...k("findInText", "本文内を検索"),
-        ...k("undo", "元に戻す"),
+        ...k("breakParagraph", tr("shortcutContext.textBreakParagraphK")),
+        ...k("splitSpeaker", tr("shortcutContext.textSplitSpeakerK")),
+        ...fixed(tr("shortcutContext.textFixed"), tr("shortcutContext.textFixed2")),
+        ...k("commandMenu", tr("shortcutContext.textCommandMenuK")),
+        ...speakers(tr("shortcutContext.textSpeakers")),
+        ...k("renameSpeaker", tr("shortcutContext.textRenameSpeakerK")),
+        ...k("loopFromCaret", tr("shortcutContext.textLoopFromCaretK")),
+        ...k("playFromCaret", tr("shortcutContext.playFromCaretSpaceHints")),
+        ...fixed(tr("shortcutContext.textFixed3"), tr("shortcutContext.textFixed4")),
+        ...fixed("Shift+Space", tr("shortcutContext.textFixed5")),
+        ...k("nextReview", tr("common.nextReview")),
+        ...k("focusBoundary", tr("shortcutContext.textFocusBoundaryK")),
+        ...k("findInText", tr("common.findInText")),
+        ...k("undo", tr("common.undo")),
       ];
     case "range":
       return [
-        ...k("recognizeAsChunk", "選択範囲を1つのチャンクに切り出して再認識"),
-        ...k("reRecognizeSelection", "選んだ文字を再認識"),
-        ...k("mergeSelection", "選択範囲の発話を結合"),
-        ...k("commandMenu", "コマンドメニュー（右クリックでも開く）"),
-        ...speakers("範囲の発話に話者を割り当て / 未割当"),
-        ...fixed("Shift+←→↑↓", "範囲を伸ばす・縮める"),
-        ...fixed("Ctrl+C / Ctrl+X", "コピー / 切り取り"),
-        ...fixed("Esc", "選択を解除"),
+        ...k("recognizeAsChunk", tr("shortcutContext.rangeRecognizeAsChunkK")),
+        ...k("reRecognizeSelection", tr("shortcutContext.rangeReRecognizeSelectionK")),
+        ...k("mergeSelection", tr("shortcutContext.rangeMergeSelectionK")),
+        ...k("commandMenu", tr("shortcutContext.rangeCommandMenuK")),
+        ...speakers(tr("shortcutContext.rangeSpeakers")),
+        ...fixed("Shift+←→↑↓", tr("shortcutContext.rangeFixed")),
+        ...fixed("Ctrl+C / Ctrl+X", tr("shortcutContext.rangeFixed2")),
+        ...fixed("Esc", tr("shortcutContext.rangeEscFixed")),
       ];
     case "name":
       return [
-        ...fixed("Enter", "確定（新しい名前なら話者を作る）"),
-        ...fixed("↑↓", "候補を選ぶ"),
-        ...fixed("Tab", "候補で補って確定"),
-        ...fixed("空欄で Enter", "未割当にする"),
-        ...fixed("Esc", "取消して本文へ"),
+        ...fixed("Enter", tr("shortcutContext.nameEnterFixed")),
+        ...fixed("↑↓", tr("shortcutContext.nameFixed")),
+        ...fixed("Tab", tr("shortcutContext.nameTabFixed")),
+        ...fixed(tr("shortcutContext.nameFixed2"), tr("shortcutContext.nameFixed3")),
+        ...fixed("Esc", tr("shortcutContext.nameEscFixed")),
       ];
     case "boundary":
       return [
-        ...pair(["boundaryEarlier", "boundaryLater"], "境界を動かす（ドラッグでも）"),
-        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], "10 ms ずつ動かす"),
-        ...pair(["boundaryPrev", "boundaryNext"], "隣の境界へ"),
-        ...pair(["boundaryPrevChunk", "boundaryNextChunk"], "隣のチャンク境界へ"),
-        ...k("boundaryCommit", "確定（チャンク境界は前後を再認識）"),
-        ...fixed("Esc", "取消（もう一度で本文へ）"),
-        ...k("zoomIn", "拡大"),
-        ...k("zoomOut", "縮小"),
-        ...k("zoomReset", "拡大率を元に戻す"),
-        ...k("loopFromCaret", "発話をくり返し再生 / 停止"),
+        ...pair(["boundaryEarlier", "boundaryLater"], tr("shortcutContext.boundaryPair")),
+        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], tr("shortcutContext.boundaryPair2")),
+        ...pair(["boundaryPrev", "boundaryNext"], tr("shortcutContext.boundaryPair3")),
+        ...pair(["boundaryPrevChunk", "boundaryNextChunk"], tr("shortcutContext.boundaryPair4")),
+        ...k("boundaryCommit", tr("shortcutContext.boundaryBoundaryCommitK")),
+        ...fixed("Esc", tr("shortcutContext.boundaryEscFixed")),
+        ...k("zoomIn", tr("shortcutContext.boundaryZoomInK")),
+        ...k("zoomOut", tr("shortcutContext.boundaryZoomOutK")),
+        ...k("zoomReset", tr("shortcutContext.boundaryZoomResetK")),
+        ...k("loopFromCaret", tr("shortcutContext.boundaryLoopFromCaretK")),
       ];
     case "find":
       return [
-        ...fixed(["Enter", ...bindings.findNext].join(" / "), "次の一致"),
-        ...fixed(["Shift+Enter", ...bindings.findPrev].join(" / "), "前の一致"),
-        ...fixed("Esc", "閉じて一致を選ぶ"),
-        ...k("searchHistory", "一致の一覧"),
+        ...fixed(["Enter", ...bindings.findNext].join(" / "), tr("shortcutContext.findFixed")),
+        ...fixed(["Shift+Enter", ...bindings.findPrev].join(" / "), tr("shortcutContext.findFixed2")),
+        ...fixed("Esc", tr("shortcutContext.findEscFixed")),
+        ...k("searchHistory", tr("shortcutContext.findSearchHistoryK")),
       ];
     case "menu":
       return [
-        ...fixed("文字を打つ", "絞り込み（無い名前は新しい話者）"),
-        ...fixed("↑↓", "選ぶ"),
-        ...fixed("Enter", "実行"),
-        ...fixed("Del", "提案を却下"),
-        ...speakers("話者を割り当て"),
-        ...fixed("Esc", "閉じて本文へ"),
+        ...fixed(tr("shortcutContext.menuFixed"), tr("shortcutContext.menuFixed2")),
+        ...fixed("↑↓", tr("shortcutContext.menuFixed3")),
+        ...fixed("Enter", tr("shortcutContext.menuEnterFixed")),
+        ...fixed("Del", tr("shortcutContext.menuDelFixed")),
+        ...speakers(tr("shortcutContext.menuSpeakers")),
+        ...fixed("Esc", tr("shortcutContext.menuEscFixed")),
       ];
     case "space":
       return SPACE_HINTS.flatMap(([action, label]) => {
@@ -145,15 +146,15 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       });
     case "general":
       return [
-        ...k("save", "保存"),
-        ...k("undo", "元に戻す"),
-        ...k("redo", "やり直す"),
-        ...k("loopFromCaret", "発話をくり返し再生 / 停止"),
-        ...k("findInText", "本文内を検索"),
-        ...k("searchHistory", "検索履歴"),
-        ...k("home", "ワークスペース"),
-        ...k("openSettings", "設定"),
-        ...k("shortcutList", "このキー操作の表示"),
+        ...k("save", tr("common.save")),
+        ...k("undo", tr("common.undo")),
+        ...k("redo", tr("common.redo")),
+        ...k("loopFromCaret", tr("shortcutContext.boundaryLoopFromCaretK")),
+        ...k("findInText", tr("common.findInText")),
+        ...k("searchHistory", tr("shortcutContext.generalSearchHistoryK")),
+        ...k("home", tr("shortcutContext.generalHomeK")),
+        ...k("openSettings", tr("common.settings")),
+        ...k("shortcutList", tr("shortcutContext.generalShortcutListK")),
       ];
   }
 }

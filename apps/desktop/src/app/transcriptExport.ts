@@ -7,6 +7,7 @@ import { speakerTextParts } from "./speakerText.ts";
 import type { CopyPrefs, SubtitlePrefs } from "./uiPrefs.ts";
 import { graphemeSlice, graphemes } from "./textOffsets.ts";
 import { csvCell } from "./csvSafety.ts";
+import { tr } from "../i18n.ts";
 
 /** 話者がそろった、ひと続きの発言（同じ話者の発話をまとめる）。 */
 export interface SpeakerBlock {
@@ -63,7 +64,7 @@ function pieces(
         const to = Math.min(b, starts.find((at) => at > from) ?? b);
         if (to <= from) continue;
         out.push({
-          speaker: part.speaker ?? "未割当",
+          speaker: part.speaker ?? tr("common.unassigned"),
           text: graphemeSlice(part.text, from - cursor, to - cursor),
           start: segment.start,
           end: segment.end,
@@ -391,11 +392,11 @@ export function toVtt(
 
 /** CSV（Excel で文字化けしないよう BOM つき）。1 行 1 発話・話者。 */
 export function toCsv(segments: readonly Seg[], names: ReadonlyMap<string, string>, rate: number): string {
-  const rows = [["開始", "終了", "話者", "本文"]];
+  const rows = [[tr("transcriptExport.toCsvRows"), tr("common.exit"), tr("common.speaker"), tr("common.body")]];
   for (const s of segments) {
     for (const part of speakerTextParts(s, names)) {
       if (part.text.trim() === "") continue;
-      rows.push([clock(s.start, rate, "."), clock(s.end, rate, "."), part.speaker ?? "未割当", part.text]);
+      rows.push([clock(s.start, rate, "."), clock(s.end, rate, "."), part.speaker ?? tr("common.unassigned"), part.text]);
     }
   }
   return `\uFEFF${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n`;
@@ -552,16 +553,16 @@ export const EXPORT_FORMATS: readonly {
   mime: string;
   description: string;
 }[] = [
-  { format: "txt", label: "テキスト", ext: "txt", mime: "text/plain;charset=utf-8", description: "話者ごとの段落。話者名・時刻は選べます" },
-  { format: "md", label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8", description: "見出し・話者名を Markdown で。Notion・GitHub・社内 Wiki に貼れます" },
-  { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: "話者名を太字にした Word 文書" },
-  { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
-  { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
-  { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
-  { format: "mp3", label: "音声（MP3）", ext: "mp3", mime: "audio/mpeg", description: "小さなファイル。どの機器でも聞けるので、人に送るのに向きます" },
-  { format: "aac", label: "音声（AAC）", ext: "m4a", mime: "audio/mp4", description: "小さなファイル。iPhone・Mac やスマホ向け" },
-  { format: "flac", label: "音声（FLAC）", ext: "flac", mime: "audio/flac", description: "音質を保ったまま WAV の半分ほどの大きさに。保管に向きます" },
-  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "圧縮しない音声。大きいですが、音声編集ソフトで確実に開けます" },
+  { format: "txt", label: tr("transcriptExport.exportFormatsLabel"), ext: "txt", mime: "text/plain;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription") },
+  { format: "md", label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription2") },
+  { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: tr("transcriptExport.exportFormatsDescription3") },
+  { format: "srt", label: tr("transcriptExport.exportFormatsLabel2"), ext: "srt", mime: "application/x-subrip;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription4") },
+  { format: "vtt", label: tr("transcriptExport.exportFormatsLabel3"), ext: "vtt", mime: "text/vtt;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription5") },
+  { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription6") },
+  { format: "mp3", label: tr("transcriptExport.exportFormatsLabel4"), ext: "mp3", mime: "audio/mpeg", description: tr("transcriptExport.exportFormatsDescription7") },
+  { format: "aac", label: tr("transcriptExport.exportFormatsLabel5"), ext: "m4a", mime: "audio/mp4", description: tr("transcriptExport.exportFormatsDescription8") },
+  { format: "flac", label: tr("transcriptExport.exportFormatsLabel6"), ext: "flac", mime: "audio/flac", description: tr("transcriptExport.exportFormatsDescription9") },
+  { format: "wav", label: tr("transcriptExport.exportFormatsLabel7"), ext: "wav", mime: "audio/wav", description: tr("transcriptExport.exportFormatsDescription10") },
 ];
 
 /** 書き出す中身（音声は除く。音声はコアが書く）。 */

@@ -1,5 +1,6 @@
 //! アクターのファイル操作のうち、プロジェクトを開く・保存する・音声を取り込む・ロック・復旧。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -150,7 +151,7 @@ impl Opening {
 fn superseded() -> CommandResult {
     CommandResult::rejected(
         RejectCode::StaleRevision,
-        "後から別のファイルを開いたため、このファイルは開きませんでした。",
+        tr!("appActorProjectIo.superseded"),
     )
 }
 
@@ -173,7 +174,7 @@ fn prepare_open(
     let unreadable = |message: String| {
         CommandResult::rejected(
             RejectCode::ProjectUnreadable,
-            format!("{message}。ファイルは変更していません。"),
+            tr!("appActorProjectIo.prepareOpen", message = message),
         )
     };
     if cache.is_some() {
@@ -181,7 +182,7 @@ fn prepare_open(
         progress::reserve(std::fs::metadata(path).map_or(0, |m| m.len()));
     }
     let opened = vdoc::open(Path::new(path))
-        .map_err(|e| unreadable(format!("開けません: {}", e.message)))?;
+        .map_err(|e| unreadable(tr!("appActorProjectIo.prepareOpen2", message = e.message)))?;
     if progress::cancelled() {
         return Err(superseded());
     }
@@ -200,8 +201,8 @@ fn prepare_open(
                 {
                     Some(track)
                 }
-                Ok(_) => return Err(unreadable("音声の形式・長さが記録と違います".into())),
-                Err(e) => return Err(unreadable(format!("音声を読めません: {e}"))),
+                Ok(_) => return Err(unreadable(tr!("appActorProjectIo.prepareOpen3").into())),
+                Err(e) => return Err(unreadable(tr!("appActorProjectIo.prepareOpen4", e = e))),
             }
         }
     };
@@ -379,9 +380,7 @@ impl Actor {
                 discard_unsaved,
                 prepared: Err(CommandResult::rejected(
                     RejectCode::ProjectUnreadable,
-                    format!(
-                        "メモリなどが足りず、読み込みを始められません: {error}。ファイルは変更していません。ほかのアプリを閉じてから、もう一度開いてください。"
-                    ),
+                    tr!("appActorProjectIo.startOpen", error = error),
                 )),
                 reply: failed_reply,
             })));
@@ -401,7 +400,7 @@ impl Actor {
             return (
                 CommandResult::rejected(
                     RejectCode::UnsavedChanges,
-                    "読み込んでいる間に今のプロジェクトが変わったため、開くのをやめました。もう一度開いてください。",
+                    tr!("appActorProjectIo.finishOpenProject"),
                 ),
                 Vec::new(),
             );
@@ -486,9 +485,7 @@ impl Actor {
             Err(error) => {
                 let event = asr_recovery_notice(
                     "asrRecoveryInspectionFailed",
-                    format!(
-                        "ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"
-                    ),
+                    tr!("appActorProjectIo.inspectStartupAsrRecovery", error = error),
                 );
                 let _ = self.sender.send(Message::AsrRecoveryInspection(
                     project_id,
@@ -504,8 +501,9 @@ impl Actor {
             Err(error) => {
                 let event = asr_recovery_notice(
                     "asrRecoveryInspectionFailed",
-                    format!(
-                        "ASR の内容世代を検査できませんでした: {error}。ファイルは変更していません。"
+                    tr!(
+                        "appActorProjectIo.inspectStartupAsrRecovery2",
+                        error = error
                     ),
                 );
                 let _ = self.sender.send(Message::AsrRecoveryInspection(
@@ -557,8 +555,9 @@ impl Actor {
         {
             let event = asr_recovery_notice(
                 "asrRecoveryInspectionFailed",
-                format!(
-                    "ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"
+                tr!(
+                    "appActorProjectIo.inspectStartupAsrRecovery3",
+                    error = error
                 ),
             );
             let _ = self.sender.send(Message::AsrRecoveryInspection(
@@ -583,9 +582,9 @@ impl Actor {
                 self.held_lock = Some((vdoc.to_path_buf(), lock));
                 self.core.set_read_only(None)
             }
-            crate::lock::Acquired::Unwritable(error) => self.read_only_lock(format!(
-                "編集ロックを作れないため、読み取り専用で開きました（{error}）。"
-            )),
+            crate::lock::Acquired::Unwritable(error) => {
+                self.read_only_lock(tr!("appActorProjectIo.takeLock", error = error))
+            }
             crate::lock::Acquired::ReadOnly(reason) => self.read_only_lock(reason),
         }
     }
@@ -670,7 +669,7 @@ impl Actor {
             Err(e) => (
                 CommandResult::rejected(
                     RejectCode::FileAccess,
-                    format!("録音ファイルを消せません: {e}"),
+                    tr!("appActorProjectIo.deleteRecordingRecovery", e = e),
                 ),
                 Vec::new(),
             ),
@@ -695,7 +694,7 @@ impl Actor {
             Err(e) => (
                 CommandResult::rejected(
                     RejectCode::FileAccess,
-                    format!("録音ファイルを開けません: {e}"),
+                    tr!("appActorProjectIo.applyRecovery", e = e),
                 ),
                 Vec::new(),
             ),
@@ -716,8 +715,7 @@ impl Actor {
             match crate::lock::acquire(&path, &self.lock_owner) {
                 crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((path, lock)),
                 crate::lock::Acquired::Unwritable(reason) => {
-                    let message =
-                        format!("保存先に書き込めません（{reason}）。保存先を選び直してください。");
+                    let message = tr!("appActorProjectIo.acquireSaveTargetLock", reason = reason);
                     return Err((
                         CommandResult::rejected(RejectCode::FileAccess, message.clone()),
                         vec![CoreEvent::Notice {
@@ -731,7 +729,7 @@ impl Actor {
                     return Err((
                         CommandResult::rejected(
                             RejectCode::Locked,
-                            format!("保存先の .vdoc を保存できません: {reason}"),
+                            tr!("appActorProjectIo.acquireSaveTargetLock2", reason = reason),
                         ),
                         Vec::new(),
                     ));
@@ -833,7 +831,7 @@ impl Actor {
             Err(e) => {
                 let error = vdoc::VdocError::new(
                     vdoc::VdocErrorKind::Io,
-                    format!("保存を始められません: {e}"),
+                    tr!("appActorProjectIo.saveWithPurpose", e = e),
                 );
                 if purpose == SavePurpose::Ordinary {
                     self.maintenance.save_ended();
@@ -857,7 +855,7 @@ impl Actor {
 
     pub(super) fn import_audio(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
         let Some(loader) = self.services.loader.clone() else {
-            return unavailable("音声の読み込み機能がありません（ASRライブラリ未設定）。");
+            return unavailable(tr!("appActorProjectIo.importAudio"));
         };
         // 読み込みはコマンドの応答前に終える（取り込み中の操作を受けない）。
         match loader.load(path) {
@@ -1050,8 +1048,13 @@ fn inspect_asr_recovery_candidates(
     cursors: &std::collections::HashMap<String, u64>,
     cursor_errors: &std::collections::HashSet<String>,
 ) -> Result<Vec<CoreEvent>, String> {
-    let candidates = discover_owned_journals_for_project(directory, project_id)
-        .map_err(|error| format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"))?;
+    let candidates =
+        discover_owned_journals_for_project(directory, project_id).map_err(|error| {
+            tr!(
+                "appActorProjectIo.inspectAsrRecoveryCandidates",
+                error = error
+            )
+        })?;
     let mut outcomes = std::collections::BTreeMap::<RecoveryCandidateOutcome, usize>::new();
     let mut seen = std::collections::HashSet::new();
     let mut replayable = Vec::new();
@@ -1118,29 +1121,55 @@ fn inspect_asr_recovery_candidates(
     }
 
     let label = |outcome| match outcome {
-        RecoveryCandidateOutcome::Replayable => "再確認が必要な未反映候補",
-        RecoveryCandidateOutcome::InterruptedCandidate => "中断した認識の復旧候補",
-        RecoveryCandidateOutcome::AlreadyApplied => "適用済み候補",
-        RecoveryCandidateOutcome::StaleRevision => "文書世代が古い候補",
-        RecoveryCandidateOutcome::UnknownLegacyOwnership => "所有情報がない候補",
-        RecoveryCandidateOutcome::OwnerMismatch => "所有者が一致しない候補",
-        RecoveryCandidateOutcome::JournalCorruption => "破損したジャーナル",
-        RecoveryCandidateOutcome::JournalReadFailure => "ジャーナル読み取り失敗",
-        RecoveryCandidateOutcome::JournalChanged => "検査後に変化したジャーナル",
-        RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy => {
-            "未対応のLifecycle/ReplayPolicy候補"
+        RecoveryCandidateOutcome::Replayable => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates2")
         }
-        RecoveryCandidateOutcome::CursorUnavailableOrAhead => "カーソル不整合候補",
+        RecoveryCandidateOutcome::InterruptedCandidate => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates3")
+        }
+        RecoveryCandidateOutcome::AlreadyApplied => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates4")
+        }
+        RecoveryCandidateOutcome::StaleRevision => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates5")
+        }
+        RecoveryCandidateOutcome::UnknownLegacyOwnership => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates6")
+        }
+        RecoveryCandidateOutcome::OwnerMismatch => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates7")
+        }
+        RecoveryCandidateOutcome::JournalCorruption => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates8")
+        }
+        RecoveryCandidateOutcome::JournalReadFailure => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates9")
+        }
+        RecoveryCandidateOutcome::JournalChanged => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates10")
+        }
+        RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates11")
+        }
+        RecoveryCandidateOutcome::CursorUnavailableOrAhead => {
+            tr!("appActorProjectIo.inspectAsrRecoveryCandidates12")
+        }
     };
     let details = actionable
         .into_iter()
-        .map(|(outcome, count)| format!("{}: {count} 件", label(outcome)))
+        .map(|(outcome, count)| {
+            tr!(
+                "appActorProjectIo.inspectAsrRecoveryCandidates13",
+                label = label(outcome),
+                count = count
+            )
+        })
         .collect::<Vec<_>>();
     events.push(asr_recovery_notice(
         "asrRecoveryReviewRequired",
-        format!(
-            "前回の文字起こしに関する保全データを検出しました（{}）。この検査では再生・修復・削除・保存を行っていません。",
-            details.join("、")
+        tr!(
+            "appActorProjectIo.inspectAsrRecoveryCandidates14",
+            join = details.join("、")
         ),
     ));
     Ok(events)

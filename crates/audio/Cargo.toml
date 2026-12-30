@@ -13,6 +13,7 @@ default = ["device"]
 device = ["dep:cpal", "dep:rtrb", "dep:pulseaudio", "dep:futures"]
 
 [dependencies]
+messages.workspace = true
 crc32fast = "1.5"
 # 既定（WAV・FLAC・Ogg Vorbis 等）に加え、会議録音で多い MP3・AAC（m4a）・ALAC を読む。
 symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "alac"] }

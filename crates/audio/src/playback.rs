@@ -7,6 +7,7 @@
 
 use crate::AudioError;
 use crate::reader::AudioReader;
+use messages::tr;
 
 /// 1 回に読み込むフレーム数（約 0.1〜0.2 秒）。
 const READ_FRAMES: usize = 8_192;
@@ -66,7 +67,7 @@ impl Renderer {
         range: PlayRange,
     ) -> Result<Self, AudioError> {
         if out_rate == 0 || out_channels == 0 {
-            return Err(AudioError::Format("出力形式が不正です。".into()));
+            return Err(AudioError::Format(tr!("audioPlayback.rendererNew").into()));
         }
         let mut renderer = Self {
             reader,

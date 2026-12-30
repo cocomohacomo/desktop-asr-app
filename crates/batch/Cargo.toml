@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+messages.workspace = true
 vdoc.workspace = true
 rand.workspace = true
 rusqlite = { version = "0.40.2", features = ["bundled"] }

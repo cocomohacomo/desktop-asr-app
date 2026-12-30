@@ -1,5 +1,6 @@
 //! `RenameProject`: 開いている .vdoc のファイル名を変える（中身は書き直さない）。
 
+use messages::tr;
 use std::path::Path;
 
 use contract::{CommandResult, CoreEvent, RejectCode};
@@ -40,18 +41,13 @@ impl Actor {
         }
         if self.core.backup_state().is_running() && !self.core.backup_state().is_automatic() {
             return (
-                CommandResult::rejected(
-                    RejectCode::Locked,
-                    "バックアップを作っています。終わってから変えてください。",
-                ),
+                CommandResult::rejected(RejectCode::Locked, tr!("appActorRename.renameProject")),
                 Vec::new(),
             );
         }
         let same = same_file(&from, &to);
         if !same && to.symlink_metadata().is_ok() {
-            return failed(format!(
-                "同じ場所に「{file}」が既にあります。別の名前にしてください。"
-            ));
+            return failed(tr!("appActorRename.renameProject2", file = file));
         }
         // 新しい名前の編集ロックを先に取る。同じファイルなら、今のロックがそのまま新しい名前のロックになる。
         let acquired = if same {
@@ -60,10 +56,10 @@ impl Actor {
             match lock::acquire(&to, &self.lock_owner) {
                 Acquired::Owned(lock) => Some(lock),
                 Acquired::ReadOnly(reason) => {
-                    return failed(format!("ファイル名を変えられません: {reason}"));
+                    return failed(tr!("appActorRename.renameProject3", reason = reason));
                 }
                 Acquired::Unwritable(reason) => {
-                    return failed(format!("ファイル名を変えられません（{reason}）。"));
+                    return failed(tr!("appActorRename.renameProject4", reason = reason));
                 }
             }
         };
@@ -78,9 +74,7 @@ impl Actor {
             if let Some(lock) = acquired {
                 lock::release(&lock, &self.lock_owner);
             }
-            return failed(format!(
-                "ファイル名を変えられませんでした（{e}）。ファイルは元の名前のままです。"
-            ));
+            return failed(tr!("appActorRename.renameProject5", e = e));
         }
         let _ = vdoc::sync_parent_dir(&to);
         if let Some(lock) = acquired {

@@ -3,6 +3,7 @@
 //! 画面のタイマーは、最小化しているあいだ遅れることがある。ここでは壁時計を見て待つので、PC の時刻を
 //! 直したときや、スリープから戻ったときも、時刻を過ぎていればすぐに知らせる。予約の中身は画面が持つ。
 
+use messages::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -34,7 +35,7 @@ pub fn set_alarm(app: AppHandle, alarm: State<'_, Alarm>, at: Option<u64>) {
         // 待っている間に PC が眠ると、時刻になっても始められない。
         let _awake = asr_adapter::power::StayAwake::new();
         if wait_until(at, TICK, || current.load(Ordering::Acquire) == mine) {
-            applog::log("予約の時刻になりました");
+            applog::log(tr!("shellAlarm.setAlarm"));
             let _ = app.emit_to(window_ui::MAIN, RANG, ());
         }
     });

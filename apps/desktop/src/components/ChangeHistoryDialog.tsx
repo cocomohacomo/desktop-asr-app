@@ -6,6 +6,7 @@ import { diffMiddle, formatChangeTime } from "../app/changeHistory.ts";
 import { Button } from "./Button.tsx";
 import { CommandCard, CommandCards } from "./CommandCard.tsx";
 import styles from "./ChangeHistoryDialog.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ChangeHistoryDialogProps {
   segmentId: string;
@@ -48,15 +49,15 @@ export function ChangeHistoryDialog({
         }}
       >
         <h2 id="history-title" className={styles.title}>
-          この発話の変更履歴
+          {tr("changeHistoryDialog.text")}
         </h2>
-        {excerpt && <p className={styles.excerpt}>対象: {excerpt}</p>}
+        {excerpt && <p className={styles.excerpt}>{tr("changeHistoryDialog.text2", { excerpt })}</p>}
         <ChangeHistoryList
           segmentId={segmentId}
           history={history}
           onExportCsv={onExportCsv}
           onJump={onJump}
-          actions={<Button onClick={onClose}>閉じる</Button>}
+          actions={<Button onClick={onClose}>{tr("common.close")}</Button>}
         />
       </div>
     </div>
@@ -90,9 +91,9 @@ export function ChangeHistoryList({
         <CommandCards>
           <CommandCard
             icon={Download}
-            text="CSV 出力"
-            label="CSV に書き出す"
-            tip="一覧に出している記録を、表計算ソフトで開けるファイルにします。"
+            text={tr("changeHistoryDialog.changeHistoryListText")}
+            label={tr("changeHistoryDialog.changeHistoryListLabel")}
+            tip={tr("changeHistoryDialog.changeHistoryListTip")}
             disabled={empty}
             onClick={() => onExportCsv(records)}
           />
@@ -100,9 +101,9 @@ export function ChangeHistoryList({
       )}
       <div className={styles.toolbar}>
         <label className={styles.filter}>
-          <span>編集者</span>
+          <span>{tr("changeHistoryDialog.changeHistoryListText2")}</span>
           <select data-autofocus value={author} onChange={(e) => setAuthor(e.target.value)}>
-            <option value="">すべて</option>
+            <option value="">{tr("common.all")}</option>
             {authors.map((a) => (
               <option key={a} value={a}>
                 {a}
@@ -113,24 +114,24 @@ export function ChangeHistoryList({
         {loaded && (
           <span
             className={loaded.verified ? styles.ok : styles.warn}
-            title="各記録は前の記録のハッシュを含みます。ファイルの外で書き換えられると、つながりが切れます。"
+            title={tr("changeHistoryDialog.changeHistoryListTitle")}
           >
-            {loaded.verified ? "記録のつながり: 正常" : "書き換えの跡があります"}
+            {loaded.verified ? tr("changeHistoryDialog.changeHistoryListText3") : tr("changeHistoryDialog.changeHistoryListText4")}
           </span>
         )}
         <span className={styles.count}>
           {loaded
             ? loaded.total > loaded.records.length
-              ? `新しい ${loaded.records.length} 件を表示（全 ${loaded.total} 件）`
-              : `${records.length} 件`
+              ? tr("changeHistoryDialog.changeHistoryListText5", { count: loaded.records.length, total: loaded.total })
+              : tr("common.countItems", { count: records.length })
             : ""}
         </span>
       </div>
       <ol className={styles.list}>
-        {!loaded && <li className={styles.empty}>読み込み中…</li>}
+        {!loaded && <li className={styles.empty}>{tr("common.loading")}</li>}
         {loaded && records.length === 0 && (
           <li className={styles.empty}>
-            {loaded.records.length === 0 ? "まだ変更の記録はありません。" : "この編集者の記録はありません。"}
+            {loaded.records.length === 0 ? tr("changeHistoryDialog.changeHistoryListText6") : tr("changeHistoryDialog.changeHistoryListText7")}
           </li>
         )}
         {records.map((r, i) => (
@@ -145,22 +146,22 @@ export function ChangeHistoryList({
                 <SegmentDiff before={s.before} after={s.after} />
                 {!segmentId && s.after !== undefined && (
                   <button type="button" className={styles.jump} onClick={() => onJump(s.segmentId)}>
-                    移動
+                    {tr("changeHistoryDialog.changeHistoryListText8")}
                   </button>
                 )}
               </div>
             ))}
-            {r.omitted > 0 && <p className={styles.omitted}>ほか {r.omitted} 件の発話は省略</p>}
+            {r.omitted > 0 && <p className={styles.omitted}>{tr("changeHistoryDialog.changeHistoryListText9", { omitted: r.omitted })}</p>}
           </li>
         ))}
       </ol>
       <p className={styles.hint}>
-        編集者名は名乗りで、本人確認ではありません。認識し直しによる変更は記録しません。記録は新しい 5000 件まで残します。
+        {tr("changeHistoryDialog.changeHistoryListText10")}
       </p>
       {segmentId !== null && (
         <div className={styles.actions}>
           <Button disabled={empty} onClick={() => onExportCsv(records)}>
-            CSV に書き出す
+            {tr("changeHistoryDialog.changeHistoryListLabel")}
           </Button>
           {actions}
         </div>
@@ -173,7 +174,7 @@ function SegmentDiff({ before, after }: { before?: string; after?: string }) {
   if (before === undefined) {
     return (
       <p className={styles.diff}>
-        <span className={styles.tag}>追加</span>
+        <span className={styles.tag}>{tr("common.add")}</span>
         <ins>{after ?? ""}</ins>
       </p>
     );
@@ -181,7 +182,7 @@ function SegmentDiff({ before, after }: { before?: string; after?: string }) {
   if (after === undefined) {
     return (
       <p className={styles.diff}>
-        <span className={styles.tag}>削除</span>
+        <span className={styles.tag}>{tr("common.delete")}</span>
         <del>{before}</del>
       </p>
     );
@@ -189,7 +190,7 @@ function SegmentDiff({ before, after }: { before?: string; after?: string }) {
   if (before === after) {
     return (
       <p className={`${styles.diff} ${styles.same}`}>
-        <span className={styles.tag}>本文は同じ</span>
+        <span className={styles.tag}>{tr("changeHistoryDialog.segmentDiffText")}</span>
         {after}
       </p>
     );

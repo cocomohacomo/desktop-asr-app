@@ -4,6 +4,7 @@
 //! 音声の読み書きは深い所で行うので、仕事をするスレッドごとに 1 つの計器を持ち、[`watch`] の中で
 //! 動いた分だけを数える。[`watch`] の外（バックアップ・一括処理など）では何もしない。
 
+use messages::tr;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -117,7 +118,7 @@ pub fn cancelled() -> bool {
 /// やめてよければ、そこで読み込みを終える。
 pub(crate) fn check() -> crate::VdocResult<()> {
     if cancelled() {
-        return crate::error::fail(crate::VdocErrorKind::Io, "読み込みを取りやめました。");
+        return crate::error::fail(crate::VdocErrorKind::Io, tr!("vdocProgress.check"));
     }
     Ok(())
 }

@@ -7,6 +7,7 @@ import { ShortcutBindingsContext, withShortcut } from "../app/shortcutHints.tsx"
 import { useStreamValue, type StreamStore } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./ActivityControls.module.css";
+import { tr } from "../i18n.ts";
 
 function RecordedTime({ store, rate }: { store: StreamStore; rate: number }) {
   return <>{useStreamValue(store, (v) => formatShort(v.capturedUntil, rate))}</>;
@@ -41,22 +42,22 @@ export function ActivityControls(props: ActivityControlsProps) {
   return (
     <>
       {recording && (
-        <div className={styles.recording} role="group" aria-label="録音">
+        <div className={styles.recording} role="group" aria-label={tr("common.recording")}>
           <span className={styles.state} data-paused={paused || undefined}>
             <span className={styles.dot} aria-hidden="true" />
-            <span className={styles.label}>{paused ? "休止中" : "録音中"}</span>
+            <span className={styles.label}>{paused ? tr("activityControls.text") : tr("common.recordingNow")}</span>
             <span className={styles.time}>
               <RecordedTime store={props.store} rate={props.sampleRate} />
             </span>
           </span>
           <IconButton
             icon={paused ? Play : Pause}
-            text={paused ? "再開" : "休止"}
-            label={withShortcut(paused ? "録音を再開する" : "録音を一時停止する", bindings, "pauseRecording")}
+            text={paused ? tr("common.resume") : tr("activityControls.text2")}
+            label={withShortcut(paused ? tr("activityControls.withShortcut") : tr("activityControls.withShortcut2"), bindings, "pauseRecording")}
             tip={
               paused
-                ? "同じ文書に、続きから録音します。"
-                : "録音を休みます。再開すると、同じ文書に続けて録れます。"
+                ? tr("activityControls.tip")
+                : tr("activityControls.tip2")
             }
             tone="recording"
             disabled={paused && props.waitingDevice}
@@ -64,10 +65,10 @@ export function ActivityControls(props: ActivityControlsProps) {
           />
           <IconButton
             icon={Square}
-            text="停止"
+            text={tr("common.stop")}
             className={styles.stop}
-            label={withShortcut("録音を止める", bindings, "toggleRecording")}
-            tip="録音を終えるかを確かめます。次の録音は新しい文書になるので、続けて録るときは「休止」を使います。"
+            label={withShortcut(tr("activityControls.withShortcut3"), bindings, "toggleRecording")}
+            tip={tr("activityControls.tip3")}
             tone="recording"
             onClick={() => onAction("toggleRecording")}
           />
@@ -76,14 +77,14 @@ export function ActivityControls(props: ActivityControlsProps) {
       {jobId && (
         <IconButton
           icon={CircleStop}
-          text="文字起こしを停止"
+          text={tr("activityControls.text3")}
           className={styles.job}
           label={
             stopping
-              ? "文字起こしを停止しています"
-              : withShortcut("文字起こしを停止する", bindings, "stopRecognition")
+              ? tr("activityControls.label")
+              : withShortcut(tr("activityControls.withShortcut4"), bindings, "stopRecognition")
           }
-          tip="ここまでの文字は残ります。後で続きから始められます。"
+          tip={tr("activityControls.tip4")}
           disabled={stopping}
           onClick={() => void run({ type: "CancelJob", jobId })}
         />
@@ -91,14 +92,14 @@ export function ActivityControls(props: ActivityControlsProps) {
       {props.start && !recording && !jobId && (
         <IconButton
           icon={Captions}
-          text={props.start === "resume" ? "続きから文字起こし" : "文字起こし"}
+          text={props.start === "resume" ? tr("activityControls.text4") : tr("common.transcription")}
           className={styles.job}
           label={withShortcut(
-            props.start === "resume" ? "続きから文字起こしする" : "文字起こしを始める",
+            props.start === "resume" ? tr("activityControls.withShortcut5") : tr("activityControls.withShortcut6"),
             bindings,
             "startRecognition",
           )}
-          tip="この音声を聞き取り、話した内容を文字にします。"
+          tip={tr("activityControls.tip5")}
           onClick={() => onAction("startRecognition")}
         />
       )}

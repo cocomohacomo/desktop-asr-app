@@ -2,6 +2,7 @@
 //!
 //! 音声は先頭から順に、最後のサンプルまで渡す。どこまで渡すかは入力の範囲と `proceed` だけで決まる。
 
+use messages::tr;
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -41,14 +42,20 @@ impl Damage {
             .take(SHOWN)
             .map(|(start, _)| clock(start / rate))
             .collect();
-        let more = if places.len() > SHOWN { " ほか" } else { "" };
+        let more = if places.len() > SHOWN {
+            tr!("appFeeding.shown")
+        } else {
+            ""
+        };
         let total: u64 = self.ranges.iter().map(|(_, len)| len).sum();
         #[allow(clippy::cast_precision_loss)] // 表示用
         let seconds = (total as f64 / rate as f64).max(0.1);
-        Some(format!(
-            "音声ファイルに壊れて読めない所が {} か所（計 約 {seconds:.1} 秒）あり、無音として扱いました（位置: {}{more}）。その部分の発話は文字になっていません。",
-            places.len(),
-            shown.join("、"),
+        Some(tr!(
+            "appFeeding.shown2",
+            count = places.len(),
+            seconds = format_args!("{:.1}", seconds),
+            join = shown.join("、"),
+            more = more
         ))
     }
 
@@ -136,7 +143,7 @@ fn supply_part(
 ) -> Result<Damage, String> {
     match input {
         RecognitionInput::Continued { .. } | RecognitionInput::Joined(_) => {
-            Err("音声の続きの指定が重なっています。".into())
+            Err(tr!("appFeeding.supplyPart").into())
         }
         RecognitionInput::Samples(samples) => {
             if gap > 0 {

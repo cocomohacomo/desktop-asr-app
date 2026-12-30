@@ -6,6 +6,7 @@ import { halfWidthDigits } from "../app/speakerRename.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
+import { tr } from "../i18n.ts";
 
 export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
 
@@ -146,11 +147,11 @@ export function CommandMenu(props: CommandMenuProps) {
   const targets = document.segments.filter((s) => ids.has(s.id));
   const count = targets.length;
   const locked = targets.some((s) => s.locked);
-  const noTarget = count === 0 ? "本文にキャレットを置いてください" : false;
-  const editBlock = readOnly ? "読み取り専用です" : noTarget;
+  const noTarget = count === 0 ? tr("commandMenu.noTarget") : false;
+  const editBlock = readOnly ? tr("common.isReadOnly") : noTarget;
 
   const items: Item[] = [];
-  const noAudio = document.audio ? false : "音声がありません";
+  const noAudio = document.audio ? false : tr("common.noAudio");
   const { onEdit, onReRecognizeSelection } = props;
   const edits: Item[] = [];
   if (onEdit) {
@@ -163,44 +164,44 @@ export function CommandMenu(props: CommandMenuProps) {
     ) =>
       edits.push({
         key: `edit-${action}`,
-        section: "編集",
+        section: tr("common.edit"),
         label,
         text,
         ...(hint ? { hint } : {}),
         disabled,
         run: () => onEdit(action),
       });
-    const lockedBlock = editBlock || (locked ? "再認識中の発話が含まれています" : false);
-    const unranged = props.ranged ? false : "文字を選んでから使います";
-    edit("cut", "切り取り", "切り取り カット cut", "Ctrl+X", lockedBlock || unranged);
-    edit("copy", "コピー", "コピー copy", "Ctrl+C", unranged);
-    edit("paste", "貼り付け", "貼り付け ペースト paste", "Ctrl+V", lockedBlock);
-    edit("selectAll", "すべて選択", "すべて選択 全選択 select all", "Ctrl+A", false);
+    const lockedBlock = editBlock || (locked ? tr("commandMenu.lockedBlock") : false);
+    const unranged = props.ranged ? false : tr("commandMenu.unranged");
+    edit("cut", tr("common.cut"), tr("commandMenu.cutEdit"), "Ctrl+X", lockedBlock || unranged);
+    edit("copy", tr("common.copy"), tr("commandMenu.copyEdit"), "Ctrl+C", unranged);
+    edit("paste", tr("common.paste"), tr("commandMenu.pasteEdit"), "Ctrl+V", lockedBlock);
+    edit("selectAll", tr("common.selectAll"), tr("commandMenu.selectAllEdit"), "Ctrl+A", false);
     edit(
       "break",
-      "ここで改段落（話者はそのまま）",
-      "改段落 分割 チャンク 区切る 段落",
+      tr("commandMenu.breakEdit"),
+      tr("commandMenu.breakEdit2"),
       props.keys.breakParagraph,
       lockedBlock,
     );
     edit(
       "split",
-      "ここで分けて別の話者にする",
-      "分割 改段落 チャンク 区切る 話者",
+      tr("commandMenu.splitEdit"),
+      tr("commandMenu.splitEdit2"),
       props.keys.splitSpeaker,
-      lockedBlock || (props.ranged ? "文字の選択を外してから使います" : false),
+      lockedBlock || (props.ranged ? tr("commandMenu.splitEdit3") : false),
     );
   }
   if (props.pointer) items.push(...edits);
   if (onReRecognizeSelection) {
-    const blocked = editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false);
+    const blocked = editBlock || noAudio || (locked ? tr("commandMenu.lockedBlock") : false);
     const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
     const joins = count > 1 && chunks > 1;
     items.push({
       key: "recognize-as-chunk",
-      section: "選んだ文字",
-      label: "1 つのチャンクに切り出して再認識",
-      text: "再認識 切り出し チャンク 分割 選択 範囲",
+      section: tr("commandMenu.recognizeAsChunkSection"),
+      label: tr("commandMenu.recognizeAsChunkLabel"),
+      text: tr("commandMenu.recognizeAsChunkText"),
       hint: props.keys.recognizeAsChunk,
       disabled: blocked,
       run: () => onReRecognizeSelection("chunk"),
@@ -208,9 +209,9 @@ export function CommandMenu(props: CommandMenuProps) {
     if (joins) {
       items.push({
         key: "join-chunks",
-        section: "選んだ文字",
-        label: `${chunks} つのチャンクを丸ごと 1 つに結合して再認識`,
-        text: "再認識 結合 チャンク 選択 範囲",
+        section: tr("commandMenu.recognizeAsChunkSection"),
+        label: tr("commandMenu.joinChunksLabel", { chunks }),
+        text: tr("commandMenu.joinChunksText"),
         hint: props.keys.reRecognize,
         disabled: blocked,
         run: () => onReRecognizeSelection("join"),
@@ -218,9 +219,9 @@ export function CommandMenu(props: CommandMenuProps) {
     }
     items.push({
       key: "rerecognize-selection",
-      section: "選んだ文字",
-      label: "選んだ文字だけを再認識",
-      text: "再認識 選択 範囲",
+      section: tr("commandMenu.recognizeAsChunkSection"),
+      label: tr("commandMenu.rerecognizeSelectionLabel"),
+      text: tr("commandMenu.rerecognizeSelectionText"),
       ...(joins ? {} : { hint: props.keys.reRecognize }),
       disabled: blocked,
       run: () => onReRecognizeSelection("text"),
@@ -234,15 +235,15 @@ export function CommandMenu(props: CommandMenuProps) {
       const from = graphemeSlice(segment.text, suggestion.from, suggestion.to);
       items.push({
         key: `sg-${segment.id}-${suggestion.id}`,
-        section: "提案",
+        section: tr("commandMenu.section"),
         label: (
           <>
             「{from}」→「<b>{suggestion.replacement}</b>」
           </>
         ),
-        text: `${from} ${suggestion.replacement} 提案`,
-        hint: "Enter 適用 · Del 却下",
-        disabled: readOnly ? "読み取り専用です" : segment.locked ? "再認識中です" : false,
+        text: tr("commandMenu.text", { from, replacement: suggestion.replacement }),
+        hint: tr("commandMenu.hint"),
+        disabled: readOnly ? tr("common.isReadOnly") : segment.locked ? tr("commandMenu.disabled") : false,
         run: () => props.onApplySuggestion(segment.id, suggestion.id),
         dismiss: readOnly ? undefined : () => props.onDismissSuggestion(segment.id, suggestion.id),
       });
@@ -252,9 +253,9 @@ export function CommandMenu(props: CommandMenuProps) {
     const no = colors.get(speaker.id) ?? 0;
     items.push({
       key: `sp-${speaker.id}`,
-      section: "話者を割り当て",
+      section: tr("commandMenu.section2"),
       label: speaker.name,
-      text: `${speaker.name} 話者`,
+      text: tr("commandMenu.text2", { name: speaker.name }),
       hint: props.keys.speaker(index + 1),
       swatch: no,
       current: props.currentSpeaker === speaker.id,
@@ -264,9 +265,9 @@ export function CommandMenu(props: CommandMenuProps) {
   }
   items.push({
     key: "sp-none",
-    section: "話者を割り当て",
-    label: "未割当",
-    text: "未割当 話者",
+    section: tr("commandMenu.section2"),
+    label: tr("common.unassigned"),
+    text: tr("commandMenu.spNoneText"),
     hint: props.keys.speaker(0),
     current: props.currentSpeaker === null,
     disabled: editBlock,
@@ -277,8 +278,8 @@ export function CommandMenu(props: CommandMenuProps) {
   if (typed !== "" && !document.speakers.some((s) => same(s.name))) {
     items.push({
       key: "sp-create",
-      section: "話者を割り当て",
-      label: <>「{typed}」を新しい話者にして割り当て</>,
+      section: tr("commandMenu.section2"),
+      label: <>{tr("commandMenu.spCreateLabelText", { typed })}</>,
       text: query,
       disabled: editBlock,
       run: () => props.onCreate(typed),
@@ -287,26 +288,26 @@ export function CommandMenu(props: CommandMenuProps) {
   items.push(
     {
       key: "rename",
-      section: "話者",
-      label: "段落の話者名を直す…",
-      text: "話者名を直す 改名 名前",
+      section: tr("common.speaker"),
+      label: tr("commandMenu.renameLabel"),
+      text: tr("commandMenu.renameText"),
       hint: props.keys.rename,
       disabled: editBlock,
       run: props.onRename,
     },
     {
       key: "manage",
-      section: "話者",
-      label: "話者の管理（結合・改名・削除）…",
-      text: "話者の管理 結合 改名 削除",
+      section: tr("common.speaker"),
+      label: tr("commandMenu.manageLabel"),
+      text: tr("commandMenu.manageText"),
       hint: props.keys.manage,
       run: props.onManageSpeakers,
     },
     {
       key: "show",
-      section: "話者",
-      label: props.showSpeakers ? "本文の話者名を隠す" : "本文に話者名を出す",
-      text: "本文に話者を表示 隠す 出す",
+      section: tr("common.speaker"),
+      label: props.showSpeakers ? tr("commandMenu.showLabel") : tr("commandMenu.showLabel2"),
+      text: tr("commandMenu.showText"),
       hint: props.keys.showSpeakers,
       run: props.onToggleShowSpeakers,
     },
@@ -315,38 +316,38 @@ export function CommandMenu(props: CommandMenuProps) {
   items.push(
     {
       key: "play",
-      section: "発話",
-      label: props.playing ? "再生を止める" : "ここから再生（発話ループ）",
-      text: "再生 停止 ループ",
+      section: tr("common.segment"),
+      label: props.playing ? tr("commandMenu.playLabel") : tr("commandMenu.playLabel2"),
+      text: tr("commandMenu.playText"),
       hint: props.keys.playback,
       disabled: noAudio || noTarget,
       run: props.onTogglePlayback,
     },
     {
       key: "voiceprint",
-      section: "発話",
-      label: "この発話で声紋を登録…",
-      text: "声紋登録",
+      section: tr("common.segment"),
+      label: tr("commandMenu.voiceprintLabel"),
+      text: tr("commandMenu.voiceprintText"),
       hint: props.keys.voiceprint,
       disabled: props.voiceprintBlocker ?? false,
       run: props.onVoiceprint,
     },
     {
       key: "rerecognize",
-      section: "発話",
-      label: count > 1 ? `選んだ ${count} 件を再認識` : "この発話を再認識",
-      text: "再認識",
+      section: tr("common.segment"),
+      label: count > 1 ? tr("commandMenu.rerecognizeLabel", { count }) : tr("commandMenu.rerecognizeLabel2"),
+      text: tr("commandMenu.rerecognizeText"),
       hint: props.keys.reRecognizeSegments,
-      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
+      disabled: editBlock || noAudio || (locked ? tr("commandMenu.lockedBlock") : false),
       run: props.onReRecognize,
     },
     {
       key: "rerecognize-chunks",
-      section: "発話",
-      label: "区間ごと再認識（前後の区間を文脈に）",
-      text: "再認識 区間 文脈",
+      section: tr("common.segment"),
+      label: tr("commandMenu.rerecognizeChunksLabel"),
+      text: tr("commandMenu.rerecognizeChunksText"),
       hint: props.keys.reRecognizeChunks,
-      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
+      disabled: editBlock || noAudio || (locked ? tr("commandMenu.lockedBlock") : false),
       run: props.onReRecognizeChunks,
     },
   );
@@ -354,11 +355,11 @@ export function CommandMenu(props: CommandMenuProps) {
     const allReviewed = count > 0 && targets.every((s) => s.reviewed);
     items.push({
       key: "proofread",
-      section: "発話",
+      section: tr("common.segment"),
       label: allReviewed
-        ? "校正済みの印を外す"
-        : count > 1 ? `選んだ ${count} 件を校正済みにする` : "校正済みにする",
-      text: "校正済み 確認 チェック 印",
+        ? tr("commandMenu.proofreadLabel")
+        : count > 1 ? tr("commandMenu.proofreadLabel2", { count }) : tr("commandMenu.proofreadLabel3"),
+      text: tr("commandMenu.proofreadText"),
       hint: props.keys.proofread,
       disabled: editBlock,
       run: props.onToggleProofread,
@@ -367,20 +368,20 @@ export function CommandMenu(props: CommandMenuProps) {
   if (props.onEditNote) {
     items.push({
       key: "note",
-      section: "発話",
-      label: "見出し・メモ…",
-      text: "見出し メモ 注釈 コメント",
+      section: tr("common.segment"),
+      label: tr("commandMenu.noteLabel"),
+      text: tr("commandMenu.noteText"),
       hint: props.keys.note,
-      disabled: readOnly ? "読み取り専用です" : count === 0 ? noTarget : false,
+      disabled: readOnly ? tr("common.isReadOnly") : count === 0 ? noTarget : false,
       run: props.onEditNote,
     });
   }
   if (props.onShowHistory) {
     items.push({
       key: "history",
-      section: "発話",
-      label: "この発話の変更履歴…",
-      text: "変更履歴 履歴 編集者 差分 誰が",
+      section: tr("common.segment"),
+      label: tr("commandMenu.historyLabel"),
+      text: tr("commandMenu.historyText"),
       hint: props.keys.history,
       disabled: count === 0 ? noTarget : false,
       run: props.onShowHistory,
@@ -389,9 +390,9 @@ export function CommandMenu(props: CommandMenuProps) {
   if (props.onShowAllHistory) {
     items.push({
       key: "history-all",
-      section: "発話",
-      label: "変更履歴（全体）…",
-      text: "変更履歴 履歴 全体 編集者 CSV",
+      section: tr("common.segment"),
+      label: tr("commandMenu.historyAllLabel"),
+      text: tr("commandMenu.historyAllText"),
       hint: props.keys.historyAll,
       run: props.onShowAllHistory,
     });
@@ -401,32 +402,32 @@ export function CommandMenu(props: CommandMenuProps) {
     const trim = (action: TrimAction, label: string, disabled: string | false) =>
       items.push({
         key: action,
-        section: "音声の前後",
+        section: tr("commandMenu.trimSection"),
         label,
-        text: "切り取り トリミング カット 音声 前後 先頭 末尾 trim",
+        text: tr("commandMenu.trimText"),
         ...(props.keys[action] ? { hint: props.keys[action] } : {}),
         disabled,
         run: () => run(action),
       });
-    trim("trimBefore", "ここより前の音声を切り取る", blocked ?? noTarget);
-    trim("trimAfter", "ここより後ろの音声を切り取る", blocked ?? noTarget);
-    if (active) trim("cancelTrim", "音声の切り取りをやめる", blocked ?? false);
+    trim("trimBefore", tr("commandMenu.trimBeforeTrim"), blocked ?? noTarget);
+    trim("trimAfter", tr("commandMenu.trimAfterTrim"), blocked ?? noTarget);
+    if (active) trim("cancelTrim", tr("commandMenu.cancelTrimTrim"), blocked ?? false);
   }
   items.push(
     {
       key: "copy-speakers",
-      section: "発話",
-      label: count > 1 ? `選んだ ${count} 件を話者つきでコピー` : "この段落を話者つきでコピー",
-      text: "コピー 話者",
+      section: tr("common.segment"),
+      label: count > 1 ? tr("commandMenu.copySpeakersLabel", { count }) : tr("commandMenu.copySpeakersLabel2"),
+      text: tr("commandMenu.copySpeakersText"),
       hint: props.keys.copySpeakers,
       disabled: noTarget,
       run: () => props.onCopyWithSpeakers("selection"),
     },
     {
       key: "copy-all",
-      section: "発話",
-      label: "全文をコピー（設定の形式）",
-      text: "コピー 全文 話者",
+      section: tr("common.segment"),
+      label: tr("commandMenu.copyAllLabel"),
+      text: tr("commandMenu.copyAllText"),
       hint: props.keys.copyAll,
       run: () => props.onCopyWithSpeakers("all"),
     },
@@ -434,9 +435,9 @@ export function CommandMenu(props: CommandMenuProps) {
   if (props.onExport) {
     items.push({
       key: "export",
-      section: "発話",
-      label: "書き出し…",
-      text: "書き出し エクスポート 保存 字幕 Word CSV テキスト",
+      section: tr("common.segment"),
+      label: tr("commandMenu.exportLabel"),
+      text: tr("commandMenu.exportText"),
       hint: props.keys.export,
       run: props.onExport,
     });
@@ -444,9 +445,9 @@ export function CommandMenu(props: CommandMenuProps) {
   if (locked && props.onCancelReRecognition) {
     items.push({
       key: "cancel-rerecognize",
-      section: "発話",
-      label: "再認識を取り消す",
-      text: "取消 再認識 キャンセル",
+      section: tr("common.segment"),
+      label: tr("commandMenu.cancelRerecognizeLabel"),
+      text: tr("commandMenu.cancelRerecognizeText"),
       hint: props.keys.cancel,
       run: props.onCancelReRecognition,
     });
@@ -458,13 +459,13 @@ export function CommandMenu(props: CommandMenuProps) {
   if (count >= 2) {
     items.splice(items.findIndex((item) => item.key === "rerecognize"), 0, {
       key: "merge",
-      section: "発話",
-      label: `選んだ ${count} 件を 1 つの発話に結合…`,
-      text: "結合",
+      section: tr("common.segment"),
+      label: tr("commandMenu.mergeLabel", { count }),
+      text: tr("commandMenu.mergeText"),
       hint: props.keys.merge,
       disabled:
         editBlock ||
-        (areAdjacent(document.segments, ids) ? false : "続いている発話だけ結合できます"),
+        (areAdjacent(document.segments, ids) ? false : tr("commandMenu.mergeDisabled")),
       run: props.onMerge,
     });
   }
@@ -490,8 +491,8 @@ export function CommandMenu(props: CommandMenuProps) {
         className={styles.filter}
         data-autofocus
         value={filter}
-        placeholder="操作・話者を検索、新しい話者名"
-        aria-label="操作・話者を検索、新しい話者名"
+        placeholder={tr("commandMenu.placeholder")}
+        aria-label={tr("commandMenu.placeholder")}
         onChange={(event) => {
           setFilter(event.target.value);
           setActive(null);
@@ -510,7 +511,7 @@ export function CommandMenu(props: CommandMenuProps) {
           }
         }}
       />
-      <div className={styles.list} role="listbox" aria-label="操作">
+      <div className={styles.list} role="listbox" aria-label={tr("common.actions")}>
         {shown.map((item) => {
           const head = item.section !== lastSection ? item.section : null;
           lastSection = item.section;
@@ -543,15 +544,15 @@ export function CommandMenu(props: CommandMenuProps) {
                   <span className={styles.swatchSpace} aria-hidden="true" />
                 )}
                 <span className={styles.name}>{item.label}</span>
-                {item.current && <span className={styles.current}>いま</span>}
+                {item.current && <span className={styles.current}>{tr("commandMenu.text3")}</span>}
                 {item.hint && <kbd className={styles.hint}>{item.hint}</kbd>}
               </button>
             </div>
           );
         })}
-        {shown.length === 0 && <p className={styles.note}>当てはまる操作がありません</p>}
+        {shown.length === 0 && <p className={styles.note}>{tr("commandMenu.text4")}</p>}
       </div>
-      <p className={styles.footer}>↑↓ 選ぶ · Enter 実行 · Esc 閉じる</p>
+      <p className={styles.footer}>{tr("commandMenu.text5")}</p>
     </>
   );
 }

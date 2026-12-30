@@ -11,6 +11,7 @@ use contract::{
     RejectCode, SamplePos, StatusView,
 };
 use domain::{JobId, SampleRate};
+use messages::tr;
 
 use crate::core::Core;
 use crate::recognition::{ActiveJob, AudioTrack};
@@ -82,18 +83,21 @@ impl Core {
     /// 録音を始められるか（デバイスを開く前の検査）。
     pub fn check_recording_start(&self) -> Result<(), CommandResult> {
         if self.recording.is_some() {
-            return Err(CommandResult::rejected(RejectCode::Locked, "録音中です。"));
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                tr!("appRecording.checkRecordingStart"),
+            ));
         }
         if self.recognition.job.is_some() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "認識中は録音を始められません。",
+                tr!("appRecording.checkRecordingStart2"),
             ));
         }
         if !self.document().segments().is_empty() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "録音は新しい文書で始めます。今の文書には内容があります。",
+                tr!("appRecording.checkRecordingStart3"),
             ));
         }
         // 録音は新しいプロジェクトを始める（取り込んだだけの未保存の音声も捨てることになる）。
@@ -110,7 +114,7 @@ impl Core {
         let Some(rate) = SampleRate::new(start.sample_rate) else {
             return Err(CommandResult::rejected(
                 RejectCode::FeatureUnavailable,
-                "録音のサンプルレートが不正です。",
+                tr!("appRecording.beginRecording"),
             ));
         };
         self.set_audio(None);
@@ -146,7 +150,10 @@ impl Core {
             }
             Some(_) => (CommandResult::Accepted, Vec::new()),
             None => (
-                CommandResult::rejected(RejectCode::NoTargetSegment, "録音していません。"),
+                CommandResult::rejected(
+                    RejectCode::NoTargetSegment,
+                    tr!("appRecording.stopRecording"),
+                ),
                 Vec::new(),
             ),
         }
@@ -160,7 +167,7 @@ impl Core {
                     return (
                         CommandResult::rejected(
                             RejectCode::Locked,
-                            "入力デバイスを開き直しています。開けたら、音を検出して自動で再開します。",
+                            tr!("appRecording.setRecordingPaused"),
                         ),
                         Vec::new(),
                     );
@@ -179,11 +186,17 @@ impl Core {
                 (CommandResult::Accepted, vec![self.status_event()])
             }
             Some(_) => (
-                CommandResult::rejected(RejectCode::Locked, "録音を止めています。"),
+                CommandResult::rejected(
+                    RejectCode::Locked,
+                    tr!("appRecording.setRecordingPaused2"),
+                ),
                 Vec::new(),
             ),
             None => (
-                CommandResult::rejected(RejectCode::NoTargetSegment, "録音していません。"),
+                CommandResult::rejected(
+                    RejectCode::NoTargetSegment,
+                    tr!("appRecording.stopRecording"),
+                ),
                 Vec::new(),
             ),
         }
@@ -209,9 +222,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "recordingDeviceChanged".into(),
-                message: format!(
-                    "録音デバイスを使えなくなったため、録音を一時停止しました（{message}）。入力デバイスを開き直し、音を検出したら自動で同じ文書に続けて録ります。録った音声は保持しています。"
-                ),
+                message: tr!("appRecording.recordingSourceLost", message = message),
             },
         ]
     }
@@ -225,12 +236,14 @@ impl Core {
         if auto {
             session.auto_resume = Some(AutoResume::WaitingForSound);
         }
-        let name = device.clone().unwrap_or_else(|| "既定の入力".into());
+        let name = device
+            .clone()
+            .unwrap_or_else(|| tr!("appRecording.recordingSourceRestored").into());
         session.device = device;
         let message = if auto {
-            format!("入力デバイス「{name}」を開きました。音を検出したら録音を再開します。")
+            tr!("appRecording.recordingSourceRestored2", name = name)
         } else {
-            format!("入力デバイス「{name}」を開きました。再開すると、同じ文書に続けて録ります。")
+            tr!("appRecording.recordingSourceRestored3", name = name)
         };
         vec![
             self.status_event(),
@@ -257,7 +270,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Info,
                 code: "recordingAutoResumed".into(),
-                message: "音を検出したので、録音を再開しました。".into(),
+                message: tr!("appRecording.recordingAutoResumed").into(),
             },
         ]
     }
@@ -297,9 +310,9 @@ impl Core {
         };
         session.persistence_failed = true;
         let guide = match failure {
-            IoFailure::StorageFull => "ディスクの空きを増やしてください。",
-            IoFailure::PermissionDenied => "保存先への書き込みが許可されていません。",
-            IoFailure::Disconnected => "保存先の媒体が外れました。",
+            IoFailure::StorageFull => tr!("appRecording.recordingPersistFailed"),
+            IoFailure::PermissionDenied => tr!("appRecording.recordingPersistFailed2"),
+            IoFailure::Disconnected => tr!("appRecording.recordingPersistFailed3"),
             IoFailure::Other(_) => "",
         };
         vec![
@@ -307,8 +320,10 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "recordingPersistFailed".into(),
-                message: format!(
-                    "録音を保存できません。録音は続けており、取得した音声は保持しています。{guide}（{message}）"
+                message: tr!(
+                    "appRecording.recordingPersistFailed4",
+                    guide = guide,
+                    message = message
                 ),
             },
         ]
@@ -325,7 +340,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Info,
                 code: "recordingPersistRecovered".into(),
-                message: "録音の保存を再開しました。".into(),
+                message: tr!("appRecording.recordingPersistRecovered").into(),
             },
         ]
     }
@@ -341,7 +356,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "recordingDeviceLost".into(),
-                message: format!("{message}。それまでに取得した音声は保持しています。"),
+                message: tr!("appRecording.recordingSourceFailed", message = message),
             },
         ]
     }
@@ -354,10 +369,10 @@ impl Core {
         vec![CoreEvent::Notice {
             level: NoticeLevel::Warning,
             code: "recordingSpilled".into(),
-            message: format!(
-                "録音先に書けないため、{:.1} 秒以降を退避先（{}）へ書いています。録音は続いています。書けるようになったら録音ファイルへ統合します。",
-                seconds(at, session.sample_rate),
-                path.display()
+            message: tr!(
+                "appRecording.recordingSpilled",
+                seconds = format_args!("{:.1}", seconds(at, session.sample_rate)),
+                path = path.display()
             ),
         }]
     }
@@ -374,10 +389,10 @@ impl Core {
         vec![CoreEvent::Notice {
             level: NoticeLevel::Warning,
             code: "recordingOverrun".into(),
-            message: format!(
-                "処理が追いつかず、録音開始から {:.1} 秒の位置で {:.2} 秒分の入力が欠けました（無音で埋めて時間を保っています）。以後の欠落も同様に埋めます。",
-                seconds(at, rate),
-                seconds(frames, rate)
+            message: tr!(
+                "appRecording.recordingOverrun",
+                seconds = format_args!("{:.1}", seconds(at, rate)),
+                seconds2 = format_args!("{:.2}", seconds(frames, rate))
             ),
         }]
     }
@@ -394,9 +409,9 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "recordingUnsavedLimit".into(),
-                message: format!(
-                    "ディスクに書けない状態が続き、メモリに持てる上限（{:.0} 秒分）に達したため録音を止めました。取得した音声は保持しています。空き容量を確保してください。",
-                    seconds(frames, rate)
+                message: tr!(
+                    "appRecording.recordingUnsavedLimit",
+                    seconds = format_args!("{:.0}", seconds(frames, rate))
                 ),
             },
         ]
@@ -429,13 +444,18 @@ impl Core {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "recordingUnsaved".into(),
-                message: format!(
-                    "録音の末尾 {:.1} 秒をまだ録音ファイルに書けていません。{}書けるようになったら自動で書き足します。空き容量を確保してください（書き終えるまで保存できません）。",
-                    seconds(frames, audio.format.sample_rate),
-                    if audio.unsaved.as_ref().and_then(audio::UnsavedTail::emergency_part).is_some() {
-                        "大半は退避先に保存済みで、アプリが落ちても次の起動で統合します。"
+                message: tr!(
+                    "appRecording.recordingStopped3",
+                    seconds = format_args!("{:.1}", seconds(frames, audio.format.sample_rate)),
+                    tr = if audio
+                        .unsaved
+                        .as_ref()
+                        .and_then(audio::UnsavedTail::emergency_part)
+                        .is_some()
+                    {
+                        tr!("appRecording.recordingStopped")
                     } else {
-                        "音声はメモリに持っています（アプリを閉じる前に書けなければ失われます）。"
+                        tr!("appRecording.recordingStopped2")
                     }
                 ),
             });
@@ -448,7 +468,7 @@ impl Core {
         self.audio_tail.map(|_| {
             CommandResult::rejected(
                 RejectCode::FileAccess,
-                "録音の末尾をまだディスクに書けていないため保存できません。書き足しを試しています。書けたら知らせるので、もう一度保存してください（空き容量を確保してください）。",
+                tr!("appRecording.audioTailRejection"),
             )
         })
     }
@@ -464,8 +484,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Info,
                 code: "recordingTailWritten".into(),
-                message: "書けていなかった録音の末尾をディスクに書き足しました。保存できます。"
-                    .into(),
+                message: tr!("appRecording.audioTailWritten").into(),
             },
         ]
     }
@@ -502,17 +521,27 @@ pub(crate) fn gaps_notice(gaps: &[(u64, u64)], rate: u32) -> Option<CoreEvent> {
     let places: Vec<String> = gaps
         .iter()
         .take(5)
-        .map(|&(at, _)| format!("{:.1} 秒", seconds(at, rate)))
+        .map(|&(at, _)| {
+            tr!(
+                "appRecording.gapsNotice",
+                seconds = format_args!("{:.1}", seconds(at, rate))
+            )
+        })
         .collect();
-    let more = if gaps.len() > 5 { " ほか" } else { "" };
+    let more = if gaps.len() > 5 {
+        tr!("appRecording.gapsNotice2")
+    } else {
+        ""
+    };
     Some(CoreEvent::Notice {
         level: NoticeLevel::Warning,
         code: "recordingGaps".into(),
-        message: format!(
-            "この録音には入力の欠落が {} か所（計 {:.2} 秒）あり、無音で埋めています（位置: {}{more}）。完全な録音ではありません。",
-            gaps.len(),
-            seconds(total, rate),
-            places.join("、")
+        message: tr!(
+            "appRecording.gapsNotice3",
+            count = gaps.len(),
+            seconds = format_args!("{:.2}", seconds(total, rate)),
+            join = places.join("、"),
+            more = more
         ),
     })
 }

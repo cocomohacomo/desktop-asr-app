@@ -19,6 +19,7 @@ import { blankRow, rowProblems, termsFromRows, type GridRow } from "../app/dicti
 import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import styles from "./DictionaryDialogs.module.css";
+import { tr } from "../i18n.ts";
 
 /** 作成と同時に取り込む CSV。 */
 export type CsvToImport = { kind: "path"; path: string } | { kind: "text"; text: string };
@@ -72,22 +73,22 @@ export function DictionaryCsvActions({
   };
   if (picked) {
     return (
-      <div className={styles.row} role="group" aria-label={`${dictionary.name}への取り込み`}>
-        <span className={styles.hint}>「{picked.name}」を取り込みます。</span>
+      <div className={styles.row} role="group" aria-label={tr("dictionaryDialogs.dictionaryCsvActionsLabel", { name: dictionary.name })}>
+        <span className={styles.hint}>{tr("dictionaryDialogs.dictionaryCsvActionsText", { name: picked.name })}</span>
         <Button
           variant="primary"
           autoFocus
-          title="同じ用語は置き換え、無い語を足します"
+          title={tr("dictionaryDialogs.dictionaryCsvActionsTitle")}
           onClick={() => void importAs(false)}
         >
-          今の語に足す
+          {tr("dictionaryDialogs.dictionaryCsvActionsText2")}
         </Button>
         {dictionary.termCount > 0 && (
           <Button onClick={() => void importAs(true)}>
-            今の {dictionary.termCount} 語を置き換える
+            {tr("dictionaryDialogs.dictionaryCsvActionsText3", { termCount: dictionary.termCount })}
           </Button>
         )}
-        <Button onClick={() => setPicked(null)}>やめる</Button>
+        <Button onClick={() => setPicked(null)}>{tr("common.quit")}</Button>
       </div>
     );
   }
@@ -103,7 +104,7 @@ export function DictionaryCsvActions({
         type="file"
         accept={CSV_ACCEPT}
         hidden
-        aria-label={`${dictionary.name}に取り込む CSV`}
+        aria-label={tr("dictionaryDialogs.fileLabel", { name: dictionary.name })}
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
@@ -112,13 +113,13 @@ export function DictionaryCsvActions({
       />
       <Button
         disabled={dictionary.termCount === 0}
-        aria-label={`${dictionary.name}を CSV に書き出す`}
+        aria-label={tr("dictionaryDialogs.dictionaryCsvActionsLabel2", { name: dictionary.name })}
         onClick={onExport}
       >
-        書き出し
+        {tr("common.exportOut")}
       </Button>
-      <Button aria-label={`${dictionary.name}に CSV を取り込む`} onClick={() => input.current?.click()}>
-        取り込み
+      <Button aria-label={tr("dictionaryDialogs.dictionaryCsvActionsLabel3", { name: dictionary.name })} onClick={() => input.current?.click()}>
+        {tr("dictionaryDialogs.dictionaryCsvActionsText4")}
       </Button>
     </>
   );
@@ -171,7 +172,7 @@ function CsvPicker({
 }
 
 const CSV_HINT =
-  "見出し（用語・読み・表示ゆらぎ・カテゴリ・重み）があれば列の名前で読みます。表示ゆらぎは「、」区切りか、「表示ゆらぎ1」「表示ゆらぎ2」…と列を分けて複数書けます。文字コードは UTF-8（Excel なら「CSV UTF-8」）。";
+  tr("dictionaryDialogs.csvHint");
 
 /** 辞書を作成するウィンドウ: 名前と、最初の用語（任意、まとめ入力）。 */
 export function DictionaryCreateDialog({
@@ -200,7 +201,7 @@ export function DictionaryCreateDialog({
       // 語数の目安（取り込みの規則はコアが確かめる）。
       let count = "";
       try {
-        count = `・${parseCsvTerms(text).length} 語`;
+        count = tr("dictionaryDialogs.dictionaryCreateDialogPickFile", { count: parseCsvTerms(text).length });
       } catch (error) {
         setCsvProblem((error as Error).message);
         return;
@@ -219,7 +220,7 @@ export function DictionaryCreateDialog({
     return onFileDrop((paths) => {
       const path = paths.find((p) => /\.(csv|tsv|txt)$/i.test(p));
       if (!path) {
-        setCsvProblem("CSV（.csv）のファイルをドロップしてください。");
+        setCsvProblem(tr("dictionaryDialogs.dictionaryCreateDialogSetCsvProblem"));
         return;
       }
       setCsvProblem(null);
@@ -235,31 +236,30 @@ export function DictionaryCreateDialog({
   };
   return (
     <DictionaryWindow
-      title="辞書を作成"
+      title={tr("dictionaryDialogs.dictionaryCreateDialogTitle")}
       wide
       onClose={onCancel}
       footer={
         <>
-          <Button onClick={onCancel}>取消</Button>
+          <Button onClick={onCancel}>{tr("common.cancelShort")}</Button>
           <Button
             variant="primary"
             disabled={(touched && problem !== null) || rowIssues.size > 0}
-            title={rowIssues.size > 0 ? "最初の用語に直す行があります" : undefined}
+            title={rowIssues.size > 0 ? tr("dictionaryDialogs.dictionaryCreateDialogTitle2") : undefined}
             onClick={submit}
           >
-            作成{terms.length > 0 ? `（${terms.length} 語）` : ""}
-            {csv ? "・CSV を取り込む" : ""}
+            {tr("dictionaryDialogs.dictionaryCreateDialogText3", { value: terms.length > 0 ? tr("dictionaryDialogs.dictionaryCreateDialogText", { count: terms.length }) : "", value2: csv ? tr("dictionaryDialogs.dictionaryCreateDialogText2") : "" })}
           </Button>
         </>
       }
     >
       <label className={styles.field}>
-        <span className={styles.label}>辞書名</span>
+        <span className={styles.label}>{tr("dictionaryDialogs.dictionaryCreateDialogText4")}</span>
         <input
           data-autofocus
           className={styles.input}
           value={name}
-          placeholder="例: 医療用語、社内の製品名"
+          placeholder={tr("dictionaryDialogs.dictionaryCreateDialogPlaceholder")}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -272,28 +272,28 @@ export function DictionaryCreateDialog({
       </label>
       <div className={styles.field}>
         <span className={styles.label}>
-          最初の用語 <span className={styles.optional}>（任意・あとで追加できます）</span>
+          {tr("dictionaryDialogs.dictionaryCreateDialogText5")}<span className={styles.optional}>{tr("dictionaryDialogs.dictionaryCreateDialogText6")}</span>
         </span>
         <TermGrid
           rows={rows}
           onRowsChange={setRows}
           categories={allCategories([], terms)}
           maxHeight={220}
-          label="最初の用語"
+          label={tr("dictionaryDialogs.dictionaryCreateDialogLabel")}
         />
       </div>
       <CsvPicker onFile={(file) => void pickFile(file)} onFileDrop={onFileDrop}>
         {(open) => (
           <>
             <span className={styles.label}>
-              CSV から登録 <span className={styles.optional}>（任意・ドロップかファイルを開く）</span>
+              {tr("dictionaryDialogs.dictionaryCreateDialogText7")}<span className={styles.optional}>{tr("dictionaryDialogs.dictionaryCreateDialogText8")}</span>
             </span>
             <p className={styles.hint}>{CSV_HINT}</p>
             <div className={styles.row}>
-              <span className={styles.static}>{csv ? csv.label : "CSV は選んでいません"}</span>
+              <span className={styles.static}>{csv ? csv.label : tr("dictionaryDialogs.dictionaryCreateDialogText9")}</span>
               <span className={styles.spacer} />
-              {csv && <Button onClick={() => setCsv(null)}>外す</Button>}
-              <Button onClick={open}>CSV を開く…</Button>
+              {csv && <Button onClick={() => setCsv(null)}>{tr("dictionaryDialogs.dictionaryCreateDialogText10")}</Button>}
+              <Button onClick={open}>{tr("dictionaryDialogs.dictionaryCreateDialogText11")}</Button>
             </div>
             {csvProblem && (
               <span className={styles.problem} role="alert">
@@ -363,7 +363,7 @@ export function DictionaryEditDialog({
     return onFileDrop((paths) => {
       const path = paths.find((p) => /\.(csv|tsv|txt)$/i.test(p));
       if (path) void importCsv({ kind: "path", path });
-      else setCsvProblem("CSV（.csv）のファイルをドロップしてください。");
+      else setCsvProblem(tr("dictionaryDialogs.dictionaryCreateDialogSetCsvProblem"));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onFileDrop, dictionary.id]);
@@ -377,7 +377,7 @@ export function DictionaryEditDialog({
   };
   return (
     <DictionaryWindow
-      title={`辞書を編集: ${dictionary.name}`}
+      title={tr("dictionaryDialogs.dictionaryEditDialogTitle", { name: dictionary.name })}
       wide
       onClose={onClose}
       footer={
@@ -385,8 +385,8 @@ export function DictionaryEditDialog({
           {!dictionary.common &&
             (confirmDelete ? (
               <span className={styles.danger}>
-                「{dictionary.name}」を削除します（{dictionary.termCount} 語）。
-                <Button onClick={() => setConfirmDelete(false)}>やめる</Button>
+                {tr("dictionaryDialogs.dictionaryEditDialogText", { name: dictionary.name, termCount: dictionary.termCount })}
+                <Button onClick={() => setConfirmDelete(false)}>{tr("common.quit")}</Button>
                 <Button
                   onClick={() =>
                     void onCommand({ type: "DeleteDictionary", dictionaryId: dictionary.id }).then(
@@ -396,24 +396,24 @@ export function DictionaryEditDialog({
                     )
                   }
                 >
-                  削除する
+                  {tr("common.doDelete")}
                 </Button>
               </span>
             ) : (
-              <Button onClick={() => setConfirmDelete(true)}>辞書を削除…</Button>
+              <Button onClick={() => setConfirmDelete(true)}>{tr("dictionaryDialogs.dictionaryEditDialogText2")}</Button>
             ))}
           <span className={styles.spacer} />
           <Button variant="primary" onClick={onClose}>
-            閉じる
+            {tr("common.close")}
           </Button>
         </>
       }
     >
       <label className={styles.field}>
-        <span className={styles.label}>辞書名</span>
+        <span className={styles.label}>{tr("dictionaryDialogs.dictionaryCreateDialogText4")}</span>
         {dictionary.common ? (
           <span className={styles.static}>
-            {dictionary.name}（共通辞書。名前は変えられません）
+            {tr("dictionaryDialogs.dictionaryEditDialogText3", { name: dictionary.name })}
           </span>
         ) : (
           <input
@@ -432,7 +432,7 @@ export function DictionaryEditDialog({
         {problem && <span className={styles.problem}>{problem}</span>}
       </label>
       <div className={styles.field}>
-        <span className={styles.label}>用語（{terms.length} 語）</span>
+        <span className={styles.label}>{tr("dictionaryDialogs.dictionaryEditDialogText4", { count: terms.length })}</span>
         <DictionaryTermList
           key={dictionary.id}
           dictionaryId={dictionary.id}
@@ -442,10 +442,10 @@ export function DictionaryEditDialog({
           onCommand={onCommand}
         />
       </div>
-      <section className={styles.bulk} aria-label="まとめて編集">
+      <section className={styles.bulk} aria-label={tr("dictionaryDialogs.dictionaryEditDialogLabel")}>
         {bulkOpen ? (
           <>
-            <span className={styles.label}>まとめて編集</span>
+            <span className={styles.label}>{tr("dictionaryDialogs.dictionaryEditDialogLabel")}</span>
             <DictionaryBulkGrid
               key={dictionary.id}
               terms={terms}
@@ -463,9 +463,9 @@ export function DictionaryEditDialog({
           </>
         ) : (
           <div className={styles.row}>
-            <Button onClick={() => setBulkOpen(true)}>まとめて編集…</Button>
+            <Button onClick={() => setBulkOpen(true)}>{tr("dictionaryDialogs.dictionaryEditDialogText5")}</Button>
             <span className={styles.hint}>
-              見出し付きの表で全部の語を一度に直します（Excel からの貼り付け可）。
+              {tr("dictionaryDialogs.dictionaryEditDialogText6")}
             </span>
           </div>
         )}
@@ -474,7 +474,7 @@ export function DictionaryEditDialog({
         {(open) => (
           <>
             <span className={styles.label}>CSV</span>
-            <p className={styles.hint}>ここへ CSV をドロップするか、「CSV を開く」で選びます。{CSV_HINT}</p>
+            <p className={styles.hint}>{tr("dictionaryDialogs.dictionaryEditDialogText7", { csvHint: CSV_HINT })}</p>
             <div className={styles.row}>
               <label className={styles.radio}>
                 <input
@@ -483,7 +483,7 @@ export function DictionaryEditDialog({
                   checked={!csvReplace}
                   onChange={() => setCsvReplace(false)}
                 />
-                追加（同じ用語は置き換え）
+                {tr("dictionaryDialogs.dictionaryEditDialogText8")}
               </label>
               <label className={styles.radio}>
                 <input
@@ -492,15 +492,15 @@ export function DictionaryEditDialog({
                   checked={csvReplace}
                   onChange={() => setCsvReplace(true)}
                 />
-                すべて置き換え
+                {tr("dictionaryDialogs.dictionaryEditDialogText9")}
               </label>
               <span className={styles.spacer} />
-              <Button onClick={open}>CSV を開く…</Button>
+              <Button onClick={open}>{tr("dictionaryDialogs.dictionaryCreateDialogText11")}</Button>
               <Button
                 disabled={!onExportCsv || terms.length === 0}
                 onClick={() => void onExportCsv?.(csvFileName(dictionary.name), csvBytes(terms))}
               >
-                CSV に書き出す…
+                {tr("dictionaryDialogs.dictionaryEditDialogText10")}
               </Button>
             </div>
             {csvProblem && (

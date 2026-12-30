@@ -8,9 +8,10 @@ import { createBackend } from "./backend/index.ts";
 import { RecorderWidget } from "./components/RecorderWidget.tsx";
 import { ScenarioSwitcher } from "./preview/ScenarioSwitcher.tsx";
 import "./styles/tokens.css";
+import { tr } from "./i18n.ts";
 
 const root = document.getElementById("root");
-if (!root) throw new Error("#root がありません");
+if (!root) throw new Error(tr("main.error"));
 
 removeRetiredPrefs();
 startAppearance();

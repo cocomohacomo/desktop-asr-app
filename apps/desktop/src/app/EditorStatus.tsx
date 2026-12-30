@@ -7,6 +7,7 @@ import { useShortcutHint, useShortcutKeys } from "./shortcutHints.tsx";
 import { segmentAt } from "./playbackMode.ts";
 import { proofPercent } from "./useProofreading.ts";
 import { useStreamValue, type StreamStore } from "./useStreamVisuals.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * 再生中の発話を本文で示す（`data-playing`）。キャレットも画面の位置も動かさない（見たい所は利用者が
@@ -73,7 +74,7 @@ export function EditorStatusItems({
 }) {
   const nextKey = useShortcutKeys("nextUnproofed");
   const markKey = useShortcutKeys("toggleProofread");
-  const reviewHint = useShortcutHint("次の要確認箇所へ（提案・自動置換・未割当・ロック）", "nextReview");
+  const reviewHint = useShortcutHint(tr("editorStatus.reviewHintUseShortcutHint"), "nextReview");
   return (
     <>
       <button
@@ -83,16 +84,16 @@ export function EditorStatusItems({
         title={reviewHint}
         onClick={onNextReview}
       >
-        要確認 {reviewCount}
+        {tr("editorStatus.editorStatusItemsText", { reviewCount })}
       </button>
       {proofread.total > 0 && (
         <button
           type="button"
           className={styles.review}
-          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ${nextKey}。校正済みにする${markKey}`}
+          title={tr("editorStatus.buttonTitle", { done: proofread.done, total: proofread.total, nextKey, markKey })}
           onClick={onNextUnproofed}
         >
-          校正 {proofPercent(proofread.done, proofread.total)}%
+          {tr("editorStatus.editorStatusItemsText2", { proofPercent: proofPercent(proofread.done, proofread.total) })}
         </button>
       )}
       <span className={styles.position}>

@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 ts-rs = "12"
 editing = { path = "crates/editing" }
+messages = { path = "crates/messages" }
 contract = { path = "crates/contract" }
 app-core = { path = "crates/app-core" }
 events = { path = "crates/events" }

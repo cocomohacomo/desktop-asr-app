@@ -3,6 +3,7 @@
 //! ウェブビューの権限は `core:default` のまま（tools/check-no-network.sh）。ウィンドウの操作は
 //! すべてこのアプリ独自のコマンドで行い、画面から OS の API を直接は呼ばない。
 
+use messages::tr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -90,7 +91,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let guard = app.state::<CloseGuard>();
             if guard.active.load(Ordering::Acquire) && !guard.confirmed.load(Ordering::Acquire) {
                 api.prevent_close();
-                applog::log("閉じる操作: 画面に確認を頼みます");
+                applog::log(tr!("shellWindowUi.onWindowEvent"));
                 let _ = app.emit_to(MAIN, CLOSE_REQUESTED, ());
                 // 画面が固まっていて受け取れないときは、本体が確認する。
                 hung_page::close_requested(app);
@@ -199,7 +200,7 @@ fn show_recorder(app: &AppHandle, state: &RecorderWindow) -> Result<bool, String
     // 枠・題名・影の無い透明な窓に、画面側が角の丸い面だけを描く。
     let mut builder =
         WebviewWindowBuilder::new(app, RECORDER, WebviewUrl::App("index.html".into()))
-            .title("録音 — VDoc Studio")
+            .title(tr!("shellWindowUi.showRecorder"))
             .inner_size(380.0, 142.0)
             .min_inner_size(300.0, 142.0)
             .always_on_top(true)
@@ -340,7 +341,7 @@ pub fn main_window_maximized(app: AppHandle) -> bool {
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window(MAIN)
-        .ok_or_else(|| "主のウィンドウがありません。".to_string())?;
+        .ok_or_else(|| tr!("shellWindowUi.showMainWindow").to_string())?;
     let _ = window.unminimize();
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())

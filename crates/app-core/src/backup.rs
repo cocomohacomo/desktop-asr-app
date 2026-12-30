@@ -7,6 +7,7 @@
 //!   複製は前の版か新しい版のどちらかで、混ざらない）。
 //! - 残った一時ファイルは起動時に検査して一覧にする。回収・削除は利用者の操作だけで行う。
 
+use messages::tr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,7 @@ pub struct BackupState {
 impl Default for BackupState {
     fn default() -> Self {
         Self {
-            unavailable: Some("バックアップの置き場が設定されていません。".into()),
+            unavailable: Some(tr!("appBackup.default").into()),
             interval_minutes: DEFAULT_BACKUP_MINUTES,
             running: None,
             items: Vec::new(),
@@ -134,7 +135,7 @@ impl Core {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "backupUnavailable".into(),
-                message: format!("バックアップを使えません: {reason}"),
+                message: tr!("appBackup.setBackupStore", reason = reason),
             });
         }
         self.backups.unavailable = result.err();
@@ -156,7 +157,7 @@ impl Core {
             return (
                 rejected(
                     RejectCode::InvalidSetting,
-                    "バックアップの周期は 10〜60 分の 10 分単位で指定してください。",
+                    tr!("appBackup.setBackupInterval"),
                 ),
                 Vec::new(),
             );
@@ -175,7 +176,7 @@ impl Core {
             return (
                 rejected(
                     RejectCode::InvalidSetting,
-                    "自動保存の間隔は 10〜120 分の 10 分単位で指定してください。",
+                    tr!("appBackup.setAutosaveInterval"),
                 ),
                 Vec::new(),
             );
@@ -211,12 +212,12 @@ impl Core {
             return Err(rejected(RejectCode::FeatureUnavailable, reason.clone()));
         }
         if self.backups.running.is_some() {
-            return Err(rejected(RejectCode::Locked, "バックアップを作成中です。"));
+            return Err(rejected(RejectCode::Locked, tr!("appBackup.beginBackup")));
         }
         let Some(path) = self.project.path() else {
             return Err(rejected(
                 RejectCode::SaveLocationRequired,
-                "まだ保存していないプロジェクトはバックアップできません。先に保存してください。",
+                tr!("appBackup.beginBackup2"),
             ));
         };
         let path = path.to_path_buf();
@@ -260,35 +261,32 @@ impl Core {
                 events.push(notice(
                     NoticeLevel::Warning,
                     "backupMadeRoom",
-                    format!(
-                        "空き容量が足りないため、古いバックアップを {} 件消してから作りました。",
-                        made_room.len()
-                    ),
+                    tr!("appBackup.backupFinished", count = made_room.len()),
                 ));
             }
             Ok(BackupOutcome::Created { .. }) if manual => {
                 events.push(notice(
                     NoticeLevel::Info,
                     "backupCreated",
-                    "バックアップを作りました。".into(),
+                    tr!("appBackup.backupFinished2").into(),
                 ));
             }
             Ok(BackupOutcome::Unchanged(_)) if manual => {
                 events.push(notice(
                     NoticeLevel::Info,
                     "backupUnchanged",
-                    "前回のバックアップから変わっていないため、作りませんでした。".into(),
+                    tr!("appBackup.backupFinished3").into(),
                 ));
             }
             Ok(_) => {}
             Err(error) => events.push(notice(
                 NoticeLevel::Error,
                 "backupFailed",
-                format!(
-                    "バックアップを作れませんでした: {}。保存した .vdoc はそのままです{}。",
-                    error.message,
-                    if error.kind == vdoc::VdocErrorKind::Io {
-                        "（容量不足のときは、古いバックアップを消してから作り直すため、残る世代が減っていることがあります）"
+                tr!(
+                    "appBackup.backupFinished5",
+                    message = error.message,
+                    value = if error.kind == vdoc::VdocErrorKind::Io {
+                        tr!("appBackup.backupFinished4")
                     } else {
                         ""
                     }
@@ -312,7 +310,7 @@ impl Core {
         let Some(info) = self.backups.items.iter().find(|i| i.id == backup_id) else {
             return Err(rejected(
                 RejectCode::UnknownItem,
-                "そのバックアップはありません。一覧を更新してください。",
+                tr!("appBackup.checkBackupRestore"),
             ));
         };
         let target = match path {
@@ -320,7 +318,7 @@ impl Core {
             Some(_) => {
                 return Err(rejected(
                     RejectCode::SaveLocationRequired,
-                    "復元先を指定してください。",
+                    tr!("appBackup.checkBackupRestore2"),
                 ));
             }
             None => PathBuf::from(&info.source),
@@ -358,10 +356,7 @@ impl Core {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "leftoversFound".into(),
-                message: format!(
-                    "前回終了したときに保存の途中だったファイルが {} 件あります。内容を確かめて回収または削除してください。",
-                    leftovers.len()
-                ),
+                message: tr!("appBackup.setLeftovers", count = leftovers.len()),
             });
         }
         self.leftovers = leftovers;
@@ -374,12 +369,7 @@ impl Core {
             .iter()
             .find(|l| l.id == id)
             .cloned()
-            .ok_or_else(|| {
-                rejected(
-                    RejectCode::UnknownItem,
-                    "その一時ファイルはありません。一覧を更新してください。",
-                )
-            })
+            .ok_or_else(|| rejected(RejectCode::UnknownItem, tr!("appBackup.findLeftover")))
     }
 
     /// 回収・削除した。

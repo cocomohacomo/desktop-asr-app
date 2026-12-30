@@ -76,18 +76,19 @@ import type { SettingsPathKind } from "../app/pathKinds.ts";
 import { exportDisplaySettings } from "../app/displayPrefs.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
+import { tr } from "../i18n.ts";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
-  ["auto", "自動（auto）"],
-  ["mix", "まとめて認識（mix）"],
-  ["separate", "チャンネル別（separate）"],
+  ["auto", tr("asrSettingsPane.autoRecognitionModes")],
+  ["mix", tr("asrSettingsPane.mixRecognitionModes")],
+  ["separate", tr("asrSettingsPane.separateRecognitionModes")],
 ];
 
 const RECOGNITION_MODE_HINTS: Record<RecognitionMode, string> = {
-  auto: "チャンネルの特性から選びます。判断できなければ mix にします。",
-  mix: "全チャンネルを 1 つにまとめて認識します。通常のステレオ録音向け。",
+  auto: tr("asrSettingsPane.recognitionModeHintsAuto"),
+  mix: tr("asrSettingsPane.recognitionModeHintsMix"),
   separate:
-    "チャンネルごとに認識し、チャンネルを話者に対応付けます。個別マイク向け。",
+    tr("asrSettingsPane.recognitionModeHintsSeparate"),
 };
 
 export interface AsrSettingsPaneProps {
@@ -137,13 +138,13 @@ function featureNote(features: FeatureEntry[], key: FeatureKey): string | null {
     case "available":
       return null;
     case "experimental":
-      return "試験的";
+      return tr("asrSettingsPane.experimentalFeatureNote");
     case "modelDependent":
-      return "モデル依存";
+      return tr("asrSettingsPane.modelDependentFeatureNote");
     case "unverified":
-      return "未検証";
+      return tr("asrSettingsPane.unverifiedFeatureNote");
     case "unavailable":
-      return `使えません: ${entry.state.reason}`;
+      return tr("asrSettingsPane.unavailableFeatureNote", { reason: entry.state.reason });
   }
 }
 
@@ -155,13 +156,13 @@ function featureWarns(features: FeatureEntry[], key: FeatureKey): boolean {
 function applyLabel(apply: AsrSettingsView["engine"]): string {
   switch (apply.kind) {
     case "applied":
-      return "反映済み";
+      return tr("asrSettingsPane.appliedApplyLabel");
     case "waitingForIdle":
-      return "認識が止まったら反映";
+      return tr("asrSettingsPane.waitingForIdleApplyLabel");
     case "applying":
-      return "反映中";
+      return tr("asrSettingsPane.applyingApplyLabel");
     case "failed":
-      return `反映に失敗: ${apply.reason}`;
+      return tr("asrSettingsPane.failedApplyLabel", { reason: apply.reason });
   }
 }
 
@@ -174,21 +175,21 @@ type SettingScope = "all" | "project";
 const ProjectNameContext = createContext<string | null>(null);
 
 function projectLabel(name: string | null): string {
-  return name ? `「${name.replace(/\.vdoc$/i, "")}」のみ` : "編集中のプロジェクトのみ";
+  return name ? tr("asrSettingsPane.projectLabel", { name: name.replace(/\.vdoc$/i, "") }) : tr("asrSettingsPane.projectLabel2");
 }
 
 function scopeTitle(scope: SettingScope, projectName: string | null): string {
-  return scope === "all" ? "全プロジェクト共通" : projectLabel(projectName);
+  return scope === "all" ? tr("asrSettingsPane.scopeTitle") : projectLabel(projectName);
 }
 
 const SCOPE_SUMMARY: Record<SettingScope, string> = {
-  all: "どのプロジェクトを開いても効きます",
-  project: "編集中のプロジェクトだけに効き、全プロジェクト共通の値より優先します",
+  all: tr("asrSettingsPane.scopeSummaryAll"),
+  project: tr("asrSettingsPane.scopeSummaryProject"),
 };
 
 const SCOPE_DESC: Record<SettingScope, string> = {
-  all: "設定はこのユーザーの領域に保存し、どのプロジェクトにも効きます。プロジェクトごとに変えた項目は、そのプロジェクトではそちらが優先します。",
-  project: "編集中のプロジェクトにだけ効きます。変えていない項目は全プロジェクト共通の値を使います。",
+  all: tr("asrSettingsPane.scopeDescAll"),
+  project: tr("asrSettingsPane.scopeDescProject"),
 };
 
 /** 大分類の見出し（「すべて表示」と歯車のパネルで出す。分類を選んでいるときは出さない）。 */
@@ -201,7 +202,7 @@ function ScopeHeading({ scope }: { scope: SettingScope }) {
     <div className={styles.scopeHeading}>
       <h2 className={styles.scopeTitle}>{title}</h2>
       <span className={styles.scopeSummary}>{SCOPE_SUMMARY[scope]}</span>
-      <InfoTip label={`${title}の設定について`}>{SCOPE_DESC[scope]}</InfoTip>
+      <InfoTip label={tr("asrSettingsPane.scopeHeadingLabel", { title })}>{SCOPE_DESC[scope]}</InfoTip>
     </div>
   );
 }
@@ -254,7 +255,7 @@ function Row({
 
 /** 効く範囲がまぎらわしい組の補足（見出しの下に常に出す）。 */
 const GROUP_NOTES: Record<string, string> = {
-  全プロジェクト共通の既定: "プロジェクトごとに変えていなければ、この値を使います（「〇〇のみ」で変えた項目はそちらが優先）。",
+  全プロジェクト共通の既定: tr("asrSettingsPane.groupNotesK"),
 };
 
 /** 節の中のまとまりの見出し（「このプロジェクト」「すべてのプロジェクトの既定」）。 */
@@ -274,7 +275,7 @@ function Group({
       {GROUP_NOTES[title] && <p className={styles.groupNote}>{GROUP_NOTES[title]}</p>}
       {appliesTo && (
         <p className={styles.appliesTo}>
-          <span className={styles.appliesLabel}>効く出力</span>
+          <span className={styles.appliesLabel}>{tr("asrSettingsPane.groupText")}</span>
           {appliesTo.map((name) => (
             <span key={name} className={styles.formatChip}>
               {name}
@@ -319,7 +320,7 @@ function ThemePicker<T extends string>({
             style={{ background: theme.swatch[0], color: theme.swatch[1] }}
             aria-hidden="true"
           >
-            あ<span className={styles.swatchAccent} style={{ background: theme.swatch[2] }} />
+            {tr("asrSettingsPane.themePickerText")}<span className={styles.swatchAccent} style={{ background: theme.swatch[2] }} />
           </span>
           <span className={styles.themeLabel}>{theme.label}</span>
         </label>
@@ -351,11 +352,11 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
   return (
     <>
       <Section category="display" defaultOpen>
-        <Group title="テーマとフォント">
+        <Group title={tr("asrSettingsPane.prefSectionsTitle")}>
         <Row
-          label="明るさ"
+          label={tr("asrSettingsPane.themeModeLabel")}
           htmlFor="theme-mode"
-          desc="クイックメニューかサイドメニューに「明るさ」を足すと、編集画面でも切り替えられます。"
+          desc={tr("asrSettingsPane.themeModeDesc")}
           control={
             <select
               id="theme-mode"
@@ -363,17 +364,17 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
               value={prefs.themeMode}
               onChange={(e) => updateUiPrefs({ themeMode: e.target.value as ThemeMode })}
             >
-              <option value="system">OS の設定に合わせる</option>
-              <option value="light">ライト</option>
-              <option value="dark">ダーク</option>
+              <option value="system">{tr("asrSettingsPane.themeModeText")}</option>
+              <option value="light">{tr("asrSettingsPane.themeModeText2")}</option>
+              <option value="dark">{tr("asrSettingsPane.themeModeText3")}</option>
             </select>
           }
         />
         <Row
-          label="ライトのテーマ"
+          label={tr("asrSettingsPane.prefSectionsLabel")}
           below={
             <ThemePicker
-              name="ライトのテーマ"
+              name={tr("asrSettingsPane.prefSectionsLabel")}
               value={prefs.lightTheme}
               themes={LIGHT_THEMES}
               onChange={(lightTheme) => updateUiPrefs({ lightTheme })}
@@ -381,10 +382,10 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
-          label="ダークのテーマ"
+          label={tr("asrSettingsPane.prefSectionsLabel2")}
           below={
             <ThemePicker
-              name="ダークのテーマ"
+              name={tr("asrSettingsPane.prefSectionsLabel2")}
               value={prefs.darkTheme}
               themes={DARK_THEMES}
               onChange={(darkTheme) => updateUiPrefs({ darkTheme })}
@@ -392,17 +393,17 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
-          label="本文のフォント"
+          label={tr("asrSettingsPane.bodyFontLabel")}
           htmlFor="body-font"
-          desc="入っていないフォントは近いものに置き換わります。"
+          desc={tr("asrSettingsPane.bodyFontDesc")}
           control={
             <FontSelect id="body-font" value={prefs.bodyFont} onChange={(bodyFont) => updateUiPrefs({ bodyFont })} />
           }
         />
         <Row
-          label="本文の文字の大きさ"
+          label={tr("asrSettingsPane.bodySizeLabel")}
           htmlFor="body-size"
-          desc="既定 17px。"
+          desc={tr("asrSettingsPane.bodySizeDesc")}
           control={
             <span className={styles.unitInput}>
               <input
@@ -423,9 +424,9 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
-          label="ボタンの大きさ"
+          label={tr("asrSettingsPane.buttonSizeLabel")}
           htmlFor="button-size"
-          desc="「中」と「大」では、編集画面のボタンに名前も出ます。録音のミニウィンドウは変わりません。"
+          desc={tr("asrSettingsPane.buttonSizeDesc")}
           control={
             <select
               id="button-size"
@@ -442,44 +443,44 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
-          label="画面のフォント"
+          label={tr("asrSettingsPane.uiFontLabel")}
           htmlFor="ui-font"
-          desc="ボタン・メニュー・設定の文字。"
+          desc={tr("asrSettingsPane.uiFontDesc")}
           control={<FontSelect id="ui-font" value={prefs.uiFont} onChange={(uiFont) => updateUiPrefs({ uiFont })} />}
         />
         </Group>
-        <Group title="編集画面のメニュー">
+        <Group title={tr("asrSettingsPane.prefSectionsTitle2")}>
           <Row
-            label="クイックメニュー"
-            desc="上端のタイトルバーに並べるコマンド。外したものも、キーか本文の右クリックで使えます。"
+            label={tr("common.quickMenu")}
+            desc={tr("asrSettingsPane.prefSectionsDesc")}
             below={<QuickMenuEditor />}
           />
           <Row
-            label="サイドメニュー"
-            desc="右の端に並べるパネルとコマンド。"
+            label={tr("common.sideMenu")}
+            desc={tr("asrSettingsPane.prefSectionsDesc2")}
             below={<SideMenuEditor />}
           />
-          <Row label="再生ツールバー" desc="文字起こしの下に出すボタン。" below={<PlayerChooser />} />
+          <Row label={tr("asrSettingsPane.prefSectionsLabel3")} desc={tr("asrSettingsPane.prefSectionsDesc3")} below={<PlayerChooser />} />
         </Group>
-        <Group title="本文とタイムライン">{displayRows}</Group>
+        <Group title={tr("asrSettingsPane.prefSectionsTitle3")}>{displayRows}</Group>
       </Section>
 
       <Section category="editing" defaultOpen={false}>
         <Row
-          label="打ち込むあいだは再生を止める"
-          desc="本文に文字を打ちはじめたら一時停止します。"
+          label={tr("asrSettingsPane.prefSectionsLabel4")}
+          desc={tr("asrSettingsPane.prefSectionsDesc4")}
           control={
             <Toggle
               checked={prefs.assist.pauseOnTyping}
-              label="打ち込むあいだは再生を止める"
+              label={tr("asrSettingsPane.prefSectionsLabel4")}
               onChange={(pauseOnTyping) => updateUiPrefs({ assist: { pauseOnTyping } })}
             />
           }
         />
         <Row
-          label="再開するときに戻す"
+          label={tr("asrSettingsPane.assistRewindLabel")}
           htmlFor="assist-rewind"
-          desc="一時停止から再生を始めるとき、少し前から流します。"
+          desc={tr("asrSettingsPane.assistRewindDesc")}
           control={
             <select
               id="assist-rewind"
@@ -489,16 +490,16 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
             >
               {REWIND_CHOICES.map((sec) => (
                 <option key={sec} value={sec}>
-                  {sec === 0 ? "戻さない" : `${sec} 秒`}
+                  {sec === 0 ? tr("asrSettingsPane.assistRewindText") : tr("asrSettingsPane.assistRewindText2", { sec })}
                 </option>
               ))}
             </select>
           }
         />
         <Row
-          label="聞き直しの速さ"
+          label={tr("asrSettingsPane.assistSlowLabel")}
           htmlFor="assist-slow"
-          desc="「聞き直しの速さに切り替え」のキーで 1.0× と行き来します。"
+          desc={tr("asrSettingsPane.assistSlowDesc")}
           control={
             <select
               id="assist-slow"
@@ -517,48 +518,48 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
       </Section>
 
       <Section category="output" defaultOpen={false}>
-        <Group title="出力形式と設定の対応">
+        <Group title={tr("asrSettingsPane.prefSectionsTitle4")}>
           <table className={styles.formatMap}>
             <thead>
               <tr>
-                <th scope="col">出力</th>
-                <th scope="col">使う設定</th>
+                <th scope="col">{tr("asrSettingsPane.prefSectionsText")}</th>
+                <th scope="col">{tr("asrSettingsPane.prefSectionsText2")}</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <th scope="row">全文コピー（クリップボード）</th>
-                <td>下の「全文コピー」</td>
+                <th scope="row">{tr("asrSettingsPane.prefSectionsText3")}</th>
+                <td>{tr("asrSettingsPane.prefSectionsText4")}</td>
               </tr>
               <tr>
-                <th scope="row">テキスト・Markdown・Word</th>
-                <td>書き出すときに画面で選ぶ（話者名・時刻・文書情報）</td>
+                <th scope="row">{tr("asrSettingsPane.prefSectionsText5")}</th>
+                <td>{tr("asrSettingsPane.prefSectionsText6")}</td>
               </tr>
               <tr>
-                <th scope="row">字幕（SRT・WebVTT）</th>
-                <td>下の「字幕の分け方」</td>
+                <th scope="row">{tr("asrSettingsPane.prefSectionsText7")}</th>
+                <td>{tr("asrSettingsPane.prefSectionsText8")}</td>
               </tr>
               <tr>
-                <th scope="row">CSV・音声（WAV）</th>
-                <td>設定なし（すべての列・音声をそのまま）</td>
+                <th scope="row">{tr("asrSettingsPane.prefSectionsText9")}</th>
+                <td>{tr("asrSettingsPane.prefSectionsText10")}</td>
               </tr>
             </tbody>
           </table>
         </Group>
-        <Group title="全文コピー" appliesTo={["クリップボード"]}>
+        <Group title={tr("asrSettingsPane.prefSectionsTitle5")} appliesTo={[tr("asrSettingsPane.prefSectionsAppliesTo")]}>
           <Row
-            label="話者名"
-            desc="「話者A: 本文」の形にします。"
+            label={tr("common.speakerName")}
+            desc={tr("asrSettingsPane.prefSectionsDesc5")}
             control={
               <Toggle
                 checked={prefs.copy.speaker}
-                label="全文コピーに話者名を入れる"
+                label={tr("asrSettingsPane.prefSectionsLabel5")}
                 onChange={(speaker) => updateUiPrefs({ copy: { speaker } })}
               />
             }
           />
           <Row
-            label="時刻"
+            label={tr("common.time")}
             htmlFor="copy-time"
             control={
               <select
@@ -567,51 +568,51 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
                 value={prefs.copy.time}
                 onChange={(e) => updateUiPrefs({ copy: { time: e.target.value as CopyTime } })}
               >
-                <option value="none">入れない</option>
-                <option value="start">開始時刻</option>
-                <option value="range">開始〜終了</option>
+                <option value="none">{tr("asrSettingsPane.copyTimeText")}</option>
+                <option value="start">{tr("asrSettingsPane.copyTimeText2")}</option>
+                <option value="range">{tr("asrSettingsPane.copyTimeText3")}</option>
               </select>
             }
           />
           <Row
-            label="同じ話者の発話をまとめる"
-            desc="続けて話した発話を 1 段落にします。"
+            label={tr("asrSettingsPane.prefSectionsLabel6")}
+            desc={tr("asrSettingsPane.prefSectionsDesc6")}
             control={
               <Toggle
                 checked={prefs.copy.joinSpeaker}
-                label="同じ話者の発話をまとめる"
+                label={tr("asrSettingsPane.prefSectionsLabel6")}
                 onChange={(joinSpeaker) => updateUiPrefs({ copy: { joinSpeaker } })}
               />
             }
           />
           <Row
-            label="段落のあいだを 1 行空ける"
-            desc="本文を選んだコピーと、話者つきコピーにも使います。"
+            label={tr("asrSettingsPane.prefSectionsLabel7")}
+            desc={tr("asrSettingsPane.prefSectionsDesc7")}
             control={
               <Toggle
                 checked={prefs.copy.paragraphGap}
-                label="段落のあいだを 1 行空ける"
+                label={tr("asrSettingsPane.prefSectionsLabel7")}
                 onChange={(paragraphGap) => updateUiPrefs({ copy: { paragraphGap } })}
               />
             }
           />
           <Row
-            label="見出し・メモを入れる"
-            desc="「■見出し:メモ」の形で、段落の前に入れます。"
+            label={tr("asrSettingsPane.prefSectionsLabel8")}
+            desc={tr("asrSettingsPane.prefSectionsDesc8")}
             control={
               <Toggle
                 checked={prefs.copy.notes}
-                label="全文コピーに見出し・メモを入れる"
+                label={tr("asrSettingsPane.prefSectionsLabel9")}
                 onChange={(notes) => updateUiPrefs({ copy: { notes } })}
               />
             }
           />
         </Group>
-        <Group title="字幕の分け方" appliesTo={["字幕（SRT）", "字幕（WebVTT）"]}>
+        <Group title={tr("asrSettingsPane.prefSectionsTitle6")} appliesTo={[tr("asrSettingsPane.prefSectionsAppliesTo2"), tr("asrSettingsPane.prefSectionsAppliesTo3")]}>
           <Row
-            label="1 行の文字数"
+            label={tr("asrSettingsPane.subCharsLabel")}
             htmlFor="sub-chars"
-            desc="超える発話は句読点を優先して分けます。0 で分けません。"
+            desc={tr("asrSettingsPane.subCharsDesc")}
             control={
               <span className={styles.unitInput}>
                 <input
@@ -626,12 +627,12 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
                     updateUiPrefs({ subtitle: { maxChars: Number(e.target.value) } });
                   }}
                 />
-                <span className={styles.unit}>文字</span>
+                <span className={styles.unit}>{tr("asrSettingsPane.subCharsText")}</span>
               </span>
             }
           />
           <Row
-            label="1 字幕の行数"
+            label={tr("asrSettingsPane.subLinesLabel")}
             htmlFor="sub-lines"
             control={
               <select
@@ -640,16 +641,16 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
                 value={prefs.subtitle.maxLines}
                 onChange={(e) => updateUiPrefs({ subtitle: { maxLines: Number(e.target.value) } })}
               >
-                <option value={1}>1 行</option>
-                <option value={2}>2 行</option>
-                <option value={3}>3 行</option>
+                <option value={1}>{tr("asrSettingsPane.subLinesText")}</option>
+                <option value={2}>{tr("asrSettingsPane.subLinesText2")}</option>
+                <option value={3}>{tr("asrSettingsPane.subLinesText3")}</option>
               </select>
             }
           />
           <Row
-            label="1 字幕の長さ"
+            label={tr("asrSettingsPane.subSecondsLabel")}
             htmlFor="sub-seconds"
-            desc="超える字幕は時間で分けます。0 で分けません。"
+            desc={tr("asrSettingsPane.subSecondsDesc")}
             control={
               <span className={styles.unitInput}>
                 <input
@@ -665,7 +666,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
                     updateUiPrefs({ subtitle: { maxSeconds: Number(e.target.value) } });
                   }}
                 />
-                <span className={styles.unit}>秒</span>
+                <span className={styles.unit}>{tr("asrSettingsPane.subSecondsText")}</span>
               </span>
             }
           />
@@ -693,11 +694,11 @@ function ChangeHistorySettings({
     onCommand({ type: "SetChangeHistorySettings", editorName: next, recordChanges: null });
   };
   return (
-    <Group title="変更履歴">
+    <Group title={tr("common.changeHistory")}>
       <Row
-        label="編集者名"
+        label={tr("asrSettingsPane.historyEditorNameLabel")}
         htmlFor="history-editor-name"
-        desc={`変更履歴に残す名前です（本人確認ではなく名乗りです）。ファイルを渡すと名前も一緒に渡ります。空にすると「${settings.defaultEditorName}」（この PC のログイン名）を使います。`}
+        desc={tr("asrSettingsPane.historyEditorNameDesc", { defaultEditorName: settings.defaultEditorName })}
         control={
           <input
             id="history-editor-name"
@@ -719,12 +720,12 @@ function ChangeHistorySettings({
         }
       />
       <Row
-        label="変更履歴を記録する"
-        desc="切ると、これからの編集は履歴に残りません（いままでの履歴は残ります）。認識し直しによる変更は記録しません。"
+        label={tr("asrSettingsPane.changeHistorySettingsLabel")}
+        desc={tr("asrSettingsPane.changeHistorySettingsDesc")}
         control={
           <Toggle
             checked={settings.recordChanges}
-            label="変更履歴を記録する"
+            label={tr("asrSettingsPane.changeHistorySettingsLabel")}
             onChange={(recordChanges) =>
               onCommand({ type: "SetChangeHistorySettings", editorName: null, recordChanges })
             }
@@ -788,11 +789,11 @@ function FileTransferRow({
             disabled={!askPath}
             onClick={() =>
               void pick(kinds[0]).then((path) => {
-                if (path) void run(commands[0], path, `書き出しました: ${path}`);
+                if (path) void run(commands[0], path, tr("asrSettingsPane.fileTransferRowRun", { path }));
               })
             }
           >
-            書き出し
+            {tr("common.exportOut")}
           </Button>
           <Button
             disabled={!askPath}
@@ -800,26 +801,26 @@ function FileTransferRow({
               void pick(kinds[1]).then((path) => {
                 if (!path) return;
                 if (replaces > 0) setPending(path);
-                else void run(commands[1], path, "取り込みました");
+                else void run(commands[1], path, tr("asrSettingsPane.fileTransferRowRun2"));
               })
             }
           >
-            取り込み
+            {tr("asrSettingsPane.fileTransferRowText")}
           </Button>
         </div>
       }
       below={
         pending ? (
           <div className={styles.confirm} role="alert">
-            <span>今の変更 {replaces} 個は、取り込む内容に置き換わります。</span>
+            <span>{tr("asrSettingsPane.fileTransferRowText2", { replaces })}</span>
             <Button
               variant="primary"
               autoFocus
-              onClick={() => void run(commands[1], pending, "取り込みました")}
+              onClick={() => void run(commands[1], pending, tr("asrSettingsPane.fileTransferRowRun2"))}
             >
-              置き換える
+              {tr("asrSettingsPane.fileTransferRowText3")}
             </Button>
-            <Button onClick={() => setPending(null)}>やめる</Button>
+            <Button onClick={() => setPending(null)}>{tr("common.quit")}</Button>
           </div>
         ) : (
           result && (
@@ -860,20 +861,20 @@ const CATEGORIES: {
   /** 大分類（無いものは一覧の端に置く）。 */
   scope?: SettingScope;
 }[] = [
-  { key: "all", title: "すべて表示", icon: LayoutList },
-  { key: "project", title: "この文書の認識と話者", icon: FolderOpen, scope: "project" },
-  { key: "display", title: "表示", icon: Monitor, scope: "all" },
-  { key: "editing", title: "編集と再生", icon: Headphones, scope: "all" },
-  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "all" },
-  { key: "input", title: "録音の入力", icon: Mic, scope: "all" },
-  { key: "recognition", title: "認識", icon: AudioLines, scope: "all" },
-  { key: "speakers", title: "話者・辞書", icon: Users, scope: "all" },
-  { key: "save", title: "保存とバックアップ", icon: Save, scope: "all" },
-  { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "all" },
-  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "all" },
-  { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
-  { key: "engine", title: "認識エンジンの状態", icon: Cpu },
-  { key: "about", title: "このアプリについて", icon: Info },
+  { key: "all", title: tr("asrSettingsPane.allTitle"), icon: LayoutList },
+  { key: "project", title: tr("asrSettingsPane.projectTitle"), icon: FolderOpen, scope: "project" },
+  { key: "display", title: tr("common.view"), icon: Monitor, scope: "all" },
+  { key: "editing", title: tr("asrSettingsPane.editingTitle"), icon: Headphones, scope: "all" },
+  { key: "output", title: tr("asrSettingsPane.outputTitle"), icon: ClipboardCopy, scope: "all" },
+  { key: "input", title: tr("asrSettingsPane.inputTitle"), icon: Mic, scope: "all" },
+  { key: "recognition", title: tr("asrSettingsPane.recognitionTitle"), icon: AudioLines, scope: "all" },
+  { key: "speakers", title: tr("asrSettingsPane.speakersTitle"), icon: Users, scope: "all" },
+  { key: "save", title: tr("asrSettingsPane.saveTitle"), icon: Save, scope: "all" },
+  { key: "keys", title: tr("asrSettingsPane.keysTitle"), icon: Keyboard, scope: "all" },
+  { key: "data", title: tr("asrSettingsPane.dataTitle"), icon: DatabaseBackup, scope: "all" },
+  { key: "help", title: tr("asrSettingsPane.helpTitle"), icon: CircleHelp },
+  { key: "engine", title: tr("asrSettingsPane.engineTitle"), icon: Cpu },
+  { key: "about", title: tr("asrSettingsPane.aboutTitle"), icon: Info },
 ];
 
 const CATEGORY_KEY = "desktop-asr.settingsCategory";
@@ -941,7 +942,7 @@ function Section({
         <h2 className={styles.cardTitle}>
           <Icon size={18} aria-hidden="true" className={styles.cardIcon} />
           {title}
-          {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
+          {info && <InfoTip label={tr("asrSettingsPane.sectionLabel", { title })}>{info}</InfoTip>}
           {scope && <span className={styles.cardScope}>{scopeTitle(scope, projectName)}</span>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
@@ -963,7 +964,7 @@ function Section({
         </button>
         {info && (
           <span className={styles.sectionInfo}>
-            <InfoTip label={`${title}の補足`}>{info}</InfoTip>
+            <InfoTip label={tr("asrSettingsPane.sectionLabel", { title })}>{info}</InfoTip>
           </span>
         )}
       </div>
@@ -984,7 +985,7 @@ function CategoryNav({
 }) {
   const projectName = useContext(ProjectNameContext);
   return (
-    <nav className={styles.catNav} aria-label="設定の分類">
+    <nav className={styles.catNav} aria-label={tr("asrSettingsPane.categoryNavLabel")}>
       <ul className={styles.catList}>
         {CATEGORIES.filter((c) => c.key !== "about" || hasAbout).map(
           ({ key, title, icon: Icon, scope }, index, list) => {
@@ -1010,7 +1011,7 @@ function CategoryNav({
                       .filter(Boolean)
                       .join(" ")}
                     aria-current={active === key ? "page" : undefined}
-                    aria-label={scope ? `${title}（${scopeTitle(scope, projectName)}）` : undefined}
+                    aria-label={scope ? tr("common.withNote", { text: title, note: scopeTitle(scope, projectName) }) : undefined}
                     onClick={() => onSelect(key)}
                   >
                     <Icon size={16} aria-hidden="true" />
@@ -1063,7 +1064,7 @@ export function AsrSettingsPane({
   askPath,
   page = false,
 }: AsrSettingsPaneProps) {
-  const closeHint = "設定を閉じる（Esc）";
+  const closeHint = tr("asrSettingsPane.closeHint");
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
   const [category, setCategoryState] = useState<Category>(loadCategory);
   const hasAbout = Boolean(backend?.appInfo);
@@ -1076,10 +1077,10 @@ export function AsrSettingsPane({
   const header = (
     <div className={styles.header}>
       <h2 className={styles.title}>
-        設定
-        <InfoTip label="設定の保存と反映">
-          <span>設定を変えると自動で保存します。</span>
-          <span>原則として、次に認識を始めたときから効きます。</span>
+        {tr("common.settings")}
+        <InfoTip label={tr("asrSettingsPane.headerLabel")}>
+          <span>{tr("asrSettingsPane.headerText")}</span>
+          <span>{tr("asrSettingsPane.headerText2")}</span>
         </InfoTip>
       </h2>
       <span className={styles.headerTools}>
@@ -1095,7 +1096,7 @@ export function AsrSettingsPane({
   const frame = (content: ReactNode) => (
     <ProjectNameContext.Provider value={projectName}>
     <PageView.Provider value={{ page, category: shownCategory }}>
-      <aside className={paneClass} aria-label="設定">
+      <aside className={paneClass} aria-label={tr("common.settings")}>
         {page ? (
           <div className={styles.split}>
             <CategoryNav
@@ -1121,9 +1122,9 @@ export function AsrSettingsPane({
     <>
       {lineHeight != null && onLineHeight && (
         <Row
-          label="本文の行間"
+          label={tr("asrSettingsPane.lineHeightLabel")}
           htmlFor="line-height"
-          desc={`既定 ${DEFAULT_LINE_HEIGHT} 倍。段落の間隔も連動します。`}
+          desc={tr("asrSettingsPane.lineHeightDesc", { defaultLineHeight: DEFAULT_LINE_HEIGHT })}
           control={
             <span className={styles.unitInput}>
               <input
@@ -1139,19 +1140,19 @@ export function AsrSettingsPane({
                   onLineHeight(clampLineHeight(Number(e.target.value)));
                 }}
               />
-              <span className={styles.unit}>倍</span>
+              <span className={styles.unit}>{tr("asrSettingsPane.lineHeightText")}</span>
             </span>
           }
         />
       )}
       {settings && (
         <Row
-          label="認識経過表示"
-          desc="話している途中の文字も出します。オンにすると、録音中の CPU の使用が増えます。確定する文字は同じです。"
+          label={tr("asrSettingsPane.displayRowsLabel")}
+          desc={tr("asrSettingsPane.displayRowsDesc")}
           control={
             <Toggle
               checked={settings.livePartials}
-              label="認識経過表示"
+              label={tr("asrSettingsPane.displayRowsLabel")}
               onChange={(enabled) => void onCommand({ type: "SetLivePartials", enabled })}
             />
           }
@@ -1159,9 +1160,9 @@ export function AsrSettingsPane({
       )}
       {partialRate != null && onPartialRate && (
         <Row
-          label="文字送りの速さ"
+          label={tr("asrSettingsPane.partialRateLabel")}
           htmlFor="partial-rate"
-          desc="認識した文字を流れるように出します。表示の演出だけで、確定の速さは変わりません。"
+          desc={tr("asrSettingsPane.partialRateDesc")}
           control={
             <select
               id="partial-rate"
@@ -1171,8 +1172,8 @@ export function AsrSettingsPane({
             >
               {PARTIAL_RATES.map((rate) => (
                 <option key={rate} value={rate}>
-                  {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
-                  {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                  {rate === 0 ? tr("asrSettingsPane.partialRateText") : tr("asrSettingsPane.partialRateText2", { rate })}
+                  {rate === DEFAULT_PARTIAL_RATE ? tr("common.defaultMark") : ""}
                 </option>
               ))}
             </select>
@@ -1181,12 +1182,12 @@ export function AsrSettingsPane({
       )}
       {showSpeakers != null && onShowSpeakers && (
         <Row
-          label="本文に話者名を表示"
-          desc="発話の頭に話者名を出します。"
+          label={tr("asrSettingsPane.displayRowsLabel2")}
+          desc={tr("asrSettingsPane.displayRowsDesc2")}
           control={
             <Toggle
               checked={showSpeakers}
-              label="本文に話者名を表示"
+              label={tr("asrSettingsPane.displayRowsLabel2")}
               onChange={onShowSpeakers}
             />
           }
@@ -1194,9 +1195,9 @@ export function AsrSettingsPane({
       )}
       {timelineZoom != null && onTimelineZoom && (
         <Row
-          label="タイムラインの拡大率"
+          label={tr("asrSettingsPane.timelineZoomLabel")}
           htmlFor="timeline-zoom"
-          desc="タイムラインの上の Ctrl+ホイールと、拡大・縮小のキーでも変えられます。"
+          desc={tr("asrSettingsPane.timelineZoomDesc")}
           control={
             <select
               id="timeline-zoom"
@@ -1206,7 +1207,7 @@ export function AsrSettingsPane({
             >
               {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
                 <option key={px} value={index}>
-                  1 秒 {px}px
+                  {tr("asrSettingsPane.timelineZoomText", { px })}
                 </option>
               ))}
             </select>
@@ -1242,9 +1243,9 @@ export function AsrSettingsPane({
       <Section
         category="save"
         defaultOpen={false}
-        info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
+        info={<span>{tr("asrSettingsPane.extrasText")}</span>}
       >
-        <Group title="自動保存とバックアップ">
+        <Group title={tr("asrSettingsPane.extrasTitle")}>
           <SaveSettings backups={backups ?? null} onCommand={onCommand} />
         </Group>
         {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
@@ -1253,11 +1254,11 @@ export function AsrSettingsPane({
       <Section
         category="keys"
         defaultOpen={false}
-        info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
+        info={<span>{tr("asrSettingsPane.extrasText2")}</span>}
       >
         <FileTransferRow
-          label="キーの書き出し・取り込み"
-          desc="変更したキーだけをファイルに保存して、別の PC へ移せます。"
+          label={tr("asrSettingsPane.extrasLabel")}
+          desc={tr("asrSettingsPane.extrasDesc")}
           kinds={["exportKeyBindings", "importKeyBindings"]}
           commands={["ExportKeyBindings", "ImportKeyBindings"]}
           replaces={keyBindings?.length ?? 0}
@@ -1273,46 +1274,46 @@ export function AsrSettingsPane({
 
       <Section category="data" defaultOpen={false}>
         <FileTransferRow
-          label="設定の書き出し・取り込み"
-          desc="認識・表示・編集・保存などの設定とホットワードをファイルに保存して、別の PC へ移せます。"
+          label={tr("asrSettingsPane.extrasLabel2")}
+          desc={tr("asrSettingsPane.extrasDesc2")}
           kinds={["exportSettings", "importSettings"]}
           commands={["ExportSettings", "ImportSettings"]}
           askPath={askPath}
           onCommand={onCommand}
         />
         <Row
-          label="別に書き出すもの"
-          desc="キーの割り当ては「キーボードショートカット」、辞書は辞書ライブラリの一覧から 1 つずつ書き出します。録音の入力機器、編集者名、声紋はファイルに入りません。"
+          label={tr("asrSettingsPane.extrasLabel3")}
+          desc={tr("asrSettingsPane.extrasDesc3")}
           control={
             onOpenLibrary && (
-              <Button onClick={() => onOpenLibrary("dictionaries")}>辞書ライブラリを開く</Button>
+              <Button onClick={() => onOpenLibrary("dictionaries")}>{tr("asrSettingsPane.extrasText3")}</Button>
             )
           }
         />
         <Row
-          label="辞書と話者のバックアップ"
-          desc="全部の文書で使う辞書と話者の一覧を、この PC の中に控えます。復元すると、その時の内容に戻ります。"
+          label={tr("asrSettingsPane.extrasLabel4")}
+          desc={tr("asrSettingsPane.extrasDesc4")}
           control={
             <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
-              今すぐ作成
+              {tr("asrSettingsPane.extrasText4")}
             </Button>
           }
           below={
             (appDbBackups?.items ?? []).length === 0 ? (
-              <span className={styles.desc}>バックアップはまだありません。</span>
+              <span className={styles.desc}>{tr("asrSettingsPane.extrasText5")}</span>
             ) : (
               <ul className={styles.backupList}>
                 {(appDbBackups?.items ?? []).map((item) => (
                   <li key={item.id} className={styles.backupRow}>
                     <span>
-                      {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} / 語 {item.terms}
+                      {tr("asrSettingsPane.extrasText6", { dateTime: formatDateTime(item.createdAt), dictionaries: item.dictionaries, terms: item.terms })}
                     </span>
                     <Button
                       onClick={() =>
                         void onCommand({ type: "RestoreAppDb", backupId: item.id })
                       }
                     >
-                      復元
+                      {tr("common.restore")}
                     </Button>
                   </li>
                 ))}
@@ -1344,7 +1345,7 @@ export function AsrSettingsPane({
     return frame(
       <>
         {pcSections}
-        <p className={styles.loading}>認識の設定を読み込み中…</p>
+        <p className={styles.loading}>{tr("asrSettingsPane.text")}</p>
         {inputSection}
         {extras(null)}
       </>,
@@ -1380,7 +1381,7 @@ export function AsrSettingsPane({
     disabledReason?: string | null,
   ) => {
     const note = disabledReason
-      ? "見つかりません"
+      ? tr("asrSettingsPane.projectToggleNote")
       : featureNote(features, feature);
     const warned = Boolean(disabledReason) || featureWarns(features, feature);
     return (
@@ -1388,23 +1389,23 @@ export function AsrSettingsPane({
         label={label}
         tip={
           note && (
-            <InfoTip label={`${label}の状態`} tone={warned ? "warn" : "info"}>
+            <InfoTip label={tr("asrSettingsPane.projectToggleLabel", { label })} tone={warned ? "warn" : "info"}>
               {note}
             </InfoTip>
           )
         }
         desc={
           project == null ? (
-            "全プロジェクト共通の値に従っています。"
+            tr("asrSettingsPane.projectToggleDesc")
           ) : (
             <>
-              このプロジェクトだけ{effective ? "オン" : "オフ"}にしています。{" "}
+              {tr("asrSettingsPane.projectToggleText", { value: effective ? tr("common.on") : tr("common.off") })}
               <button
                 type="button"
                 className={styles.link}
                 onClick={() => setProject(setting, null)}
               >
-                全プロジェクト共通に戻す
+                {tr("asrSettingsPane.projectToggleText2")}
               </button>
             </>
           )
@@ -1428,18 +1429,18 @@ export function AsrSettingsPane({
     value: boolean,
   ) => (
     <Row
-      label={`${label}の既定`}
+      label={tr("asrSettingsPane.appToggleLabel", { label })}
       desc={
         key === "normalize"
-          ? "「えー」「あのー」などのフィラーを除き、句読点と表記を整えます。オフで素起こし（話したとおり）。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+          ? tr("asrSettingsPane.appToggleDesc")
           : key === "english"
-            ? "日本語の中の英語の発話（2 秒以上）を英語で書き起こします。英語の部分には句読点・正文化はかかりません。オンにすると認識が少し遅くなり、メモリを約 70 MB 多く使います。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
-            : "上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+            ? tr("asrSettingsPane.appToggleDesc2")
+            : tr("asrSettingsPane.appToggleDesc3")
       }
       control={
         <Toggle
           checked={value}
-          label={`全プロジェクト共通の既定: ${label}`}
+          label={tr("asrSettingsPane.appToggleLabel2", { label })}
           disabled={key === "english" && Boolean(settings.englishUnavailable)}
           onChange={(v) => setApp({ [key]: v })}
         />
@@ -1476,11 +1477,11 @@ export function AsrSettingsPane({
 
       <ScopeHeading scope="project" />
       <Section category="project" defaultOpen>
-        <Group title="認識">
+        <Group title={tr("asrSettingsPane.recognitionTitle")}>
           <Row
-            label="認識モード"
+            label={tr("asrSettingsPane.projectRecognitionModeLabel")}
             htmlFor="project-recognition-mode"
-            desc="ライブ・ファイル認識で使います（.vdoc に保存）。"
+            desc={tr("asrSettingsPane.projectRecognitionModeDesc")}
             control={
               <select
                 id="project-recognition-mode"
@@ -1496,7 +1497,7 @@ export function AsrSettingsPane({
                   })
                 }
               >
-                <option value="">全プロジェクト共通に従う</option>
+                <option value="">{tr("asrSettingsPane.projectRecognitionModeText")}</option>
                 {RECOGNITION_MODES.map(([mode, label]) => (
                   <option key={mode} value={mode}>
                     {label}
@@ -1507,7 +1508,7 @@ export function AsrSettingsPane({
           />
           {projectToggle(
             "english",
-            "英語モデル",
+            tr("common.englishModel"),
             settings.projectEnglish,
             settings.effectiveEnglish,
             "englishModel",
@@ -1515,25 +1516,25 @@ export function AsrSettingsPane({
           )}
           {projectToggle(
             "normalize",
-            "正文化（ケバ取り・整文）",
+            tr("asrSettingsPane.normalizeProjectToggle"),
             settings.projectNormalize,
             settings.effectiveNormalize,
             "normalization",
           )}
         </Group>
 
-        <Group title="話者・辞書">
+        <Group title={tr("asrSettingsPane.speakersTitle")}>
           {projectToggle(
             "speakers",
-            "話者識別",
+            tr("common.speakerIdentification"),
             settings.projectSpeakers,
             settings.effectiveSpeakers,
             "diarization",
           )}
           <Row
-            label="既知話者候補"
+            label={tr("asrSettingsPane.knownSpeakersLabel")}
             htmlFor="known-speakers"
-            desc="登録話者に限定すると、識別がその中から選ばれます。"
+            desc={tr("asrSettingsPane.knownSpeakersDesc")}
             control={
               <select
                 id="known-speakers"
@@ -1549,9 +1550,9 @@ export function AsrSettingsPane({
                   })
                 }
               >
-                <option value="">限定しない</option>
+                <option value="">{tr("asrSettingsPane.knownSpeakersText")}</option>
                 <option value="limited" disabled={activeProfiles.length === 0}>
-                  登録話者に限定
+                  {tr("asrSettingsPane.knownSpeakersText2")}
                 </option>
               </select>
             }
@@ -1591,7 +1592,7 @@ export function AsrSettingsPane({
                     ?.filter((s) => !s.available)
                     .map((s) => (
                       <span key={s.id} className={styles.chipMissing}>
-                        {s.name}（見つかりません）
+                        {tr("asrSettingsPane.knownSpeakersText3", { name: s.name })}
                       </span>
                     ))}
                 </div>
@@ -1599,11 +1600,11 @@ export function AsrSettingsPane({
             }
           />
           <Row
-            label="追加辞書"
+            label={tr("asrSettingsPane.label")}
             tip={
               featureNote(features, "dictionaryLive") && (
                 <InfoTip
-                  label="追加辞書の反映"
+                  label={tr("asrSettingsPane.label2")}
                   tone={featureWarns(features, "dictionaryLive") ? "warn" : "info"}
                 >
                   {featureNote(features, "dictionaryLive")}
@@ -1612,9 +1613,9 @@ export function AsrSettingsPane({
             }
             desc={
               settings.projectDictionaries.length === 0
-                ? "選んでいません"
+                ? tr("asrSettingsPane.desc")
                 : settings.projectDictionaries
-                    .map((d) => `${d.name}${d.available ? "" : "（見つかりません）"}`)
+                    .map((d) => `${d.name}${d.available ? "" : tr("asrSettingsPane.map")}`)
                     .join("、")
             }
             control={
@@ -1625,14 +1626,14 @@ export function AsrSettingsPane({
                     className={styles.link}
                     onClick={() => onOpenLibrary("voiceprints")}
                   >
-                    話者ライブラリ
+                    {tr("common.speakerLibrary")}
                   </button>
                   <button
                     type="button"
                     className={styles.link}
                     onClick={() => onOpenLibrary("dictionaries")}
                   >
-                    辞書ライブラリ
+                    {tr("common.dictionaryLibrary")}
                   </button>
                 </div>
               )
@@ -1648,14 +1649,14 @@ export function AsrSettingsPane({
       <Section category="recognition" defaultOpen>
         
 
-        <Group title="全プロジェクト共通の既定">
+        <Group title={tr("asrSettingsPane.title")}>
           <Row
-            label="既定の認識モード"
+            label={tr("asrSettingsPane.recognitionModeLabel")}
             htmlFor="recognition-mode"
             desc={RECOGNITION_MODE_HINTS[settings.recognitionMode]}
             tip={
               settings.recognitionModeNote && (
-                <InfoTip label="認識モードの説明">
+                <InfoTip label={tr("asrSettingsPane.recognitionModeLabel2")}>
                   <span>{settings.recognitionModeNote}</span>
                 </InfoTip>
               )
@@ -1689,12 +1690,12 @@ export function AsrSettingsPane({
             }
           />
           <Row
-            label="主言語"
+            label={tr("asrSettingsPane.primaryLanguageLabel")}
             htmlFor="primary-language"
-            desc="言語の判定が不確かな発話はこの言語で認識します。"
+            desc={tr("asrSettingsPane.primaryLanguageDesc")}
             tip={
               languageWarns && (
-                <InfoTip label="主言語の説明" tone="warn">
+                <InfoTip label={tr("asrSettingsPane.primaryLanguageLabel2")} tone="warn">
                   {settings.languages
                     .filter((l) => l.unavailable)
                     .map((l) => (
@@ -1720,29 +1721,29 @@ export function AsrSettingsPane({
               >
                 {settings.languages.map((l) => (
                   <option key={l.code} value={l.code} disabled={l.unavailable != null}>
-                    {l.unavailable ? `${l.label}（選べません）` : l.label}
+                    {l.unavailable ? tr("asrSettingsPane.primaryLanguageText", { label: l.label }) : l.label}
                   </option>
                 ))}
               </select>
             }
           />
-          {appToggle("english", "英語モデル", settings.english)}
-          {appToggle("normalize", "正文化（ケバ取り・整文）", settings.normalize)}
+          {appToggle("english", tr("common.englishModel"), settings.english)}
+          {appToggle("normalize", tr("asrSettingsPane.normalizeProjectToggle"), settings.normalize)}
         </Group>
       </Section>
 
       <Section category="speakers" defaultOpen={false}>
         
 
-        <Group title="全プロジェクト共通の既定">
-          {appToggle("speakers", "話者識別", settings.speakers)}
+        <Group title={tr("asrSettingsPane.title")}>
+          {appToggle("speakers", tr("common.speakerIdentification"), settings.speakers)}
           <Row
-            label="ホットワード"
+            label={tr("asrSettingsPane.hotwordsLabel")}
             htmlFor="hotwords"
-            desc="認識で優先する語。読点かカンマで区切ります。"
+            desc={tr("asrSettingsPane.hotwordsDesc")}
             tip={
               <InfoTip
-                label="ホットワードの反映"
+                label={tr("asrSettingsPane.hotwordsLabel2")}
                 tone={featureWarns(features, "hotwordsLive") ? "warn" : "info"}
               >
                 <span>{applyLabel(settings.hotwordsApply)}</span>
@@ -1757,7 +1758,7 @@ export function AsrSettingsPane({
                   id="hotwords"
                   className={styles.groupInput}
                   value={hotwordsValue}
-                  placeholder="例: 議事録、Tauri"
+                  placeholder={tr("asrSettingsPane.hotwordsPlaceholder")}
                   onChange={(e) => setHotwordsDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && hotwordsDraft != null) applyHotwords();
@@ -1769,25 +1770,25 @@ export function AsrSettingsPane({
                   disabled={hotwordsDraft == null}
                   onClick={applyHotwords}
                 >
-                  適用
+                  {tr("asrSettingsPane.hotwordsText")}
                 </button>
               </div>
             }
             below={
               settings.rejectedHotwords.length > 0 && (
                 <span className={styles.warn}>
-                  使えなかった語: {settings.rejectedHotwords.join("、")}
+                  {tr("asrSettingsPane.hotwordsText2", { list: settings.rejectedHotwords.join("、") })}
                 </span>
               )
             }
           />
           <Row
-            label="用語の候補を出す"
-            desc="文脈から、辞書に登録すると良い語を提案します。"
+            label={tr("asrSettingsPane.label3")}
+            desc={tr("asrSettingsPane.desc2")}
             tip={
               featureNote(features, "contextCorrection") && (
                 <InfoTip
-                  label="用語の候補の状態"
+                  label={tr("asrSettingsPane.label4")}
                   tone={featureWarns(features, "contextCorrection") ? "warn" : "info"}
                 >
                   {featureNote(features, "contextCorrection")}
@@ -1797,7 +1798,7 @@ export function AsrSettingsPane({
             control={
               <Toggle
                 checked={settings.suggestTerms}
-                label="用語の候補を出す"
+                label={tr("asrSettingsPane.label3")}
                 onChange={(value) => setApp({ suggestTerms: value })}
               />
             }
@@ -1811,14 +1812,14 @@ export function AsrSettingsPane({
           defaultOpen={engineRows.some((r) => r.tone === "limited")}
           info={
             <span>
-              英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
+              {tr("asrSettingsPane.text2")}
             </span>
           }
         >
           <EngineDetails rows={engineRows} />
           <Row
-            label="設定の反映"
-            desc="設定を変えたあと、認識エンジンに反映した状態です。"
+            label={tr("asrSettingsPane.label5")}
+            desc={tr("asrSettingsPane.desc3")}
             control={
               <span
                 className={[
@@ -1859,14 +1860,14 @@ function SaveSettings({
     void onCommand({ type: "SetBackupInterval", minutes });
   };
   if (!backups) {
-    return <p className={styles.loading}>プロジェクトを開くと変えられます。</p>;
+    return <p className={styles.loading}>{tr("asrSettingsPane.saveSettingsText")}</p>;
   }
   return (
     <>
       <Row
-        label="自動保存"
+        label={tr("asrSettingsPane.autosaveMinutesLabel")}
         htmlFor="autosave-minutes"
-        desc="保存先のあるプロジェクトだけ自動で上書き保存します。"
+        desc={tr("asrSettingsPane.autosaveMinutesDesc")}
         control={
           <select
             id="autosave-minutes"
@@ -1880,19 +1881,19 @@ function SaveSettings({
               });
             }}
           >
-            <option value="">しない（既定）</option>
+            <option value="">{tr("asrSettingsPane.autosaveMinutesText")}</option>
             {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
               <option key={m} value={m}>
-                {m} 分ごと
+                {tr("asrSettingsPane.autosaveMinutesText2", { m })}
               </option>
             ))}
           </select>
         }
       />
       <Row
-        label="バックアップの間隔"
+        label={tr("asrSettingsPane.backupMinutesLabel")}
         htmlFor="backup-minutes"
-        desc="10 分以上で指定します。"
+        desc={tr("asrSettingsPane.backupMinutesDesc")}
         control={
           <span className={styles.unitInput}>
             <input
@@ -1908,7 +1909,7 @@ function SaveSettings({
                 if (e.key === "Enter") commitInterval();
               }}
             />
-            <span className={styles.unit}>分</span>
+            <span className={styles.unit}>{tr("common.minutes")}</span>
           </span>
         }
       />

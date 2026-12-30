@@ -1,6 +1,7 @@
 import type { EngineDetailRow } from "../app/engineDetails.ts";
 import { InfoTip } from "./InfoTip.tsx";
 import styles from "./EngineDetails.module.css";
+import { tr } from "../i18n.ts";
 
 const TONE_CLASS: Record<EngineDetailRow["tone"], string | undefined> = {
   ok: styles.ok,
@@ -16,18 +17,18 @@ const TONE_CLASS: Record<EngineDetailRow["tone"], string | undefined> = {
 export function EngineDetails({ rows }: { rows: EngineDetailRow[] }) {
   if (rows.length === 0) return null;
   return (
-    <ul className={styles.list} aria-label="エンジンの状態">
+    <ul className={styles.list} aria-label={tr("engineDetails.label")}>
       {rows.map((row) => (
         <li key={row.label} className={styles.row}>
           <span className={styles.label}>
             {row.label}
             {(row.detail || row.remedy) && (
               <InfoTip
-                label={`${row.label}の詳細`}
+                label={tr("engineDetails.label2", { label: row.label })}
                 tone={row.tone === "limited" ? "warn" : "info"}
               >
                 {row.detail && <span>{row.detail}</span>}
-                {row.remedy && <span>解除: {row.remedy}</span>}
+                {row.remedy && <span>{tr("engineDetails.text", { remedy: row.remedy })}</span>}
               </InfoTip>
             )}
           </span>

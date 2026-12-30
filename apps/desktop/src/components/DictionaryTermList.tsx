@@ -17,6 +17,7 @@ import {
 import { AliasInput } from "./AliasInput.tsx";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryTermList.module.css";
+import { tr } from "../i18n.ts";
 
 export interface DictionaryTermListProps {
   dictionaryId: string;
@@ -167,7 +168,7 @@ export function DictionaryTermList({
     const name = newCategory.trim();
     if (!name) return;
     if (categories.includes(name)) {
-      setProblem(`カテゴリ「${name}」はもうあります。`);
+      setProblem(tr("dictionaryTermList.addCategorySetProblem", { name }));
       return;
     }
     if (await setCategories([...registered, name])) setNewCategory("");
@@ -190,7 +191,7 @@ export function DictionaryTermList({
     const { from } = categoryEdit;
     const to = categoryEdit.to.trim();
     if (!to) {
-      setProblem("新しいカテゴリ名を入れてください（外すときは削除）。");
+      setProblem(tr("dictionaryTermList.applyCategoryEditSetProblem"));
       return;
     }
     // 既にある名前ならまとめる。登録の位置は元の名前の位置を引き継ぐ。
@@ -242,7 +243,7 @@ export function DictionaryTermList({
   const form = (
     <form
       className={styles.form}
-      aria-label={editing == null ? "用語を追加" : `「${editing}」を編集`}
+      aria-label={editing == null ? tr("dictionaryTermList.formLabel") : tr("dictionaryTermList.formLabel2", { editing })}
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -256,16 +257,16 @@ export function DictionaryTermList({
     >
       <input
         className={styles.input}
-        aria-label="用語"
-        placeholder="用語"
+        aria-label={tr("common.term")}
+        placeholder={tr("common.term")}
         value={draft.term}
         autoFocus
         onChange={(e) => setDraft({ ...draft, term: e.target.value })}
       />
       <input
         className={styles.input}
-        aria-label="読み"
-        placeholder="読み（かな）"
+        aria-label={tr("dictionaryTermList.formLabel3")}
+        placeholder={tr("dictionaryTermList.formPlaceholder")}
         value={draft.reading}
         onChange={(e) => setDraft({ ...draft, reading: e.target.value })}
       />
@@ -276,16 +277,16 @@ export function DictionaryTermList({
       />
       <input
         className={styles.input}
-        aria-label="カテゴリ"
-        placeholder="カテゴリ"
+        aria-label={tr("common.category")}
+        placeholder={tr("common.category")}
         list={`term-categories-${dictionaryId}`}
         value={draft.category}
         onChange={(e) => setDraft({ ...draft, category: e.target.value })}
       />
       <Button type="submit" variant="primary" disabled={!draft.term.trim()}>
-        保存
+        {tr("common.save")}
       </Button>
-      <Button onClick={() => setEditing(undefined)}>取消</Button>
+      <Button onClick={() => setEditing(undefined)}>{tr("common.cancelShort")}</Button>
     </form>
   );
 
@@ -300,14 +301,14 @@ export function DictionaryTermList({
         <input
           type="search"
           className={styles.search}
-          aria-label="用語を検索"
-          placeholder="用語・読み・表示ゆらぎで検索"
+          aria-label={tr("dictionaryTermList.searchLabel")}
+          placeholder={tr("dictionaryTermList.searchPlaceholder")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <select
           className={styles.input}
-          aria-label="カテゴリで絞り込む"
+          aria-label={tr("dictionaryTermList.label")}
           value={filterValue}
           onChange={(e) => {
             const v = e.target.value;
@@ -316,8 +317,8 @@ export function DictionaryTermList({
             );
           }}
         >
-          <option value="all">すべてのカテゴリ</option>
-          <option value="none">未分類</option>
+          <option value="all">{tr("dictionaryTermList.text")}</option>
+          <option value="none">{tr("dictionaryTermList.text2")}</option>
           {categories.map((c) => (
             <option key={c} value={`cat:${c}`}>
               {c}
@@ -328,14 +329,14 @@ export function DictionaryTermList({
           aria-expanded={showCategories}
           onClick={() => setShowCategories(!showCategories)}
         >
-          カテゴリを管理
+          {tr("dictionaryTermList.text3")}
         </Button>
         <Button onClick={startNew} disabled={editing === null}>
-          用語を追加
+          {tr("dictionaryTermList.formLabel")}
         </Button>
       </div>
       {showCategories && (
-        <section className={styles.categories} aria-label="カテゴリの管理">
+        <section className={styles.categories} aria-label={tr("dictionaryTermList.label2")}>
           <form
             className={styles.inline}
             onSubmit={(e) => {
@@ -345,23 +346,23 @@ export function DictionaryTermList({
           >
             <input
               className={styles.input}
-              aria-label="追加するカテゴリ"
-              placeholder="新しいカテゴリ（例: 人名、製品名）"
+              aria-label={tr("dictionaryTermList.label3")}
+              placeholder={tr("dictionaryTermList.placeholder")}
               value={newCategory}
               onChange={(e) => setNewCategory(e.target.value)}
             />
             <Button type="submit" disabled={!newCategory.trim()}>
-              カテゴリを追加
+              {tr("dictionaryTermList.text4")}
             </Button>
           </form>
           <ul className={styles.categoryList}>
-            {categories.length === 0 && <li className={styles.empty}>カテゴリはまだありません。</li>}
+            {categories.length === 0 && <li className={styles.empty}>{tr("dictionaryTermList.text5")}</li>}
             {categories.map((name) => (
               <li key={name} className={styles.categoryRow}>
                 {categoryEdit?.kind === "rename" && categoryEdit.from === name ? (
                   <form
                     className={styles.inline}
-                    aria-label={`「${name}」の名前を変更`}
+                    aria-label={tr("dictionaryTermList.label4", { name })}
                     onSubmit={(e) => {
                       e.preventDefault();
                       void applyCategoryEdit();
@@ -374,48 +375,48 @@ export function DictionaryTermList({
                   >
                     <input
                       className={styles.input}
-                      aria-label="新しいカテゴリ名"
+                      aria-label={tr("dictionaryTermList.label5")}
                       list={`term-categories-${dictionaryId}`}
                       value={categoryEdit.to}
                       autoFocus
                       onChange={(e) => setCategoryEdit({ ...categoryEdit, to: e.target.value })}
                     />
                     <Button type="submit" variant="primary">
-                      変更
+                      {tr("common.change")}
                     </Button>
-                    <Button onClick={() => setCategoryEdit(null)}>取消</Button>
+                    <Button onClick={() => setCategoryEdit(null)}>{tr("common.cancelShort")}</Button>
                   </form>
                 ) : categoryEdit?.kind === "delete" && categoryEdit.name === name ? (
                   <span className={styles.inline}>
-                    「{name}」を削除します（{countIn(name)} 語は未分類になります）。
+                    {tr("dictionaryTermList.text6", { name, countIn: countIn(name) })}
                     <Button variant="primary" onClick={() => void applyCategoryEdit()}>
-                      削除する
+                      {tr("common.doDelete")}
                     </Button>
-                    <Button onClick={() => setCategoryEdit(null)}>やめる</Button>
+                    <Button onClick={() => setCategoryEdit(null)}>{tr("common.quit")}</Button>
                   </span>
                 ) : (
                   <>
                     <button
                       type="button"
                       className={styles.categoryName}
-                      title="このカテゴリで絞り込む"
+                      title={tr("dictionaryTermList.buttonTitle")}
                       onClick={() => setFilter({ category: name })}
                     >
                       {name}
                     </button>
-                    <span className={styles.meta}>{countIn(name)} 語</span>
+                    <span className={styles.meta}>{tr("dictionaryTermList.text7", { countIn: countIn(name) })}</span>
                     <span className={styles.spacer} />
                     <Button
-                      aria-label={`「${name}」の名前を変更`}
+                      aria-label={tr("dictionaryTermList.label4", { name })}
                       onClick={() => setCategoryEdit({ kind: "rename", from: name, to: name })}
                     >
-                      名前を変更
+                      {tr("dictionaryTermList.text8")}
                     </Button>
                     <Button
-                      aria-label={`「${name}」を削除`}
+                      aria-label={tr("dictionaryTermList.label6", { name })}
                       onClick={() => setCategoryEdit({ kind: "delete", name })}
                     >
-                      削除
+                      {tr("common.delete")}
                     </Button>
                   </>
                 )}
@@ -425,8 +426,8 @@ export function DictionaryTermList({
         </section>
       )}
       {selected.size > 0 && (
-        <section className={styles.form} aria-label="選んだ用語の操作">
-          <strong>{selected.size} 語を選択中</strong>
+        <section className={styles.form} aria-label={tr("dictionaryTermList.label7")}>
+          <strong>{tr("dictionaryTermList.text9", { count: selected.size })}</strong>
           <form
             className={styles.inline}
             onSubmit={(e) => {
@@ -434,50 +435,50 @@ export function DictionaryTermList({
               void applyBulk();
             }}
           >
-            <span>カテゴリを</span>
+            <span>{tr("dictionaryTermList.text10")}</span>
             <input
               className={styles.input}
-              aria-label="選んだ用語に付けるカテゴリ"
-              placeholder="空欄は未分類"
+              aria-label={tr("dictionaryTermList.label8")}
+              placeholder={tr("dictionaryTermList.placeholder2")}
               list={`term-categories-${dictionaryId}`}
               value={bulkCategory}
               onChange={(e) => setBulkCategory(e.target.value)}
             />
-            <Button type="submit">に変更</Button>
+            <Button type="submit">{tr("dictionaryTermList.text11")}</Button>
           </form>
           {otherDictionaries.length > 0 && (
             <span className={styles.inline}>
               <select
                 className={styles.input}
-                aria-label="移動・コピー先の辞書"
+                aria-label={tr("dictionaryTermList.label9")}
                 value={targetId}
                 onChange={(e) => setTarget(e.target.value)}
               >
                 {otherDictionaries.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
-                    {d.common ? "（共通）" : ""}
+                    {d.common ? tr("common.sharedMark") : ""}
                   </option>
                 ))}
               </select>
-              <span>へ</span>
-              <Button onClick={() => void transfer("move")}>移動</Button>
-              <Button onClick={() => void transfer("copy")}>コピー</Button>
+              <span>{tr("dictionaryTermList.text12")}</span>
+              <Button onClick={() => void transfer("move")}>{tr("dictionaryTermList.text13")}</Button>
+              <Button onClick={() => void transfer("copy")}>{tr("common.copy")}</Button>
             </span>
           )}
           {selectionAction === "delete" ? (
             <span className={styles.inline}>
-              {selected.size} 語を削除します。
+              {tr("dictionaryTermList.text14", { count: selected.size })}
               <Button variant="primary" onClick={() => void deleteSelected()}>
-                削除する
+                {tr("common.doDelete")}
               </Button>
-              <Button onClick={() => setSelectionAction(null)}>やめる</Button>
+              <Button onClick={() => setSelectionAction(null)}>{tr("common.quit")}</Button>
             </span>
           ) : (
-            <Button onClick={() => setSelectionAction("delete")}>削除…</Button>
+            <Button onClick={() => setSelectionAction("delete")}>{tr("dictionaryTermList.text15")}</Button>
           )}
           <span className={styles.spacer} />
-          <Button onClick={() => setSelected(new Set())}>選択を解除</Button>
+          <Button onClick={() => setSelected(new Set())}>{tr("dictionaryTermList.text16")}</Button>
         </section>
       )}
       <p className={styles.count}>
@@ -495,11 +496,11 @@ export function DictionaryTermList({
               setSelected(next);
             }}
           />
-          表示中をすべて選択
+          {tr("dictionaryTermList.text17")}
         </label>
         {shown.length === terms.length
-          ? `${terms.length} 語`
-          : `${shown.length} / ${terms.length} 語`}
+          ? tr("dictionaryTermList.text18", { count: terms.length })
+          : tr("dictionaryTermList.text19", { count: shown.length, count2: terms.length })}
       </p>
       {problem && (
         <p className={styles.problem} role="alert">
@@ -509,7 +510,7 @@ export function DictionaryTermList({
       {editing !== undefined && form}
       <ul
         className={`${styles.list} ${virtual ? styles.virtual : ""}`}
-        aria-label="用語の一覧"
+        aria-label={tr("dictionaryTermList.label10")}
         style={virtual ? { maxHeight: VIEWPORT } : undefined}
         onScroll={
           virtual ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined
@@ -527,7 +528,7 @@ export function DictionaryTermList({
           >
             <input
               type="checkbox"
-              aria-label={`「${term.term}」を選ぶ`}
+              aria-label={tr("dictionaryTermList.checkboxLabel", { term: term.term })}
               checked={selected.has(term.term)}
               onChange={() => toggle(term.term)}
             />
@@ -538,12 +539,11 @@ export function DictionaryTermList({
               )}
               {term.aliases.length > 0 && (
                 <span className={styles.meta}>
-                  {" "}
-                  · ゆらぎ {term.aliases.join("、")}
+                  {tr("dictionaryTermList.text20", { list: term.aliases.join("、") })}
                 </span>
               )}
             </span>
-            <span className={styles.category}>{term.category ?? "未分類"}</span>
+            <span className={styles.category}>{term.category ?? tr("dictionaryTermList.text2")}</span>
             {confirmDelete === term.term ? (
               <>
                 <Button
@@ -557,27 +557,27 @@ export function DictionaryTermList({
                     }).then(report);
                   }}
                 >
-                  削除する
+                  {tr("common.doDelete")}
                 </Button>
-                <Button onClick={() => setConfirmDelete(null)}>やめる</Button>
+                <Button onClick={() => setConfirmDelete(null)}>{tr("common.quit")}</Button>
               </>
             ) : (
               <>
                 <Button
-                  aria-label={`「${term.term}」を編集`}
+                  aria-label={tr("dictionaryTermList.label11", { term: term.term })}
                   onClick={() => {
                     setProblem(null);
                     setDraft(toDraft(term));
                     setEditing(term.term);
                   }}
                 >
-                  編集
+                  {tr("common.edit")}
                 </Button>
                 <Button
-                  aria-label={`「${term.term}」を削除`}
+                  aria-label={tr("dictionaryTermList.label12", { term: term.term })}
                   onClick={() => setConfirmDelete(term.term)}
                 >
-                  削除
+                  {tr("common.delete")}
                 </Button>
               </>
             )}
@@ -592,8 +592,8 @@ export function DictionaryTermList({
         {shown.length === 0 && (
           <li className={styles.empty}>
             {terms.length === 0
-              ? "用語はまだありません。"
-              : "条件に合う用語はありません。"}
+              ? tr("dictionaryTermList.text21")
+              : tr("dictionaryTermList.text22")}
           </li>
         )}
       </ul>

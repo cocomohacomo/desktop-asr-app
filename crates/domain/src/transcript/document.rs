@@ -1,5 +1,6 @@
 //! 本文・Chunk構造の不変スナップショット。
 
+use messages::tr;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -44,16 +45,16 @@ impl TranscriptDocument {
             if chunk_index.insert(chunk.id, i).is_some() {
                 return fail(
                     ErrorKind::DuplicateId,
-                    format!("チャンク ID が重複しています: {}", chunk.id),
+                    tr!("domainDocument.transcriptDocumentNew", id = chunk.id),
                 );
             }
             if i > 0 && chunks[i - 1].range.intersects(&chunk.range) {
                 return fail(
                     ErrorKind::ChunksOverlap,
-                    format!(
-                        "チャンクの範囲が重なっています: {:?} / {:?}",
-                        chunks[i - 1],
-                        chunk
+                    tr!(
+                        "domainDocument.transcriptDocumentNew2",
+                        i = format_args!("{:?}", chunks[i - 1]),
+                        chunk = format_args!("{:?}", chunk)
                     ),
                 );
             }
@@ -64,7 +65,7 @@ impl TranscriptDocument {
             if index.insert(segment.id(), i).is_some() {
                 return fail(
                     ErrorKind::DuplicateId,
-                    format!("発話 ID が重複しています: {}", segment.id()),
+                    tr!("domainDocument.transcriptDocumentNew3", id = segment.id()),
                 );
             }
 
@@ -80,10 +81,10 @@ impl TranscriptDocument {
             if !intersects {
                 return fail(
                     ErrorKind::SegmentWithoutChunk,
-                    format!(
-                        "発話に関連するチャンクがありません（時間範囲が交差するチャンクが必要）: {} {}",
-                        segment.id(),
-                        range
+                    tr!(
+                        "domainDocument.transcriptDocumentNew4",
+                        id = segment.id(),
+                        range = range
                     ),
                 );
             }

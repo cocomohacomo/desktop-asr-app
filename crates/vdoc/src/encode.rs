@@ -4,6 +4,7 @@
 //! - FLAC は 16 bit。MP3 は純 Rust の変換（`rusty_mp3`）。AAC は OS の変換（`aac-encoder`）。
 //! - MP3・AAC で扱えない標本化周波数は 48 kHz に直し、3 チャンネル以上は 1 つに混ぜる。
 
+use messages::tr;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -60,11 +61,14 @@ pub fn export_audio(
 }
 
 fn failed(error: &std::io::Error) -> VdocError {
-    VdocError::io("音声を書き込めません", error)
+    VdocError::io(tr!("vdocEncode.failed"), error)
 }
 
 fn unreadable(error: &AudioError) -> VdocError {
-    VdocError::new(VdocErrorKind::Io, format!("音声を読めません: {error}"))
+    VdocError::new(
+        VdocErrorKind::Io,
+        tr!("vdocEncode.unreadable", error = error),
+    )
 }
 
 fn cannot(message: impl Into<String>) -> VdocError {
@@ -88,9 +92,7 @@ fn export_flac(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
     let mut reader = Clamped(audio::open_source(source).map_err(|e| unreadable(&e))?);
     match flac::write(&mut reader, out)? {
         Encoded::Done => Ok(()),
-        Encoded::Unsupported => Err(cannot(
-            "この音声の形式は FLAC にできません。WAV を選んでください。",
-        )),
+        Encoded::Unsupported => Err(cannot(tr!("vdocEncode.exportFlac"))),
     }
 }
 
@@ -148,11 +150,11 @@ fn export_mp3(source: &AudioSource, out: &mut (impl Write + Seek)) -> VdocResult
         any |= !pcm.is_empty();
         encoder
             .push_pcm_f32(pcm, shape.channels, shape.rate)
-            .map_err(|e| cannot(format!("MP3 に変換できません: {e}")))?;
+            .map_err(|e| cannot(tr!("vdocEncode.exportMp3", e = e)))?;
         drain(&mut encoder)
     })?;
     if !any {
-        return Err(cannot("書き出す音がありません。"));
+        return Err(cannot(tr!("vdocEncode.exportMp32")));
     }
     encoder.finish();
     drain(&mut encoder)?;
@@ -216,7 +218,7 @@ impl Shape {
                 .read_at(position, max, &mut pcm)
                 .map_err(|e| unreadable(&e))?;
             if n == 0 {
-                return Err(cannot("音声が途中で終わっています。"));
+                return Err(cannot(tr!("vdocEncode.convert")));
             }
             if channels > 2 {
                 pcm = mixed(&pcm, reader.channels());

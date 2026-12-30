@@ -3,6 +3,7 @@
 //! 一時成果物の名前が記録にあっても、今そこにあるファイルが自分のものとは限らない（終わった後や落ちた後に、
 //! ほかのアプリや利用者が置き換えたかもしれない）。中身が同じでも同じ。確かめられないファイルは残して知らせる。
 
+use messages::tr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -42,13 +43,11 @@ impl Discarded {
     pub fn note(&self) -> Option<String> {
         match self {
             Self::Gone => None,
-            Self::Kept(path) => Some(format!(
-                "一時ファイル {} は、このアプリが作ったものと確かめられないため残しました。要らなければ消してください。",
-                path.display()
-            )),
-            Self::Failed(path, reason) => Some(format!(
-                "一時ファイル {} を消せません（{reason}）。要らなければ消してください。",
-                path.display()
+            Self::Kept(path) => Some(tr!("batchStaging.note", path = path.display())),
+            Self::Failed(path, reason) => Some(tr!(
+                "batchStaging.note2",
+                path = path.display(),
+                reason = reason
             )),
             Self::Several(all) => Some(all.iter().filter_map(Self::note).collect()),
         }
@@ -122,7 +121,7 @@ fn discard(job: &Job, stop: &mut dyn FnMut(Step) -> bool) -> Discarded {
 }
 
 fn stopped(staging: &Path) -> Discarded {
-    Discarded::Failed(staging.to_path_buf(), "障害注入".into())
+    Discarded::Failed(staging.to_path_buf(), tr!("batchStaging.stopped").into())
 }
 
 /// `workspace` に移したファイルを、自分のものなら消し、そうでなければ元の名前へ戻す。

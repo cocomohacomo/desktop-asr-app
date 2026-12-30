@@ -1,5 +1,6 @@
 //! 文書（domain）と .vdoc の JSON の相互変換。読み込み側は ID・参照・範囲をすべて検査する。
 
+use messages::tr;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -171,7 +172,16 @@ fn reference<T>(message: impl Into<String>) -> VdocResult<T> {
 }
 
 fn id(value: &str, what: &str) -> VdocResult<Id16> {
-    Id16::parse(value).map_or_else(|| reference(format!("{what}のIDが不正です: {value:?}")), Ok)
+    Id16::parse(value).map_or_else(
+        || {
+            reference(tr!(
+                "vdocConvert.id",
+                what = what,
+                value = format_args!("{:?}", value)
+            ))
+        },
+        Ok,
+    )
 }
 
 /// 時刻（サンプル位置）と通し番号の上限。画面へ渡す数（JavaScript の `number`）で誤差なく表せる最大値で、
@@ -181,7 +191,15 @@ pub(crate) const MAX_NUMBER: u64 = (1 << 53) - 1;
 fn range(start: u64, end: u64, what: &str, id: &str) -> VdocResult<SampleRange> {
     let valid = SampleRange::new(start, end).filter(|_| end <= MAX_NUMBER);
     valid.map_or_else(
-        || reference(format!("{what} {id} の時間範囲が不正です: {start}〜{end}")),
+        || {
+            reference(tr!(
+                "vdocConvert.range",
+                what = what,
+                id = id,
+                start = start,
+                end = end
+            ))
+        },
         Ok,
     )
 }
@@ -190,7 +208,7 @@ fn check_count(len: usize, limits: &Limits, what: &str) -> VdocResult<()> {
     if len > limits.max_array_items {
         return fail(
             VdocErrorKind::Unsafe,
-            format!("{what}が多すぎます（{len} 件）。"),
+            tr!("vdocConvert.checkCount", what = what, len = len),
         );
     }
     Ok(())
@@ -201,9 +219,9 @@ fn speakers_of(file: SpeakersFile) -> VdocResult<Vec<Speaker>> {
     file.speakers
         .into_iter()
         .map(|s| {
-            let id = SpeakerId(id(&s.id, "話者")?);
+            let id = SpeakerId(id(&s.id, tr!("vdocConvert.speakersOf"))?);
             if !seen.insert(id) {
-                return reference(format!("話者IDが重複しています: {}", s.id));
+                return reference(tr!("vdocConvert.speakersOf2", id = s.id));
             }
             Ok(Speaker {
                 id,
@@ -233,14 +251,14 @@ fn segment_of(
             .checked_add(span.len)
             .filter(|end| span.from == next && span.len > 0 && *end <= chars.len())
         else {
-            return reference(format!("発話 {} の話者の範囲が不正です。", dto.id));
+            return reference(tr!("vdocConvert.segmentOf", id = dto.id));
         };
         let speaker = match &span.speaker {
             None => None,
             Some(value) => {
-                let speaker = SpeakerId(id(value, "話者")?);
+                let speaker = SpeakerId(id(value, tr!("vdocConvert.speakersOf"))?);
                 if !speakers.contains(&speaker) {
-                    return reference(format!("発話 {} の話者 {value} がありません。", dto.id));
+                    return reference(tr!("vdocConvert.segmentOf2", id = dto.id, value = value));
                 }
                 Some(speaker)
             }
@@ -251,7 +269,7 @@ fn segment_of(
         next = end;
     }
     if next != chars.len() {
-        return reference(format!("発話 {} の話者の範囲が本文と合いません。", dto.id));
+        return reference(tr!("vdocConvert.segmentOf3", id = dto.id));
     }
 
     if let Some(times) = times {
@@ -260,7 +278,7 @@ fn segment_of(
             let end = t.end.unwrap_or(t.start);
             if t.index >= chars.len() || !seen.insert(t.index) || end < t.start || end > MAX_NUMBER
             {
-                return reference(format!("発話 {} の文字時刻が不正です。", dto.id));
+                return reference(tr!("vdocConvert.segmentOf4", id = dto.id));
             }
             chars[t.index].alignment = Some(CharAlignment {
                 start: SamplePosition(t.start),
@@ -308,7 +326,7 @@ pub(crate) fn from_files(
     limits: &Limits,
 ) -> VdocResult<(TranscriptDocument, Vec<Speaker>)> {
     let Some(rate) = SampleRate::new(sample_rate) else {
-        return reference("サンプルレートが 0 です。");
+        return reference(tr!("vdocConvert.fromFiles"));
     };
 
     // 変換し終えたものから手放す。
@@ -322,9 +340,21 @@ pub(crate) fn from_files(
 
     check_count(chunks_file.chunks.len(), limits, "Chunk")?;
     check_count(transcript_file.segments.len(), limits, "Segment")?;
-    check_count(alignment_file.segments.len(), limits, "文字時刻")?;
-    check_count(speakers_file.speakers.len(), limits, "話者")?;
-    check_count(lineage_file.records.len(), limits, "系譜")?;
+    check_count(
+        alignment_file.segments.len(),
+        limits,
+        tr!("vdocConvert.fromFiles2"),
+    )?;
+    check_count(
+        speakers_file.speakers.len(),
+        limits,
+        tr!("vdocConvert.speakersOf"),
+    )?;
+    check_count(
+        lineage_file.records.len(),
+        limits,
+        tr!("vdocConvert.fromFiles3"),
+    )?;
 
     let speakers = speakers_of(speakers_file)?;
     let speaker_ids: HashSet<SpeakerId> = speakers.iter().map(|s| s.id).collect();
@@ -339,7 +369,7 @@ pub(crate) fn from_files(
             range: range(c.start, c.end, "Chunk", &c.id)?,
         };
         if audio_frames.is_some_and(|frames| c.end > frames) {
-            return reference(format!("チャンク {} が音声の外にあります。", c.id));
+            return reference(tr!("vdocConvert.fromFiles4", id = c.id));
         }
         expected_chunk_ids.push(chunk_id);
         chunks.push(chunk);
@@ -354,7 +384,7 @@ pub(crate) fn from_files(
                 slot.insert(t.chars);
             }
             Entry::Occupied(slot) => {
-                return reference(format!("文字時刻が重複しています: {}", slot.key()));
+                return reference(tr!("vdocConvert.fromFiles5", key = slot.key()));
             }
         }
     }
@@ -366,14 +396,17 @@ pub(crate) fn from_files(
         segments.push(Arc::new(segment));
     }
     if let Some(orphan) = times.keys().next() {
-        return reference(format!("文字時刻の発話 {orphan} がありません。"));
+        return reference(tr!("vdocConvert.fromFiles6", orphan = orphan));
     }
 
     let mut lineage = Vec::with_capacity(lineage_file.records.len());
     for r in lineage_file.records {
         crate::progress::check()?;
         let ids = |values: Vec<String>| -> VdocResult<Vec<Id16>> {
-            values.iter().map(|v| id(v, "系譜")).collect()
+            values
+                .iter()
+                .map(|v| id(v, tr!("vdocConvert.fromFiles3")))
+                .collect()
         };
         lineage.push(Arc::new(LineageRecord {
             kind: match r.kind {
@@ -397,7 +430,7 @@ pub(crate) fn from_files(
         .map(|chunk| chunk.id)
         .ne(expected_chunk_ids)
     {
-        return reference("チャンクが時間の順に並んでいません。");
+        return reference(tr!("vdocConvert.fromFiles7"));
     }
     Ok((document, speakers))
 }

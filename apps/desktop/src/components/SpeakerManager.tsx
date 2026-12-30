@@ -9,6 +9,7 @@ import { formatTalkTime, speakerTalkTime, speakerUsage } from "../app/speakerUsa
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./SpeakerManager.module.css";
+import { tr } from "../i18n.ts";
 
 export interface SpeakerManagerProps {
   document: DocumentView;
@@ -64,7 +65,7 @@ function SpeakerRow({
         <input
           className={styles.input}
           value={name}
-          aria-label={`${speaker.name} の名前`}
+          aria-label={tr("speakerManager.speakerRowLabel", { name: speaker.name })}
           disabled={readOnly}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
@@ -77,15 +78,15 @@ function SpeakerRow({
         />
         {changed && (
           <Button type="submit" disabled={readOnly}>
-            名前を変更
+            {tr("speakerManager.speakerRowText")}
           </Button>
         )}
       </form>
       <input
         className={styles.role}
         value={role}
-        placeholder="役割（司会など）"
-        aria-label={`${speaker.name} の役割`}
+        placeholder={tr("speakerManager.speakerRowPlaceholder")}
+        aria-label={tr("speakerManager.speakerRowLabel2", { name: speaker.name })}
         disabled={readOnly}
         onChange={(e) => setRole(e.target.value)}
         onBlur={commitRole}
@@ -99,17 +100,17 @@ function SpeakerRow({
           }
         }}
       />
-      <span className={styles.usage} title="発言時間（話者が混ざる発話は文字数の割合で分けます）">
-        {usage} 件の発話{talk ? ` · ${talk}` : ""}
+      <span className={styles.usage} title={tr("speakerManager.speakerRowTitle")}>
+        {tr("speakerManager.speakerRowText2", { usage, value: talk ? ` · ${talk}` : "" })}
       </span>
       {selectedCount > 0 && (
         <Button disabled={readOnly} onClick={onAssign}>
-          選択中の {selectedCount} 件に割り当て
+          {tr("speakerManager.speakerRowText3", { selectedCount })}
         </Button>
       )}
       <select
         className={styles.select}
-        aria-label={`${speaker.name} を統合する先`}
+        aria-label={tr("speakerManager.speakerRowLabel3", { name: speaker.name })}
         value=""
         disabled={readOnly || others.length === 0}
         onChange={(e) => {
@@ -117,7 +118,7 @@ function SpeakerRow({
           if (target) onMerge(target);
         }}
       >
-        <option value="">統合先…</option>
+        <option value="">{tr("speakerManager.speakerRowText4")}</option>
         {others.map((other) => (
           <option key={other.id} value={other.id}>
             {other.name}
@@ -125,7 +126,7 @@ function SpeakerRow({
         ))}
       </select>
       <Button disabled={readOnly} onClick={onDelete}>
-        削除
+        {tr("common.delete")}
       </Button>
     </li>
   );
@@ -186,8 +187,8 @@ export function SpeakerManager({
             ref={firstField}
             className={styles.input}
             value={newName}
-            placeholder="新しい話者の名前"
-            aria-label="新しい話者の名前"
+            placeholder={tr("speakerManager.placeholder")}
+            aria-label={tr("speakerManager.placeholder")}
             disabled={readOnly}
             onChange={(e) => setNewName(e.target.value)}
           />
@@ -196,10 +197,10 @@ export function SpeakerManager({
             variant="primary"
             disabled={readOnly || !newName.trim()}
           >
-            話者を追加
+            {tr("speakerManager.text")}
           </Button>
         </form>
-        <ul className={styles.list} aria-label="話者の一覧">
+        <ul className={styles.list} aria-label={tr("speakerManager.label")}>
           {document.speakers.map((speaker) => (
             <SpeakerRow
               key={speaker.id}
@@ -232,30 +233,28 @@ export function SpeakerManager({
             />
           ))}
           {document.speakers.length === 0 && (
-            <li className={styles.empty}>話者はまだいません。</li>
+            <li className={styles.empty}>{tr("speakerManager.text2")}</li>
           )}
         </ul>
         <p className={styles.note}>
-          未割当の発話: {usage.get("") ?? 0}{" "}
-          件。本文の左の欄で発話を選ぶと、ここから一括で割り当てられます（1
-          操作で元に戻せます）。
+          {tr("speakerManager.text3", { count: usage.get("") ?? 0 })}
         </p>
       {removing && (
         <ConfirmDialog
-          title="話者を削除"
-          body="一覧から外し、この話者の発話を未割当に戻します。"
+          title={tr("speakerManager.title")}
+          body={tr("speakerManager.body")}
           details={[
-            { label: "対象", text: `「${removing.name}」` },
+            { label: tr("speakerManager.label2"), text: tr("common.quoted", { text: removing.name }) },
             {
-              label: "変更",
-              text: `発話 ${usage.get(removing.id) ?? 0} 件の話者を未割当に戻します。本文と時刻は変えません。`,
+              label: tr("common.change"),
+              text: tr("speakerManager.text4", { count: usage.get(removing.id) ?? 0 }),
             },
             {
-              label: "取り消し",
-              text: "削除は1操作として元に戻せます。声紋は削除しません。",
+              label: tr("speakerManager.label3"),
+              text: tr("speakerManager.text5"),
             },
           ]}
-          confirmLabel="削除"
+          confirmLabel={tr("common.delete")}
           onCancel={() => setRemoving(null)}
           onConfirm={() => {
             const speaker = removing;
@@ -270,23 +269,23 @@ export function SpeakerManager({
       )}
       {merge && (
         <ConfirmDialog
-          title="2件の話者を統合"
-          body="残す話者と、参照が変わる範囲を確認してください。"
+          title={tr("speakerManager.title2")}
+          body={tr("speakerManager.body2")}
           details={[
             {
-              label: "対象",
-              text: `「${merge.source.name}」→「${merge.target.name}」へ統合`,
+              label: tr("speakerManager.label2"),
+              text: tr("speakerManager.text6", { name: merge.source.name, name2: merge.target.name }),
             },
             {
-              label: "変更",
-              text: `「${merge.source.name}」の発話 ${usage.get(merge.source.id) ?? 0} 件の話者を付け替え、一覧から外します。本文と時刻は変えません。`,
+              label: tr("common.change"),
+              text: tr("speakerManager.text7", { name: merge.source.name, count: usage.get(merge.source.id) ?? 0 }),
             },
             {
-              label: "取り消し",
-              text: "統合は1操作として元に戻せます。声紋は削除しません。",
+              label: tr("speakerManager.label3"),
+              text: tr("speakerManager.text8"),
             },
           ]}
-          confirmLabel="統合"
+          confirmLabel={tr("speakerManager.confirmLabel")}
           onCancel={() => setMerge(null)}
           onConfirm={() => {
             const { source, target } = merge;

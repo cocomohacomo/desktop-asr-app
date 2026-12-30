@@ -9,6 +9,7 @@
 //! - 使うたびに更新日時を進め、[`KEEP_DAYS`] 日使っていない写しは消す（今使うものは消さない）。
 
 use fs4::FileExt;
+use messages::tr;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -58,7 +59,7 @@ pub struct AudioCache {
 impl AudioCache {
     pub fn open(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir)
-            .map_err(|e| format!("音声の写しの置き場を作れません（{}）: {e}", dir.display()))?;
+            .map_err(|e| tr!("appAudioCache.open", dir = dir.display(), e = e))?;
         Ok(Self {
             dir: dir.to_path_buf(),
             gate: shared_gate(dir),
@@ -88,11 +89,11 @@ impl AudioCache {
         let _process_guard = self
             .gate
             .lock()
-            .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
+            .map_err(|_| tr!("appAudioCache.ensureAfterReading").to_owned())?;
         let _file_guard = self.lock_across_processes()?;
         // 順番を待つ間に要らなくなっていれば、調べ始めない。
         if vdoc::progress::cancelled() {
-            return Err("読み込みを取りやめました".to_owned());
+            return Err(tr!("appAudioCache.ensureAfterReading2").to_owned());
         }
         let name = format!(
             "{}.{}",
@@ -100,14 +101,14 @@ impl AudioCache {
             extension.to_ascii_lowercase()
         );
         if name.contains(['/', '\\']) || sha256.len() != 64 {
-            return Err("音声の記録が不正です。".into());
+            return Err(tr!("appAudioCache.ensureAfterReading3").into());
         }
         let target = self.dir.join(&name);
         let expected_len = match source.slice {
             Some(slice) => slice.len,
             None => File::open(&source.path)
                 .and_then(|file| file.metadata())
-                .map_err(|e| format!("音声の大きさを調べられません: {e}"))?
+                .map_err(|e| tr!("appAudioCache.ensureAfterReading4", e = e))?
                 .len(),
         };
         let same_size =
@@ -129,8 +130,9 @@ impl AudioCache {
                     .checked_add(expected_len)
                     .is_none_or(|n| n > MAX_CACHE_BYTES)
             {
-                return Err(format!(
-                    "音声キャッシュの上限（{MAX_CACHE_BYTES} bytes）に達しています。元の音声ファイルを引き続き使用します。"
+                return Err(tr!(
+                    "appAudioCache.ensureAfterReading5",
+                    max_cache_bytes = MAX_CACHE_BYTES
                 ));
             }
             self.copy(source, sha256, &target)?;
@@ -163,7 +165,7 @@ impl AudioCache {
     /// same inode for the same canonical cache directory.
     fn lock_file_path(&self) -> Result<PathBuf, String> {
         let cache_dir = std::fs::canonicalize(&self.dir)
-            .map_err(|error| format!("音声キャッシュの場所を確認できません: {error}"))?;
+            .map_err(|error| tr!("appAudioCache.lockFilePath", error = error))?;
         let parent = cache_dir.parent().unwrap_or(&cache_dir);
         let directory_name = cache_dir
             .file_name()
@@ -182,14 +184,14 @@ impl AudioCache {
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|error| format!("音声キャッシュのロックを開けません: {error}"))?;
+            .map_err(|error| tr!("appAudioCache.lockAcrossProcesses", error = error))?;
         FileExt::lock(&file)
-            .map_err(|error| format!("音声キャッシュをロックできません: {error}"))?;
+            .map_err(|error| tr!("appAudioCache.lockAcrossProcesses2", error = error))?;
         Ok(file)
     }
 
     fn copy(&self, source: &AudioSource, sha256: &str, target: &Path) -> Result<(), String> {
-        let fail = |e: std::io::Error| format!("音声を手元へ写せません: {e}");
+        let fail = |e: std::io::Error| tr!("appAudioCache.copy", e = e);
         let mut input = File::open(&source.path).map_err(fail)?;
         let mut remaining = match source.slice {
             Some(slice) => {
@@ -210,12 +212,12 @@ impl AudioCache {
                     usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
                 let n = input.read(&mut buffer[..want]).map_err(fail)?;
                 if n == 0 {
-                    return Err("音声を手元へ写せません: ファイルが途中で終わっています".to_owned());
+                    return Err(tr!("appAudioCache.copy2").to_owned());
                 }
                 hasher.update(&buffer[..n]);
                 vdoc::progress::advance(n as u64);
                 if vdoc::progress::cancelled() {
-                    return Err("読み込みを取りやめました".to_owned());
+                    return Err(tr!("appAudioCache.ensureAfterReading2").to_owned());
                 }
                 output.write_all(&buffer[..n]).map_err(fail)?;
                 remaining -= n as u64;
@@ -223,7 +225,7 @@ impl AudioCache {
             output.sync_all().map_err(fail)?;
             let actual = hex(&hasher.finalize());
             if !actual.eq_ignore_ascii_case(sha256) {
-                return Err("音声を手元へ写せません: 内容が記録と違います".to_owned());
+                return Err(tr!("appAudioCache.copy3").to_owned());
             }
             std::fs::rename(&temp, target).map_err(fail)
         })();
@@ -265,38 +267,37 @@ impl AudioCache {
 }
 
 fn cache_bytes(dir: &Path) -> Result<u64, String> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| tr!("appAudioCache.cacheBytes", e = e))?;
     let mut total = 0u64;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+        let entry = entry.map_err(|e| tr!("appAudioCache.cacheBytes", e = e))?;
         let metadata = entry
             .metadata()
-            .map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+            .map_err(|e| tr!("appAudioCache.cacheBytes", e = e))?;
         if metadata.is_file() {
             total = total
                 .checked_add(metadata.len())
-                .ok_or_else(|| "音声キャッシュの大きさが上限を超えています。".to_owned())?;
+                .ok_or_else(|| tr!("appAudioCache.cacheBytes2").to_owned())?;
         }
     }
     Ok(total)
 }
 
 fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
-    let mut file = File::open(path).map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
+    let mut file = File::open(path).map_err(|e| tr!("appAudioCache.hashMatches", e = e))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
         let n = file
             .read(&mut buffer)
-            .map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
+            .map_err(|e| tr!("appAudioCache.hashMatches", e = e))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
         vdoc::progress::advance(n as u64);
         if vdoc::progress::cancelled() {
-            return Err("読み込みを取りやめました".to_owned());
+            return Err(tr!("appAudioCache.ensureAfterReading2").to_owned());
         }
     }
     Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))

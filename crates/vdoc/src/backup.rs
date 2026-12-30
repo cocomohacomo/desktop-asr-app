@@ -18,6 +18,7 @@
 //!   いれば、復元先か元の .vdoc に同じ音声（SHA-256）が残っているときはそれを使う。
 //!   置き換える前のファイルは別名で残す（16.18.10, 16.19.15）。
 
+use messages::tr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -169,7 +170,7 @@ struct Stoppable<'a, R> {
 impl<R: Read> Read for Stoppable<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.stop.load(Ordering::Relaxed) {
-            return Err(io::Error::other("バックアップを中断しました"));
+            return Err(io::Error::other(tr!("vdocBackup.read")));
         }
         self.input.read(buf)
     }
@@ -258,19 +259,16 @@ fn temp_in(dir: &Path) -> PathBuf {
 /// 開いている間に保存で置き換わっても、ハンドルは検査したものを読み続ける。
 fn open_checked(path: &Path) -> VdocResult<(File, OpenedProject)> {
     for _ in 0..3 {
-        let file = File::open(path).map_err(io_error("元のファイルを読めません"))?;
+        let file = File::open(path).map_err(io_error(tr!("vdocBackup.openChecked")))?;
         let opened = open(path)?;
         let meta = file
             .metadata()
-            .map_err(io_error("元のファイルを読めません"))?;
+            .map_err(io_error(tr!("vdocBackup.openChecked")))?;
         if meta.len() == opened.stamp.len && meta.modified().ok() == opened.stamp.modified {
             return Ok((file, opened));
         }
     }
-    fail(
-        VdocErrorKind::Io,
-        "元のファイルが続けて書き換えられているため、読めません。",
-    )
+    fail(VdocErrorKind::Io, tr!("vdocBackup.openChecked2"))
 }
 
 /// 開いたハンドルを `offset` から読む。
@@ -325,7 +323,7 @@ fn write_shared(file: &File, audio: &SharedAudio, dir: &Path, stop: &AtomicBool)
     let result = if matches!(same, Ok(true)) {
         fs::rename(&temp, shared_path(dir, &audio.sha256))
     } else {
-        Err(io::Error::other("元のファイルの音声を正しく読めません"))
+        Err(io::Error::other(tr!("vdocBackup.writeShared")))
     };
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -410,14 +408,14 @@ fn shared_path(dir: &Path, sha256: &str) -> PathBuf {
 impl BackupStore {
     /// 置き場を用意し、書き込めることを確かめる（10.3: 起動時に権限を検証）。
     pub fn open(root: &Path) -> VdocResult<Self> {
-        fs::create_dir_all(root).map_err(io_error("バックアップの置き場を作れません"))?;
+        fs::create_dir_all(root).map_err(io_error(tr!("vdocBackup.open")))?;
         let probe = root.join(format!(
             "{BACKUP_TEMP_PREFIX}probe-{:08x}.tmp",
             rand::random::<u32>()
         ));
         File::create(&probe)
             .and_then(|f| f.sync_all())
-            .map_err(io_error("バックアップの置き場に書き込めません"))?;
+            .map_err(io_error(tr!("vdocBackup.open2")))?;
         let _ = fs::remove_file(&probe);
         Ok(Self {
             root: root.to_path_buf(),
@@ -485,12 +483,9 @@ impl BackupStore {
             }
             _ => File::open(self.path_of(info)).and_then(digest),
         }
-        .map_err(io_error("バックアップを読めません"))?;
+        .map_err(io_error(tr!("vdocBackup.verify")))?;
         if found != (info.size, info.sha256.clone()) {
-            return fail(
-                VdocErrorKind::Corrupt,
-                "バックアップの大きさ・チェックサムが記録と違います。",
-            );
+            return fail(VdocErrorKind::Corrupt, tr!("vdocBackup.verify2"));
         }
         Ok(())
     }
@@ -508,7 +503,7 @@ impl BackupStore {
         project: Id16,
         stop: &AtomicBool,
     ) -> VdocResult<BackupOutcome> {
-        let stamp = FileStamp::of(source).map_err(io_error("元のファイルを読めません"))?;
+        let stamp = FileStamp::of(source).map_err(io_error(tr!("vdocBackup.openChecked")))?;
         let modified_ms = stamp.modified.map(millis);
         let existing = self.list(project);
         if let Some(last) = existing.last()
@@ -522,13 +517,10 @@ impl BackupStore {
         }
         let (file, opened) = open_checked(source)?;
         if opened.meta.project_id != project {
-            return fail(
-                VdocErrorKind::Reference,
-                "バックアップしたファイルが別のプロジェクトです。",
-            );
+            return fail(VdocErrorKind::Reference, tr!("vdocBackup.createUntil"));
         }
         let dir = self.project_dir(project);
-        fs::create_dir_all(&dir).map_err(io_error("バックアップの置き場を作れません"))?;
+        fs::create_dir_all(&dir).map_err(io_error(tr!("vdocBackup.open")))?;
         drop_stale_temps(&dir);
         let mut made_room = Vec::new();
         let stored = self.store(&file, &opened, &dir, project, &mut made_room, stop)?;
@@ -597,7 +589,7 @@ impl BackupStore {
                 continue;
             }
             let stored = Self::write_parts(&file, &opened, &dir, stop, |_, write| {
-                write().map_err(|e| VdocError::io("バックアップをまとめられません", &e))
+                write().map_err(|e| VdocError::io(tr!("vdocBackup.compactUntil"), &e))
             })?;
             let info = BackupInfo {
                 audio: stored.audio,
@@ -612,7 +604,7 @@ impl BackupStore {
                 drop_unused_audio(&dir, info.audio.as_ref());
                 return Err(e);
             }
-            fs::remove_file(&full).map_err(io_error("まとめた後の複製を消せません"))?;
+            fs::remove_file(&full).map_err(io_error(tr!("vdocBackup.compactUntil2")))?;
             return Ok(true);
         }
         Ok(false)
@@ -623,11 +615,11 @@ impl BackupStore {
         let path = self.path_of(info);
         fs::rename(temp, &path).map_err(|e| {
             let _ = fs::remove_file(temp);
-            VdocError::io("バックアップに名前を付けられません", &e)
+            VdocError::io(tr!("vdocBackup.publish"), &e)
         })?;
         if let Err(e) = write_json_atomic(&self.record_of(info), info) {
             let _ = fs::remove_file(&path);
-            return Err(VdocError::io("バックアップの記録を書けません", &e));
+            return Err(VdocError::io(tr!("vdocBackup.publish2"), &e));
         }
         if let Some(dir) = path.parent() {
             sync_dir(dir);
@@ -665,9 +657,9 @@ impl BackupStore {
                     _ => {
                         return Err(VdocError::io(
                             if full {
-                                "容量が足りずバックアップを作れません"
+                                tr!("vdocBackup.store")
                             } else {
-                                "バックアップを作れません"
+                                tr!("vdocBackup.store2")
                             },
                             &e,
                         ));
@@ -695,7 +687,7 @@ impl BackupStore {
         let result = (|| {
             let whole = from(file, 0)
                 .and_then(|input| digest(Stoppable { input, stop }))
-                .map_err(io_error("元のファイルを読めません"))?;
+                .map_err(io_error(tr!("vdocBackup.openChecked")))?;
             let Some(shared) = &audio else {
                 attempt(false, &mut || {
                     let input = from(file, 0)?;
@@ -735,10 +727,7 @@ impl BackupStore {
                     audio,
                 });
             }
-            Ok((false, _)) => VdocError::new(
-                VdocErrorKind::Corrupt,
-                "バックアップを読み直した中身が一致しません。",
-            ),
+            Ok((false, _)) => VdocError::new(VdocErrorKind::Corrupt, tr!("vdocBackup.writeParts")),
             Err(e) => e,
         };
         let _ = fs::remove_file(&temp);
@@ -812,32 +801,29 @@ impl BackupStore {
             let _ = fs::remove_file(&temp);
             e
         };
-        let read = io_error("バックアップを読めません");
+        let read = io_error(tr!("vdocBackup.verify"));
         let whole: Box<dyn Read> = if let Some(shared) = &info.audio {
             let Some((audio, start)) = self.find_audio(info, &[target, Path::new(&info.source)])
             else {
-                return fail(
-                    VdocErrorKind::Corrupt,
-                    "バックアップの音声が壊れていて、同じ音声が残っている .vdoc もありません。",
-                );
+                return fail(VdocErrorKind::Corrupt, tr!("vdocBackup.restore"));
             };
             Box::new(assembled(&self.path_of(info), shared, &audio, start).map_err(&read)?)
         } else {
             Box::new(File::open(self.path_of(info)).map_err(&read)?)
         };
         let written = copy_new(whole, &temp)
-            .map_err(|e| cleanup(VdocError::io("復元するファイルを書けません", &e)))?;
+            .map_err(|e| cleanup(VdocError::io(tr!("vdocBackup.restore2"), &e)))?;
         if written != (info.size, info.sha256.clone()) {
             return Err(cleanup(VdocError::new(
                 VdocErrorKind::Corrupt,
-                "バックアップの大きさ・チェックサムが記録と違います。",
+                tr!("vdocBackup.verify2"),
             )));
         }
         let opened = open(&temp).map_err(cleanup)?;
         if opened.meta.project_id.as_str() != info.project_id {
             return Err(cleanup(VdocError::new(
                 VdocErrorKind::Reference,
-                "バックアップのプロジェクトIDが記録と違います。",
+                tr!("vdocBackup.restore3"),
             )));
         }
         let kept = if target.exists() {
@@ -845,14 +831,15 @@ impl BackupStore {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("project");
-            let kept = unused_name(dir, stem, " (復元前)");
+            let kept = unused_name(dir, stem, tr!("vdocBackup.restore4"));
             fs::copy(target, &kept)
-                .map_err(|e| cleanup(VdocError::io("復元前のファイルを残せません", &e)))?;
+                .map_err(|e| cleanup(VdocError::io(tr!("vdocBackup.restore5"), &e)))?;
             Some(kept)
         } else {
             None
         };
-        fs::rename(&temp, target).map_err(|e| cleanup(VdocError::io("置き換えられません", &e)))?;
+        fs::rename(&temp, target)
+            .map_err(|e| cleanup(VdocError::io(tr!("vdocBackup.restore6"), &e)))?;
         sync_dir(dir);
         Ok(RestoreOutcome {
             path: target.to_path_buf(),

@@ -7,6 +7,7 @@
 //! 16 bit で表せない値（±1.0 を超える・NaN）や FLAC で表せない形式の録音は [`Encoded::Unsupported`]
 //! を返し、呼び出し側が 32 bit float の WAV で残す。
 
+use messages::tr;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::num::NonZero;
@@ -62,7 +63,7 @@ fn write_with(
     if rate == 0 || rate > MAX_RATE || frames == 0 || frames > MAX_FRAMES {
         return Ok(Encoded::Unsupported);
     }
-    let failed = |e: io::Error| VdocError::io("録音を書き込めません", &e);
+    let failed = |e: io::Error| VdocError::io(tr!("vdocFlac.writeWith"), &e);
     out.write_all(&header(rate, channels, frames))
         .map_err(failed)?;
 
@@ -76,13 +77,13 @@ fn write_with(
         let end = frames.min(position.saturating_add(wanted));
         while position < end {
             let max = usize::try_from(end - position).unwrap_or(task);
-            let n = reader
-                .read_at(position, max, &mut pcm)
-                .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+            let n = reader.read_at(position, max, &mut pcm).map_err(|e| {
+                VdocError::new(VdocErrorKind::Io, tr!("vdocFlac.writeWith2", e = e))
+            })?;
             if n == 0 {
                 return Err(VdocError::new(
                     VdocErrorKind::Io,
-                    "録音が途中で終わっています。",
+                    tr!("vdocFlac.writeWith3"),
                 ));
             }
             position += n as u64;

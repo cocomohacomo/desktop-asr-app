@@ -1,5 +1,6 @@
 //! アプリセッション内のUndo/Redo履歴（9.1, 16.29）。
 
+use messages::tr;
 use std::sync::Arc;
 
 use domain::{DomainError, DomainResult, ErrorKind, Segment, SegmentId, TranscriptDocument};
@@ -267,7 +268,7 @@ impl<X: HeapSize> UndoHistory<X> {
         let Some(entry) = self.undo.last() else {
             return Err(DomainError::new(
                 ErrorKind::NothingToUndo,
-                "取り消せる操作がありません。",
+                tr!("editingUndo.undo"),
             ));
         };
         let document = entry.change.revert_from(current)?;
@@ -279,7 +280,7 @@ impl<X: HeapSize> UndoHistory<X> {
         let Some(entry) = self.redo.last() else {
             return Err(DomainError::new(
                 ErrorKind::NothingToRedo,
-                "やり直せる操作がありません。",
+                tr!("editingUndo.redo"),
             ));
         };
         let document = entry.change.apply_to(current)?;

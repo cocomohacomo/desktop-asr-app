@@ -15,6 +15,7 @@ use contract::{
     SamplePos, StreamEvent, TextPos,
 };
 use domain::{SampleRange, SegmentId};
+use messages::tr;
 
 use crate::core::Core;
 
@@ -143,35 +144,40 @@ impl Core {
     /// 鳴らす音声のファイル（録音中は無し）。
     fn playable_source(&self) -> Result<audio::AudioSource, Outcome> {
         if self.recording.is_some() {
-            return Err(rejected(RejectCode::Locked, "録音中は再生できません。"));
+            return Err(rejected(
+                RejectCode::Locked,
+                tr!("appPlayback.playableSource"),
+            ));
         }
         self.recognition
             .audio
             .as_ref()
             .map(|a| a.source.clone())
-            .ok_or_else(|| rejected(RejectCode::FeatureUnavailable, "再生する音声がありません。"))
+            .ok_or_else(|| {
+                rejected(
+                    RejectCode::FeatureUnavailable,
+                    tr!("appPlayback.playableSource2"),
+                )
+            })
     }
 
     /// 対象 Segment の再生範囲。
     fn segment_range(&self, id: SegmentId) -> Result<SampleRange, Outcome> {
         let segment = self.document().segment(id).ok_or_else(|| {
-            rejected(
-                RejectCode::NoTargetSegment,
-                "再生する発話が見つかりません。",
-            )
+            rejected(RejectCode::NoTargetSegment, tr!("appPlayback.segmentRange"))
         })?;
         let range = segment.range();
         if self.locked_range().is_some_and(|l| l.intersects(&range)) {
             return Err(rejected(
                 RejectCode::Locked,
-                "再認識中の範囲は再生できません。再認識が終わってから再生してください。",
+                tr!("appPlayback.segmentRange2"),
             ));
         }
         let frames = self.audio_info().map_or(0, |a| a.total_samples.0);
         if range.start().0 >= frames {
             return Err(rejected(
                 RejectCode::NoValidTime,
-                "この発話は有効な音声時間がないため再生できません。",
+                tr!("appPlayback.segmentRange3"),
             ));
         }
         Ok(range)
@@ -185,7 +191,7 @@ impl Core {
                 if end == 0 {
                     return Err(rejected(
                         RejectCode::FeatureUnavailable,
-                        "再生する音声がありません。",
+                        tr!("appPlayback.playableSource2"),
                     ));
                 }
                 // 切り取る前後は、保存する前から鳴らさない。
@@ -200,10 +206,7 @@ impl Core {
             }
             LoopMode::Segment => {
                 let segment = self.playback.segment.ok_or_else(|| {
-                    rejected(
-                        RejectCode::NoTargetSegment,
-                        "ループする発話がありません。本文にカーソルを置いてください。",
-                    )
+                    rejected(RejectCode::NoTargetSegment, tr!("appPlayback.loopSpan"))
                 })?;
                 let range = self.segment_range(segment)?;
                 Ok(Span {
@@ -220,7 +223,7 @@ impl Core {
                 }),
                 _ => Err(rejected(
                     RejectCode::InvariantViolation,
-                    "A-B ループの A と B を両方決めてください。",
+                    tr!("appPlayback.loopSpan2"),
                 )),
             },
         }
@@ -309,7 +312,7 @@ impl Core {
         let Some(segment) =
             SegmentId::parse(&at.segment_id.0).filter(|s| self.document().segment(*s).is_some())
         else {
-            return rejected(RejectCode::NoTargetSegment, "発話が見つかりません。");
+            return rejected(RejectCode::NoTargetSegment, tr!("appPlayback.playFromText"));
         };
         let source = match self.playable_source() {
             Ok(source) => source,
@@ -345,7 +348,10 @@ impl Core {
         let Some(index) = SegmentId::parse(&at.segment_id.0).and_then(|id| document.index_of(id))
         else {
             return (
-                CommandResult::rejected(RejectCode::NoTargetSegment, "発話が見つかりません。"),
+                CommandResult::rejected(
+                    RejectCode::NoTargetSegment,
+                    tr!("appPlayback.playFromText"),
+                ),
                 Vec::new(),
             );
         };
@@ -426,13 +432,13 @@ impl Core {
         if a.zip(b).is_some_and(|(a, b)| a >= b) {
             return rejected(
                 RejectCode::InvariantViolation,
-                "A は B より前に置いてください。",
+                tr!("appPlayback.setLoopPoints"),
             );
         }
         if a.into_iter().chain(b).any(|p| p > total) {
             return rejected(
                 RejectCode::InvariantViolation,
-                "A・B は音声の範囲の中に置いてください。",
+                tr!("appPlayback.setLoopPoints2"),
             );
         }
         self.playback.loop_a = a;
@@ -457,7 +463,7 @@ impl Core {
         let Some(segment) =
             SegmentId::parse(&id.0).filter(|s| self.document().segment(*s).is_some())
         else {
-            return rejected(RejectCode::NoTargetSegment, "発話が見つかりません。");
+            return rejected(RejectCode::NoTargetSegment, tr!("appPlayback.playFromText"));
         };
         if self.playback.segment == Some(segment) {
             return (CommandResult::Accepted, Vec::new(), Vec::new());
@@ -523,7 +529,10 @@ impl Core {
         }
         let total = self.total_frames();
         if total == 0 {
-            return rejected(RejectCode::FeatureUnavailable, "再生する音声がありません。");
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                tr!("appPlayback.playableSource2"),
+            );
         }
         self.playback.cue = Some(position.0.min(total - 1));
         self.accepted(Vec::new())
@@ -542,7 +551,7 @@ impl Core {
         if !RATE_RANGE.contains(&rate) {
             return rejected(
                 RejectCode::InvariantViolation,
-                "再生速度は 0.5〜5.0 倍の範囲で指定してください。",
+                tr!("appPlayback.setPlaybackRate"),
             );
         }
         self.playback.rate = rate;
@@ -553,7 +562,7 @@ impl Core {
         if !(0.0..=1.0).contains(&volume) {
             return rejected(
                 RejectCode::InvariantViolation,
-                "音量は 0〜100% の範囲で指定してください。",
+                tr!("appPlayback.setPlaybackVolume"),
             );
         }
         self.playback.volume = volume;
@@ -623,7 +632,7 @@ impl Core {
             CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "playbackFailed".into(),
-                message: format!("再生できません: {message}"),
+                message: tr!("appPlayback.playbackFailed", message = message),
             },
         ]
     }

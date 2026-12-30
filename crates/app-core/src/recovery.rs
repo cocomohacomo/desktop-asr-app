@@ -6,6 +6,7 @@
 //! - 復旧は新しいプロジェクトとして開くだけ（録音ファイルはそのまま。保存した後に消す）。
 //!   一覧から外す（今回だけ）・利用者が選んだ削除はできるが、自動では消さない。
 
+use messages::tr;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -320,14 +321,12 @@ pub fn inspect(paths: Vec<PathBuf>) -> Vec<Recovery> {
                         return Recovery {
                             id: format!("rec-{n}"),
                             path,
-                            info: Err(format!("復旧後に占有印を解放できません。録音ファイルは保持しています: {error}")),
+                            info: Err(tr!("appRecovery.inspect", error = error)),
                         };
                     }
                     result
                 }
-                Err(error) => Err(format!(
-                    "録音ファイルの所有権を確保できないため、変更せず保持しました（読み取り専用）: {error}"
-                )),
+                Err(error) => Err(tr!("appRecovery.inspect2", error = error)),
             };
             Recovery {
                 id: format!("rec-{n}"),
@@ -352,7 +351,7 @@ fn view(item: &Recovery) -> RecoveryView {
             channels: info.format.channels,
             frames: info.frames,
             discarded_bytes: info.discarded_bytes,
-            problem: (info.frames == 0).then(|| "音声がありません。".to_owned()),
+            problem: (info.frames == 0).then(|| tr!("appRecovery.view").to_owned()),
         },
         Err(problem) => RecoveryView {
             id: item.id.clone(),
@@ -510,9 +509,7 @@ impl Core {
         let unreadable = |error: &dyn std::fmt::Display| CoreEvent::Notice {
             level: contract::NoticeLevel::Error,
             code: "recordingGapMetadataUnreadable".into(),
-            message: format!(
-                "録音の音声は保持していますが、入力欠落情報を読み取れません。欠落位置を正確に確認できないため、完全な録音として扱わないでください（{error}）。"
-            ),
+            message: tr!("appRecovery.recoveredRecordingNotes", error = error),
         };
         match &item.info {
             Ok(info) => (
@@ -520,11 +517,11 @@ impl Core {
                     Ok(gaps) => crate::recording::gaps_notice(&gaps, info.format.sample_rate),
                     Err(error) => Some(unreadable(&error)),
                 },
-                format!(
-                    "録音の復旧: {}（{} フレーム、捨てた末尾 {} バイト）",
-                    path.display(),
-                    info.frames,
-                    info.discarded_bytes
+                tr!(
+                    "appRecovery.recoveredRecordingNotes2",
+                    path = path.display(),
+                    frames = info.frames,
+                    discarded_bytes = info.discarded_bytes
                 ),
             ),
             Err(error) => (Some(unreadable(error)), String::new()),
@@ -553,14 +550,16 @@ impl Core {
     /// 復旧できる録音ファイルの場所。
     pub fn recovery_path(&self, id: &str) -> Result<PathBuf, CommandResult> {
         let Some(item) = self.recovery.items.iter().find(|r| r.id == id) else {
-            return Err(reject(RejectCode::UnknownItem, "残った録音が見つかりません。").0);
+            return Err(reject(RejectCode::UnknownItem, tr!("appRecovery.recoveryPath")).0);
         };
         match &item.info {
             Ok(info) if info.frames > 0 => Ok(item.path.clone()),
-            Ok(_) => Err(reject(RejectCode::InvalidSetting, "音声が無いため復旧できません。").0),
-            Err(problem) => {
-                Err(reject(RejectCode::FileAccess, format!("復旧できません: {problem}")).0)
-            }
+            Ok(_) => Err(reject(RejectCode::InvalidSetting, tr!("appRecovery.recoveryPath2")).0),
+            Err(problem) => Err(reject(
+                RejectCode::FileAccess,
+                tr!("appRecovery.recoveryPath3", problem = problem),
+            )
+            .0),
         }
     }
 
@@ -577,7 +576,7 @@ impl Core {
         let Some(rate) = domain::SampleRate::new(track.sample_rate) else {
             return reject(
                 RejectCode::FeatureUnavailable,
-                "音声のサンプルレートが不正です。",
+                tr!("appRecovery.applyRecovery"),
             );
         };
         // 検査したときの長さと、開いた録音ファイルの長さが合わなければ開かない（S1-005）。
@@ -594,9 +593,10 @@ impl Core {
         {
             return reject(
                 RejectCode::InvariantViolation,
-                format!(
-                    "録音ファイルの長さが検査したときと違います（検査 {frames}・今 {} フレーム）。ファイルはそのまま残しています。アプリを開き直して、もう一度検査してください。",
-                    track.frames
+                tr!(
+                    "appRecovery.applyRecovery2",
+                    frames = frames,
+                    frames2 = track.frames
                 ),
             );
         }
@@ -621,7 +621,7 @@ impl Core {
             CoreEvent::Notice {
                 level: contract::NoticeLevel::Info,
                 code: "recoveryOpened".into(),
-                message: "残っていた録音を開きました。保存すると録音ファイルは片付けます。".into(),
+                message: tr!("appRecovery.applyRecovery3").into(),
             },
         ]);
         events.extend(gaps);
@@ -637,7 +637,7 @@ impl Core {
         self.recovery.items.retain(|r| r.id != id);
         self.recovery.edits.retain(|r| r.id != id);
         if self.recovery.items.len() + self.recovery.edits.len() == before {
-            return reject(RejectCode::UnknownItem, "残った録音が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appRecovery.recoveryPath"));
         }
         (CommandResult::Accepted, vec![self.recoveries_event()])
     }
@@ -645,14 +645,10 @@ impl Core {
     /// 削除できる録音ファイル（今開いている音声のものは消させない）。
     pub fn deletable_recovery(&self, id: &str) -> Result<PathBuf, CommandResult> {
         let Some(item) = self.recovery.items.iter().find(|r| r.id == id) else {
-            return Err(reject(RejectCode::UnknownItem, "残った録音が見つかりません。").0);
+            return Err(reject(RejectCode::UnknownItem, tr!("appRecovery.recoveryPath")).0);
         };
         if self.audio_source().is_some_and(|s| s.path == item.path) {
-            return Err(reject(
-                RejectCode::Locked,
-                "開いている音声の録音ファイルは消せません。",
-            )
-            .0);
+            return Err(reject(RejectCode::Locked, tr!("appRecovery.deletableRecovery")).0);
         }
         Ok(item.path.clone())
     }

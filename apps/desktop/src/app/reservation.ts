@@ -1,6 +1,7 @@
 // 録音の予約: 時刻の計算と、予約の時刻になったときの手順（画面に依らない部分）。
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
 import { recordingActive } from "./windowStatus.ts";
+import { tr } from "../i18n.ts";
 
 export interface Reservation {
   /** 始める時刻（1970 年からのミリ秒）。 */
@@ -17,14 +18,14 @@ const LATE_LIMIT = 10 * MINUTE;
 /** 選べる日数（今日から）。 */
 export const RESERVE_DAYS = 7;
 export const RESERVE_LENGTHS: readonly { minutes: number | null; label: string }[] = [
-  { minutes: null, label: "自分で止めるまで" },
-  { minutes: 30, label: "30 分" },
-  { minutes: 60, label: "1 時間" },
-  { minutes: 90, label: "1 時間 30 分" },
-  { minutes: 120, label: "2 時間" },
-  { minutes: 180, label: "3 時間" },
-  { minutes: 240, label: "4 時間" },
-  { minutes: 480, label: "8 時間" },
+  { minutes: null, label: tr("reservation.reserveLengthsLabel") },
+  { minutes: 30, label: tr("reservation.reserveLengthsLabel2") },
+  { minutes: 60, label: tr("reservation.reserveLengthsLabel3") },
+  { minutes: 90, label: tr("reservation.reserveLengthsLabel4") },
+  { minutes: 120, label: tr("reservation.reserveLengthsLabel5") },
+  { minutes: 180, label: tr("reservation.reserveLengthsLabel6") },
+  { minutes: 240, label: tr("reservation.reserveLengthsLabel7") },
+  { minutes: 480, label: tr("reservation.reserveLengthsLabel8") },
 ];
 
 export function endOf(r: Reservation): number | null {
@@ -62,8 +63,8 @@ export function formatWhen(at: number, now: number): string {
 
 /** 予約の要約（「13:00 から 1 時間」）。 */
 export function describeReservation(r: Reservation, now: number): string {
-  const length = RESERVE_LENGTHS.find((l) => l.minutes === r.minutes)?.label ?? `${r.minutes} 分`;
-  return `${formatWhen(r.startAt, now)} から${r.minutes === null ? length.replace("まで", "まで録音") : ` ${length}録音`}`;
+  const length = RESERVE_LENGTHS.find((l) => l.minutes === r.minutes)?.label ?? tr("reservation.describeReservationLength", { minutes: r.minutes ?? "" });
+  return tr("reservation.describeReservation2", { when: formatWhen(r.startAt, now), value: r.minutes === null ? length.replace(tr("reservation.describeReservationReplace"), tr("reservation.describeReservationReplace2")) : tr("reservation.describeReservation", { length }) });
 }
 
 /** 保存した予約を読む。壊れていれば無し。 */
@@ -118,7 +119,7 @@ export type ReservedResult = { ok: true; rescued: string | null } | { ok: false;
 export async function startReserved(deps: ReservedStart): Promise<ReservedResult> {
   const fail = (reason: string): ReservedResult => ({ ok: false, reason });
   const status = deps.status();
-  if (status && recordingActive(status.recording.state)) return fail("録音中でした");
+  if (status && recordingActive(status.recording.state)) return fail(tr("reservation.startReservedFail"));
   await deps.commitDrafts();
   // 文字起こしの途中なら止める（後で続きから始められる）。
   const jobs = [status?.asr.jobId, ...deps.jobs()].filter((id): id is string => Boolean(id));
@@ -135,7 +136,7 @@ export async function startReserved(deps: ReservedStart): Promise<ReservedResult
     if (!saved) {
       rescued = await deps.rescuePath();
       if (!(await settle(deps, { type: "SaveAs", path: rescued }))) {
-        return fail("開いている文書の変更を保存できませんでした");
+        return fail(tr("reservation.startReservedFail2"));
       }
     }
     created = await deps.run({ type: "NewProject" });
@@ -164,5 +165,5 @@ export function saveSettled(): (status: StatusView) => boolean {
 export function rescueName(name: string, now: number): string {
   const d = new Date(now);
   const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
-  return `${name.replace(/\.[^.]+$/, "")}_予約録音の前_${stamp}.vdoc`;
+  return tr("reservation.rescueName", { name: name.replace(/\.[^.]+$/, ""), stamp });
 }

@@ -4,6 +4,7 @@
 //! が作る）と、音声認識一式のもの（`asr/licenses/`、`stage-asr` が集める）。画面が読めるのは、
 //! その 2 つのフォルダに直接あるファイルだけ（名前で選び、パスは受け取らない）。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,7 +32,7 @@ impl AboutState {
         let group = |name, dirs: Vec<PathBuf>| dirs.into_iter().map(move |dir| (name, dir));
         Self(Arc::new(Mutex::new(About {
             asr_version: None,
-            asr_problem: Some("音声認識を準備しています。".into()),
+            asr_problem: Some(tr!("shellAbout.aboutStateNew").into()),
             notice_dirs: group("app", app).chain(group("asr", asr)).collect(),
         })))
     }
@@ -133,13 +134,11 @@ pub fn read(state: &AboutState, id: &str) -> Result<String, String> {
         .into_iter()
         .find(|(f, _)| f.id == id)
     else {
-        return Err(format!("ライセンス文書がありません: {id}"));
+        return Err(tr!("shellAbout.read", id = id));
     };
     let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
     if len > MAX_NOTICE_BYTES {
-        return Err(format!(
-            "ライセンス文書が大きすぎます: {id}（{len} バイト）"
-        ));
+        return Err(tr!("shellAbout.read2", id = id, len = len));
     }
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())

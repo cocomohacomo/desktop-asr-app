@@ -2,6 +2,7 @@ import type { CommandResult } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import styles from "./QuickMenu.module.css";
+import { tr } from "../i18n.ts";
 
 const EXTENSION = /\.vdoc$/i;
 
@@ -71,7 +72,7 @@ export function ProjectName({ name, unsaved, hint, request, onRename, onDone }: 
         value={draft}
         // 名前の長さに合わせる（全角は 2 文字分）。
         size={Math.min(40, Math.max(12, [...draft].reduce((n, c) => n + (c > "\xff" ? 2 : 1), 1)))}
-        aria-label="ファイル名（Enter で決定、Esc でやめる）"
+        aria-label={tr("projectName.label")}
         aria-invalid={problem !== null}
         aria-describedby={problem ? "rename-problem" : undefined}
         autoFocus

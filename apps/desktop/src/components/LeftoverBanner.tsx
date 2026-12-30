@@ -1,6 +1,7 @@
 import type { CommandResult, Command, LeftoverView } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import styles from "./LeftoverBanner.module.css";
+import { tr } from "../i18n.ts";
 
 export interface LeftoverBannerProps {
   leftovers: LeftoverView[];
@@ -16,11 +17,10 @@ export function LeftoverBanner({
 }: LeftoverBannerProps) {
   if (leftovers.length === 0) return null;
   return (
-    <section className={styles.banner} aria-label="復旧データ">
-      <h2 className={styles.title}>復旧データがあります</h2>
+    <section className={styles.banner} aria-label={tr("leftoverBanner.label")}>
+      <h2 className={styles.title}>{tr("leftoverBanner.text")}</h2>
       <p className={styles.summary}>
-        前回の保存が途中で止まった可能性があります。検証に通ったものだけ回収できます。
-        破棄すると一時ファイルは削除され、復元できません。
+        {tr("leftoverBanner.text2")}
       </p>
       <ul className={styles.list}>
         {leftovers.map((item) => (
@@ -29,8 +29,8 @@ export function LeftoverBanner({
               <div className={styles.target}>{item.target}</div>
               <div className={styles.meta}>
                 {item.verified
-                  ? `回収可能 · 更新 ${item.updatedAt ?? "不明"}`
-                  : `回収不可 · ${item.problem ?? "検証失敗"}`}
+                  ? tr("leftoverBanner.text4", { updatedAt: item.updatedAt ?? tr("leftoverBanner.text3") })
+                  : tr("leftoverBanner.text6", { problem: item.problem ?? tr("leftoverBanner.text5") })}
               </div>
             </div>
             <div className={styles.actions}>
@@ -39,7 +39,7 @@ export function LeftoverBanner({
                 disabled={!item.verified}
                 onClick={() => onRecover(item.id)}
               >
-                回収して開く
+                {tr("leftoverBanner.text7")}
               </Button>
               <Button
                 onClick={() =>
@@ -49,7 +49,7 @@ export function LeftoverBanner({
                   })
                 }
               >
-                破棄
+                {tr("leftoverBanner.text8")}
               </Button>
             </div>
           </li>

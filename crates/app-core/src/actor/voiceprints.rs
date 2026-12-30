@@ -1,5 +1,6 @@
 //! アクターの声紋ストアの操作（専用スレッドで 1 つずつ）。
 
+use messages::tr;
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self};
@@ -93,7 +94,7 @@ impl Actor {
             }
             Err(e) => self
                 .core
-                .voiceprints_attached(Some(format!("声紋ストアのスレッドを起動できません: {e}"))),
+                .voiceprints_attached(Some(tr!("appActorVoiceprints.attachVoiceprints", e = e))),
         }
     }
 
@@ -114,9 +115,12 @@ impl Actor {
         } else {
             let events = self
                 .core
-                .voiceprints_attached(Some("声紋ストアのスレッドが止まっています。".into()));
+                .voiceprints_attached(Some(tr!("appActorVoiceprints.voiceprintOp").into()));
             (
-                CommandResult::rejected(RejectCode::FeatureUnavailable, "声紋ストアを使えません。"),
+                CommandResult::rejected(
+                    RejectCode::FeatureUnavailable,
+                    tr!("appActorVoiceprints.voiceprintOp2"),
+                ),
                 events,
             )
         }

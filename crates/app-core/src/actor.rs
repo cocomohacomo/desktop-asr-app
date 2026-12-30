@@ -4,6 +4,7 @@
 //! 状態の変更は必ず `Core` のメソッドで行う。認識器からのイベントもアクターのスレッドへ
 //! メッセージとして送られ、コマンドと同じ順序付きの経路で反映される。
 
+use messages::tr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,7 +90,7 @@ pub trait Microphone: Send + Sync {
     fn open_device(&self, device_id: Option<&str>) -> Result<Box<dyn Source>, String> {
         match device_id {
             None => self.open(),
-            Some(_) => Err("この環境では入力デバイスを選べません。".into()),
+            Some(_) => Err(tr!("appActor.openDevice").into()),
         }
     }
 
@@ -110,7 +111,7 @@ pub struct FileLoader;
 
 impl AudioLoader for FileLoader {
     fn load(&self, path: &str) -> Result<AudioTrack, String> {
-        AudioTrack::open(path).map_err(|e| format!("音声を読み込めません: {e}"))
+        AudioTrack::open(path).map_err(|e| tr!("appActor.load", e = e))
     }
 }
 
@@ -438,10 +439,7 @@ impl Actor {
                     && !matches!(&command, Command::GetDocumentSnapshot)
                 {
                     self.complete_command(
-                        CommandResult::rejected(
-                            RejectCode::Locked,
-                            "ASR復旧処理中は他のコマンドを実行できません。",
-                        ),
+                        CommandResult::rejected(RejectCode::Locked, tr!("appActor.handle")),
                         Vec::new(),
                         &reply,
                     );
@@ -782,10 +780,9 @@ impl Actor {
                         recognizer.drain_events();
                     }
                     self.close_event_journal(pending.job);
-                    let events = self.core.finish_job(
-                        pending.job,
-                        Some("保存完了前にアプリを終了したため、認識を開始しませんでした。".into()),
-                    );
+                    let events = self
+                        .core
+                        .finish_job(pending.job, Some(tr!("appActor.handle2").into()));
                     self.broadcast(&events);
                 }
                 // One deadline covers every shutdown dependency, including batch and edit-journal
@@ -804,9 +801,9 @@ impl Actor {
                 self.wait_for_edit_journal(deadline);
                 // Stop/join feeders and recording before leaving the actor loop. Their
                 // Recording/ASR/JobFinished messages are drained by the outer worker below.
-                join_workers_by(&mut self.feed_workers, deadline, "音声認識供給スレッド");
+                join_workers_by(&mut self.feed_workers, deadline, tr!("appActor.handle3"));
                 self.finish_recording();
-                if join_workers_by(&mut self.recording_stops, deadline, "録音停止スレッド") > 0
+                if join_workers_by(&mut self.recording_stops, deadline, tr!("appActor.handle4")) > 0
                 {
                     self.unfinished.recording = true;
                 }
@@ -819,12 +816,12 @@ impl Actor {
 
     /// Reap completed recognition feeder workers without blocking the actor.
     fn reap_feed_workers(&mut self) {
-        reap_finished_workers(&mut self.feed_workers, "音声認識供給スレッド");
+        reap_finished_workers(&mut self.feed_workers, tr!("appActor.handle3"));
     }
 
     /// 保存ワーカーの完了を回収する。Saved 通知は mailbox に残して Actor が処理する。
     fn reap_save_workers(&mut self) {
-        reap_finished_workers(&mut self.save_workers, "プロジェクト保存スレッド");
+        reap_finished_workers(&mut self.save_workers, tr!("appActor.reapSaveWorkers"));
     }
 
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
@@ -870,7 +867,7 @@ impl Actor {
         self.refresh_meeting();
         match &self.services.microphone {
             Some(microphone) => microphone.devices(),
-            None => Err("録音機能がありません。".into()),
+            None => Err(tr!("appActor.inputDeviceList").into()),
         }
     }
 
@@ -985,7 +982,7 @@ impl Actor {
             }
             Command::SetPlaybackMode { mode } => {
                 if *mode == PlaybackMode::Playing && self.services.player.is_none() {
-                    return unavailable("再生機能がありません（再生デバイスがありません）。");
+                    return unavailable(tr!("appActor.execute"));
                 }
                 let outcome = self.core.set_playback_mode(*mode);
                 self.show_resting_position(&outcome.0);
@@ -1005,7 +1002,7 @@ impl Actor {
             }
             Command::PlayFromText { at, loop_mode } => {
                 if self.services.player.is_none() {
-                    return unavailable("再生機能がありません（再生デバイスがありません）。");
+                    return unavailable(tr!("appActor.execute"));
                 }
                 let outcome = self.core.play_from_text(at, *loop_mode);
                 self.finish_playback(outcome)
@@ -1159,9 +1156,7 @@ fn audio_cache_failed(reason: &str) -> CoreEvent {
     CoreEvent::Notice {
         level: contract::NoticeLevel::Warning,
         code: "audioCacheFailed".into(),
-        message: format!(
-            "{reason}。音声は .vdoc から直接読みます（保存先との接続が切れると音声を読めなくなります）。"
-        ),
+        message: tr!("appActor.audioCacheFailed", reason = reason),
     }
 }
 
@@ -1288,7 +1283,7 @@ impl CoreHandle {
     /// コマンドを実行し、受理/拒否を返す（処理が終わるまで待つ）。
     pub fn execute(&self, command: Command) -> CommandResult {
         let stopped =
-            || CommandResult::rejected(RejectCode::InvariantViolation, "コアが停止しています。");
+            || CommandResult::rejected(RejectCode::InvariantViolation, tr!("appActor.execute2"));
         let (reply, result) = mpsc::channel();
         if self.sender.send(Message::Execute(command, reply)).is_err() {
             return stopped();

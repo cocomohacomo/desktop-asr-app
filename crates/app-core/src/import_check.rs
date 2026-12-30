@@ -2,6 +2,7 @@
 //!
 //! 形式の判別と先頭・末尾の試しデコードだけを行い、原本は変えない。文書・プロジェクトにも触れない。
 
+use messages::tr;
 use std::path::Path;
 
 use audio::{ProbeError, probe_file};
@@ -42,10 +43,7 @@ pub(crate) fn inspect_audio(path: &str) -> AudioInspectionView {
                 .is_some_and(|e| ENVIRONMENT_DEPENDENT.contains(&e))
             {
                 view.verdict = AudioVerdict::EnvironmentDependent;
-                view.message = Some(
-                    "この PC ではデコードできました。形式は OS・環境のデコーダーに依ります。"
-                        .into(),
-                );
+                view.message = Some(tr!("appImportCheck.inspectAudio").into());
             } else {
                 view.verdict = AudioVerdict::Supported;
             }

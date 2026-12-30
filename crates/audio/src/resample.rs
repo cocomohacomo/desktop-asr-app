@@ -4,6 +4,7 @@
 //! 出力は入力と時間軸がそろうよう、リサンプラの遅延分を先頭で捨て、`finish` で末尾を出し切る。
 //! 入力 `n` フレームに対する出力の総数は `ceil(n * 16000 / rate)`。
 
+use messages::tr;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
@@ -55,8 +56,10 @@ impl StreamResampler {
     /// 出力を `target` Hz の mono にする（録音の途中でデバイスが替わったとき、録音ファイルの形式へ合わせる）。
     pub fn with_target(rate: u32, channels: u16, target: u32) -> Result<Self, AudioError> {
         if rate == 0 || channels == 0 || target == 0 {
-            return Err(AudioError::Format(format!(
-                "サンプルレート {rate} Hz・{channels} チャンネルは扱えません。"
+            return Err(AudioError::Format(tr!(
+                "audioResample.withTarget",
+                rate = rate,
+                channels = channels
             )));
         }
         let inner = if rate == target {
@@ -65,7 +68,7 @@ impl StreamResampler {
             // 20 ms ずつ処理する（遅延を小さく保つ）。
             let chunk = (rate as usize / 50).max(64);
             let fft = Fft::<f32>::new(rate as usize, target as usize, chunk, 1, FixedSync::Input)
-                .map_err(|e| AudioError::Format(format!("リサンプラを作れません: {e}")))?;
+                .map_err(|e| AudioError::Format(tr!("audioResample.withTarget2", e = e)))?;
             let skip = fft.output_delay();
             let output = vec![0.0; fft.output_frames_max()];
             Some(Inner {
@@ -197,7 +200,7 @@ impl ChannelResampler {
     /// 出力を `target` Hz にする（録音ファイルの形式へ合わせる）。
     pub fn with_target(rate: u32, channels: u16, target: u32) -> Result<Self, AudioError> {
         if channels == 0 {
-            return Err(AudioError::Format("0 チャンネルは扱えません。".into()));
+            return Err(AudioError::Format(tr!("audioResample.withTarget3").into()));
         }
         Ok(Self {
             channels: (0..channels)
@@ -287,8 +290,7 @@ impl Inner {
         partial: Option<usize>,
         out: &mut Vec<f32>,
     ) -> Result<(), AudioError> {
-        let error =
-            |e: &dyn std::fmt::Display| AudioError::Format(format!("リサンプルに失敗: {e}"));
+        let error = |e: &dyn std::fmt::Display| AudioError::Format(tr!("audioResample.run", e = e));
         let adapter = InterleavedSlice::new(input, 1, frames).map_err(|e| error(&e))?;
         let capacity = self.output.len();
         let mut output =

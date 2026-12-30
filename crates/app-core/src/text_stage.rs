@@ -11,6 +11,7 @@
 //!   預けて一緒に反映する（[`crate::rerecognition`]）。
 //! - 提案は文書に保存しない（開き直すと消える）。
 
+use messages::tr;
 use std::collections::HashMap;
 
 use asr_adapter::{AsrEvent, EventKind};
@@ -564,8 +565,8 @@ impl Core {
             return Vec::new();
         }
         let label = match kind {
-            AutoReplacedKind::Normalized => "正文化",
-            AutoReplacedKind::Corrected => "文脈補正",
+            AutoReplacedKind::Normalized => tr!("appTextStage.autoReplace"),
+            AutoReplacedKind::Corrected => tr!("appTextStage.autoReplace2"),
         };
         let document_change = DocumentChange::compute(&before, &after);
         let at = self.revision() + 1;
@@ -586,7 +587,7 @@ impl Core {
         else {
             return crate::core::reject(
                 contract::RejectCode::UnknownItem,
-                "提案が見つかりません。本文が変わったため使えなくなりました。",
+                tr!("appTextStage.applySuggestion"),
             );
         };
         let range = contract::TextSpan {
@@ -625,7 +626,7 @@ impl Core {
         let Some((segment_id, _, _, pending)) = self.find_suggestion(segment, suggestion) else {
             return crate::core::reject(
                 contract::RejectCode::UnknownItem,
-                "提案が見つかりません。",
+                tr!("appTextStage.dismissSuggestion"),
             );
         };
         self.text_stage.remove_group(segment_id, pending.group);

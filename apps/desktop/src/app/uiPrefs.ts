@@ -18,6 +18,7 @@ import {
   type SideItemId,
   type SidePanelTab,
 } from "./editorCommands.ts";
+import { tr } from "../i18n.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
@@ -124,33 +125,33 @@ export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
 /** アイコンの大きさ。`scale` は「小」に対する倍率。 */
 export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
-  { id: "small", label: "小（アイコンだけ）", scale: 1 },
-  { id: "medium", label: "中（標準）", scale: 1.5 },
-  { id: "large", label: "大", scale: 2 },
+  { id: "small", label: tr("uiPrefs.smallLabel"), scale: 1 },
+  { id: "medium", label: tr("uiPrefs.mediumLabel"), scale: 1.5 },
+  { id: "large", label: tr("uiPrefs.largeLabel"), scale: 2 },
 ];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
 
 /** テーマのカタログ（おすすめの 6 つ）。 */
 export const LIGHT_THEMES: { id: LightThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
-  { id: "standard", label: "標準", desc: "白地にインディゴのアクセント", swatch: ["#FFFFFF", "#1C1F24", "#4F46E5"] },
-  { id: "sepia", label: "セピア", desc: "紙のような生成り。長時間の校正向け", swatch: ["#FBF6EC", "#3B3024", "#9A5B1E"] },
-  { id: "contrast", label: "高コントラスト", desc: "文字と枠をくっきり", swatch: ["#FFFFFF", "#000000", "#0035B8"] },
+  { id: "standard", label: tr("uiPrefs.standardLabel"), desc: tr("uiPrefs.standardDesc"), swatch: ["#FFFFFF", "#1C1F24", "#4F46E5"] },
+  { id: "sepia", label: tr("uiPrefs.sepiaLabel"), desc: tr("uiPrefs.sepiaDesc"), swatch: ["#FBF6EC", "#3B3024", "#9A5B1E"] },
+  { id: "contrast", label: tr("uiPrefs.contrastLabel"), desc: tr("uiPrefs.contrastDesc"), swatch: ["#FFFFFF", "#000000", "#0035B8"] },
 ];
 export const DARK_THEMES: { id: DarkThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
-  { id: "standard", label: "標準", desc: "落ち着いたグレー", swatch: ["#212429", "#F2F4F6", "#818CF8"] },
-  { id: "midnight", label: "ミッドナイト", desc: "青みの濃紺。暗い部屋向け", swatch: ["#111A2B", "#E6ECF5", "#6CB6FF"] },
-  { id: "contrast", label: "高コントラスト", desc: "黒地に白と黄", swatch: ["#000000", "#FFFFFF", "#FFD400"] },
+  { id: "standard", label: tr("uiPrefs.standardLabel"), desc: tr("uiPrefs.standardDesc2"), swatch: ["#212429", "#F2F4F6", "#818CF8"] },
+  { id: "midnight", label: tr("uiPrefs.midnightLabel"), desc: tr("uiPrefs.midnightDesc"), swatch: ["#111A2B", "#E6ECF5", "#6CB6FF"] },
+  { id: "contrast", label: tr("uiPrefs.contrastLabel"), desc: tr("uiPrefs.contrastDesc2"), swatch: ["#000000", "#FFFFFF", "#FFD400"] },
 ];
 
 /** フォント（Windows に入っているものを先に、無ければ同系統に落ちる）。 */
 export const FONTS: { id: FontId; label: string; stack: string }[] = [
-  { id: "noto", label: "Noto Sans JP（標準）", stack: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif' },
-  { id: "yugothic", label: "游ゴシック", stack: '"Yu Gothic UI", "Yu Gothic", YuGothic, "Hiragino Sans", sans-serif' },
-  { id: "meiryo", label: "メイリオ", stack: 'Meiryo, "Meiryo UI", "Hiragino Sans", sans-serif' },
-  { id: "bizud", label: "BIZ UDPゴシック（読みやすさ重視）", stack: '"BIZ UDPGothic", "BIZ UDGothic", "Yu Gothic UI", sans-serif' },
-  { id: "mincho", label: "游明朝", stack: '"Yu Mincho", YuMincho, "Hiragino Mincho ProN", serif' },
-  { id: "bizudMincho", label: "BIZ UDP明朝", stack: '"BIZ UDPMincho", "BIZ UDMincho", "Yu Mincho", serif' },
+  { id: "noto", label: tr("uiPrefs.notoLabel"), stack: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif' },
+  { id: "yugothic", label: tr("uiPrefs.yugothicLabel"), stack: '"Yu Gothic UI", "Yu Gothic", YuGothic, "Hiragino Sans", sans-serif' },
+  { id: "meiryo", label: tr("uiPrefs.meiryoLabel"), stack: 'Meiryo, "Meiryo UI", "Hiragino Sans", sans-serif' },
+  { id: "bizud", label: tr("uiPrefs.bizudLabel"), stack: '"BIZ UDPGothic", "BIZ UDGothic", "Yu Gothic UI", sans-serif' },
+  { id: "mincho", label: tr("uiPrefs.minchoLabel"), stack: '"Yu Mincho", YuMincho, "Hiragino Mincho ProN", serif' },
+  { id: "bizudMincho", label: tr("uiPrefs.bizudMinchoLabel"), stack: '"BIZ UDPMincho", "BIZ UDMincho", "Yu Mincho", serif' },
 ];
 
 const KEY = "desktop-asr.uiPrefs";

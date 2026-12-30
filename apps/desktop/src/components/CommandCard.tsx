@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import styles from "./CommandCard.module.css";
+import { tr } from "../i18n.ts";
 
 export interface CommandCardProps {
   icon: LucideIcon;
@@ -33,7 +34,7 @@ export function CommandCard({ icon: Icon, text, label = text, tip, pressed, disa
 
 export function CommandCards({ children }: { children: ReactNode }) {
   return (
-    <div className={styles.cards} role="group" aria-label="操作">
+    <div className={styles.cards} role="group" aria-label={tr("common.actions")}>
       {children}
     </div>
   );

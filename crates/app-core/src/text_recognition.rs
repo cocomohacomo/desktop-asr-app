@@ -13,6 +13,7 @@
 //! - 分けた発話の話者は、文字の再認識がすべて済んでから声で判定する（`speaker_check`）。
 //! - 待つ間に利用者が直した・元に戻した発話の結果は捨てる。空の結果・失敗では元の文字を残す。
 
+use messages::tr;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -497,7 +498,7 @@ impl Core {
         (first && self.recognition.audio.is_some()).then(|| CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "editedTextKept".into(),
-            message: "手で直したチャンクの文字は残し、直していないチャンクだけを認識し直します。残した文字も認識し直すときは、選んで「再認識」を使います。".into(),
+            message: tr!("appTextRecognition.keptNotice").into(),
         })
     }
 
@@ -555,7 +556,7 @@ impl Core {
             .flatten();
         let mut sides: Option<[Arc<Segment>; 2]> = None;
         let mut merged = None;
-        let mut outcome = self.edit(base, "段落をつなげる", |doc, ids| {
+        let mut outcome = self.edit(base, tr!("appTextRecognition.joinParagraph"), |doc, ids| {
             let targets = segments
                 .iter()
                 .map(segment_id)
@@ -662,7 +663,7 @@ impl Core {
         };
         self.edit_asking(
             base,
-            "チャンク境界の変更・再認識",
+            tr!("appTextRecognition.moveChunkBoundary"),
             false,
             |doc, _| {
                 let min_len = u64::from(doc.sample_rate().hertz()) * MIN_MILLISECONDS / 1000;
@@ -676,7 +677,7 @@ impl Core {
     pub(crate) fn join_into_chunk(&mut self, base: u64, segments: &[Id16]) -> Outcome {
         self.edit_asking(
             base,
-            "1つのチャンクに結合・再認識",
+            tr!("appTextRecognition.joinIntoChunk"),
             false,
             |doc, ids| {
                 let targets = segments
@@ -691,26 +692,31 @@ impl Core {
 
     /// 発話を 1 つに結合する。Chunk の境目が残れば、Chunk も 1 つにして再認識の順番に並べる。
     pub(crate) fn merge_with_chunks(&mut self, base: u64, segments: &[Id16]) -> Outcome {
-        self.edit_asking(base, "発話結合", false, |doc, ids| {
-            let targets = segments
-                .iter()
-                .map(segment_id)
-                .collect::<DomainResult<Vec<_>>>()?;
-            let (document, joined) = structure::merge_with_chunks(doc, &targets, ids)?;
-            Ok((document, joined.into_iter().collect()))
-        })
+        self.edit_asking(
+            base,
+            tr!("appTextRecognition.mergeWithChunks"),
+            false,
+            |doc, ids| {
+                let targets = segments
+                    .iter()
+                    .map(segment_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                let (document, joined) = structure::merge_with_chunks(doc, &targets, ids)?;
+                Ok((document, joined.into_iter().collect()))
+            },
+        )
     }
 
     /// 本文で選んだ範囲を 1 つの Chunk に切り出し、再認識の順番に並べる。
     pub(crate) fn extract_chunk(&mut self, base: u64, from: &TextPos, to: &TextPos) -> Outcome {
         if self.recognition.audio.is_none() && self.recording.is_none() {
-            let message = "再認識する音声がありません。";
+            let message = tr!("appTextRecognition.extractChunk");
             return crate::core::reject(RejectCode::FeatureUnavailable, message);
         }
         let mut estimated = false;
         let outcome = self.edit_asking(
             base,
-            "1つのチャンクに切り出し・再認識",
+            tr!("appTextRecognition.extractChunk2"),
             true,
             |doc, ids| {
                 let (document, chosen, guessed) =
@@ -755,8 +761,7 @@ impl Core {
             outcome.1.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "boundaryNotRecognized".into(),
-                message: "音声認識を使えないため、区切りだけを変えました。文字は前のままです。"
-                    .into(),
+                message: tr!("appTextRecognition.editAsking").into(),
             });
             return outcome;
         }
@@ -789,7 +794,7 @@ impl Core {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
                 return Err(CommandResult::rejected(
                     RejectCode::FeatureUnavailable,
-                    format!("音声認識を使えません: {reason}"),
+                    tr!("appTextRecognition.rerecognizeSelection", reason = reason),
                 ));
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
@@ -797,19 +802,19 @@ impl Core {
         if self.recognition.job.is_some() || self.recording.is_some() || self.saving_trim() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "録音中・認識中は再認識できません。終わってからやり直してください。",
+                tr!("appTextRecognition.rerecognizeSelection2"),
             ));
         }
         let Some(audio) = &self.recognition.audio else {
             return Err(CommandResult::rejected(
                 RejectCode::FeatureUnavailable,
-                "再認識する音声がありません。",
+                tr!("appTextRecognition.extractChunk"),
             ));
         };
         if base != self.revision() {
             return Err(CommandResult::rejected(
                 RejectCode::StaleRevision,
-                "文書が更新されています。最新の状態で操作し直してください。",
+                tr!("appTextRecognition.rerecognizeSelection3"),
             ));
         }
         let invalid =
@@ -825,7 +830,7 @@ impl Core {
         ) else {
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,
-                "再認識する発話がありません。",
+                tr!("appTextRecognition.rerecognizeSelection4"),
             ));
         };
         let mut rest = VecDeque::new();
@@ -860,7 +865,7 @@ impl Core {
             self.recognition.text.selection = None;
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,
-                "再認識する文字を選んでください。",
+                tr!("appTextRecognition.rerecognizeSelection5"),
             ));
         };
         events.push(self.status_event());
@@ -899,7 +904,10 @@ impl Core {
     /// 選んだ範囲の続きを始められなかった（認識器が使えなくなった）。元の文字を残して終える。
     pub(crate) fn abandon_selection(&mut self) -> Vec<CoreEvent> {
         match self.recognition.text.selection.take() {
-            Some(_) => self.text_recognition_failed(true, Some("音声認識を使えません".into())),
+            Some(_) => self.text_recognition_failed(
+                true,
+                Some(tr!("appTextRecognition.abandonSelection").into()),
+            ),
             None => Vec::new(),
         }
     }
@@ -1020,7 +1028,12 @@ impl Core {
         let mut events = vec![self.status_event()];
         let changed = !done.is_empty();
         if changed {
-            events.extend(self.commit_text_results(Some("選択範囲の再認識"), &done));
+            events.extend(
+                self.commit_text_results(
+                    Some(tr!("appTextRecognition.finishTextRecognition")),
+                    &done,
+                ),
+            );
         } else {
             events.push(self.refresh_view());
         }
@@ -1028,9 +1041,9 @@ impl Core {
             level: NoticeLevel::Info,
             code: "reRecognitionDone".into(),
             message: if changed {
-                "選んだ範囲を再認識しました。元に戻すと再認識前に戻ります。"
+                tr!("appTextRecognition.finishTextRecognition2")
             } else {
-                "選んだ範囲を再認識しました。文字は変わりませんでした。"
+                tr!("appTextRecognition.finishTextRecognition3")
             }
             .into(),
         });
@@ -1042,22 +1055,30 @@ impl Core {
         selecting: bool,
         error: Option<String>,
     ) -> Vec<CoreEvent> {
-        let kept = "元の文字を残しています。";
+        let kept = tr!("appTextRecognition.textRecognitionFailed");
         let (level, code, message) = match error {
             None => (
                 NoticeLevel::Info,
                 "reRecognitionCancelled",
-                format!("再認識を取り消しました。{kept}"),
+                tr!("appTextRecognition.textRecognitionFailed2", kept = kept),
             ),
             Some(message) if selecting => (
                 NoticeLevel::Error,
                 "reRecognitionFailed",
-                format!("再認識が失敗しました: {message}。{kept}"),
+                tr!(
+                    "appTextRecognition.textRecognitionFailed3",
+                    message = message,
+                    kept = kept
+                ),
             ),
             Some(message) => (
                 NoticeLevel::Warning,
                 "splitRecognitionFailed",
-                format!("区切りを変えた発話を認識し直せませんでした: {message}。{kept}"),
+                tr!(
+                    "appTextRecognition.textRecognitionFailed4",
+                    message = message,
+                    kept = kept
+                ),
             ),
         };
         vec![
@@ -1139,7 +1160,7 @@ impl Core {
                 Some(label) => core.record(label, change),
                 // 利用者の操作ではないので、やり直しを消さない。
                 None if !amended && !change.is_empty() => {
-                    let label = "分けた発話の再認識";
+                    let label = tr!("appTextRecognition.commitTextResults");
                     core.history
                         .record_result(label, change, Vec::new(), results);
                 }

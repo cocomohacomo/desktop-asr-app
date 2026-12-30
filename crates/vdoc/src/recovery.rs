@@ -7,6 +7,7 @@
 //!   別名（`<名前> (復旧).vdoc`）にするだけで、元の .vdoc を上書きしない。
 //! - 自動では消さない。消すのは利用者が確かめて選んだときだけ（[`discard_leftover`]）。
 
+use messages::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -44,7 +45,7 @@ fn check_leftover(temp: &Path) -> VdocResult<()> {
     if ok {
         Ok(())
     } else {
-        fail(VdocErrorKind::Unsafe, "保存の一時ファイルではありません。")
+        fail(VdocErrorKind::Unsafe, tr!("vdocRecovery.checkLeftover"))
     }
 }
 
@@ -66,13 +67,14 @@ pub fn recover_leftover(temp: &Path, target: &Path) -> VdocResult<PathBuf> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("project");
-    let recovered = unused_name(dir, stem, " (復旧)");
-    fs::rename(temp, &recovered).map_err(|e| VdocError::io("復旧用の名前にできません", &e))?;
+    let recovered = unused_name(dir, stem, tr!("vdocRecovery.recoverLeftover"));
+    fs::rename(temp, &recovered)
+        .map_err(|e| VdocError::io(tr!("vdocRecovery.recoverLeftover2"), &e))?;
     Ok(recovered)
 }
 
 /// 利用者が選んだ一時ファイルを消す。
 pub fn discard_leftover(temp: &Path) -> VdocResult<()> {
     check_leftover(temp)?;
-    fs::remove_file(temp).map_err(|e| VdocError::io("一時ファイルを消せません", &e))
+    fs::remove_file(temp).map_err(|e| VdocError::io(tr!("vdocRecovery.discardLeftover"), &e))
 }

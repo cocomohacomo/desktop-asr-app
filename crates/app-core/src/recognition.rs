@@ -11,6 +11,7 @@
 //! - Job を取り消した後に届いたイベントは反映しない（世代の無効化）。
 
 use audio::AudioSource;
+use messages::tr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ pub trait Recognizer: Send + Sync {
     /// （止めた文字起こしの続きで、音声の途中から渡すとき）。
     fn new_session_at(&self, seconds: f64) -> Result<(), String> {
         if seconds > 0.0 {
-            return Err("この認識器は音声の途中からの認識に対応していません。".into());
+            return Err(tr!("appRecognition.newSessionAt").into());
         }
         self.new_session()
     }
@@ -93,7 +94,7 @@ pub trait Recognizer: Send + Sync {
     /// エンジンの準備が終わるまで待つことがあるので、アクターのスレッドからは呼ばない。
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
         let _ = terms;
-        Err("この認識器はホットワードに対応していません。".into())
+        Err(tr!("appRecognition.setHotwords").into())
     }
     /// `EventPump` の配送待ち統計。Mock 等では未提供でもよい。
     fn delivery_stats(&self) -> Option<FeedStats> {
@@ -106,12 +107,12 @@ pub trait Recognizer: Send + Sync {
     /// 声紋をパスフレーズで封印したファイルに書き出す（声紋のバックアップ）。
     fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
         let _ = (path, passphrase);
-        Err("この認識器は声紋のバックアップに対応していません。".into())
+        Err(tr!("appRecognition.exportVoiceprints").into())
     }
     /// パスフレーズで封印した声紋を取り込み、声紋ストアへ書く（置き換え）。
     fn import_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
         let _ = (path, passphrase);
-        Err("この認識器は声紋のバックアップに対応していません。".into())
+        Err(tr!("appRecognition.exportVoiceprints").into())
     }
 }
 
@@ -360,7 +361,9 @@ pub struct RecognitionState {
 }
 
 /// Web会議のマイクの話者に付ける名前。
-const MICROPHONE_NAME: &str = "マイク";
+fn microphone_name() -> &'static str {
+    tr!("appRecognition.microphoneName")
+}
 
 impl RecognitionState {
     pub(crate) fn speaker_of(&self, label: &str) -> Option<SpeakerId> {
@@ -399,7 +402,7 @@ impl RecognitionState {
 impl Default for RecognitionState {
     fn default() -> Self {
         Self {
-            engine: EngineAvailability::Unavailable("ASRライブラリが設定されていません。".into()),
+            engine: EngineAvailability::Unavailable(tr!("appRecognition.default").into()),
             audio: None,
             audio_input_mode: None,
             audio_meeting: false,
@@ -664,7 +667,7 @@ impl Core {
             return (
                 CommandResult::rejected(
                     RejectCode::FeatureUnavailable,
-                    "音声のサンプルレートが不正です。",
+                    tr!("appRecognition.importAudio"),
                 ),
                 Vec::new(),
             );
@@ -683,7 +686,7 @@ impl Core {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
                 return Err(CommandResult::rejected(
                     RejectCode::FeatureUnavailable,
-                    format!("音声認識を使えません: {reason}"),
+                    tr!("appRecognition.startRecognition", reason = reason),
                 ));
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
@@ -691,7 +694,7 @@ impl Core {
         if self.recognition.job.is_some() || self.recording.is_some() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "録音中・認識中です。",
+                tr!("appRecognition.startRecognition2"),
             ));
         }
         if let Some(rejection) = self.trim_rejection() {
@@ -700,7 +703,7 @@ impl Core {
         let Some(audio) = &self.recognition.audio else {
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,
-                "認識する音声がありません。先に音声を取り込んでください。",
+                tr!("appRecognition.startRecognition3"),
             ));
         };
         let input = if self.document().segments().is_empty() {
@@ -714,7 +717,7 @@ impl Core {
             // 認識済みの区間をやり直すのは Chunk 単位の再認識（P3-02）で行う。
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "この音声は認識済みです。やり直す区間を選んで再認識してください。",
+                tr!("appRecognition.startRecognition4"),
             ));
         };
         self.recognition.forget_session_speakers();
@@ -826,7 +829,7 @@ impl Core {
             _ => (
                 CommandResult::rejected(
                     RejectCode::NoTargetSegment,
-                    "対象の処理は実行中ではありません。",
+                    tr!("appRecognition.cancelJob"),
                 ),
                 Vec::new(),
             ),
@@ -854,9 +857,9 @@ impl Core {
                 level: NoticeLevel::Info,
                 code: "recognitionStopped".into(),
                 message: if self.document().segments().is_empty() {
-                    "文字起こしを停止しました。もう一度始めると、最初から文字起こしします。"
+                    tr!("appRecognition.finishJob")
                 } else {
-                    "文字起こしを停止しました。ここまでの文字は残ります。もう一度始めると、続きから文字起こしします。"
+                    tr!("appRecognition.finishJob2")
                 }
                 .into(),
             });
@@ -865,7 +868,7 @@ impl Core {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "asrFailed".into(),
-                message: format!("音声認識が失敗しました: {message}"),
+                message: tr!("appRecognition.finishJob3", message = message),
             });
         }
         events
@@ -885,9 +888,9 @@ impl Core {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrInitWarnings".into(),
-                        message: format!(
-                            "音声認識の一部の機能が無効です: {}",
-                            info.init_warnings.join("; ")
+                        message: tr!(
+                            "appRecognition.applyDeliveryInner",
+                            join = info.init_warnings.join("; ")
                         ),
                     });
                 }
@@ -921,12 +924,16 @@ impl Core {
             level: NoticeLevel::Warning,
             code: "asrInputLost".into(),
             message: if self.recognition.whole_file {
-                format!(
-                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。その区間は文字になっていません。範囲を指定して再認識してください。"
+                tr!(
+                    "appRecognition.asrInputLost",
+                    seconds = format_args!("{:.1}", seconds),
+                    reason = reason
                 )
             } else {
-                format!(
-                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
+                tr!(
+                    "appRecognition.asrInputLost2",
+                    seconds = format_args!("{:.1}", seconds),
+                    reason = reason
                 )
             },
         }
@@ -1014,7 +1021,7 @@ impl Core {
     pub(crate) fn microphone_speaker(&self) -> Option<SpeakerId> {
         self.recognition.speaker_of(MICROPHONE_SPEAKER).or_else(|| {
             let mut speakers = self.speakers().iter();
-            speakers.find(|s| s.name == MICROPHONE_NAME).map(|s| s.id)
+            speakers.find(|s| s.name == microphone_name()).map(|s| s.id)
         })
     }
 
@@ -1050,9 +1057,9 @@ impl Core {
             self.recognition.session_labels.push(label.to_owned());
         }
         let name = match name {
-            _ if microphone => MICROPHONE_NAME.to_owned(),
+            _ if microphone => microphone_name().to_owned(),
             Some(name) => name.to_owned(),
-            None => format!("話者{number}"),
+            None => tr!("appRecognition.speakerFor", number = number),
         };
         self.add_speaker(SpeakerEntry {
             id,
@@ -1091,6 +1098,7 @@ impl Core {
         self.recognition.lanes.insert(event.channel, padded.end().0);
     }
 
+    #[allow(clippy::too_many_lines)] // 文言の引数を改行して書く分だけ長い
     fn apply_final(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
         if self.current_job().is_none() {
             return Vec::new();
@@ -1131,7 +1139,7 @@ impl Core {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "asrFinalNoTime".into(),
-                message: "時間範囲を決められない認識結果を反映しませんでした。".into(),
+                message: tr!("appRecognition.applyFinal").into(),
             });
             return events;
         };
@@ -1161,7 +1169,7 @@ impl Core {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrFinalRejected".into(),
-                        message: format!("認識結果を反映できませんでした: {}", e.message),
+                        message: tr!("appRecognition.applyFinal2", message = e.message),
                     });
                     return events;
                 }
@@ -1182,9 +1190,10 @@ impl Core {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrLostHead".into(),
-                        message: format!(
-                            "発話の始めの {:.1} 秒を文字にできませんでした（{:.0} 秒付近）。必要なら範囲を指定して再認識してください。",
-                            event.lost_head_sec, event.speech_t0
+                        message: tr!(
+                            "appRecognition.applyFinal3",
+                            lost_head_sec = format_args!("{:.1}", event.lost_head_sec),
+                            speech_t0 = format_args!("{:.0}", event.speech_t0)
                         ),
                     });
                 }
@@ -1192,7 +1201,7 @@ impl Core {
             Err(e) => events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "asrFinalRejected".into(),
-                message: format!("認識結果を反映できませんでした: {}", e.message),
+                message: tr!("appRecognition.applyFinal2", message = e.message),
             }),
         }
         events

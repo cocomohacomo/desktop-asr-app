@@ -6,11 +6,14 @@
 
 use contract::{CommandResult, RejectCode, SamplePos, SampleSpan, TrimView, TrimmedText};
 use domain::{SampleRange, trim};
+use messages::tr;
 
 use crate::core::{Core, Outcome, reject};
 use crate::speakers::SpeakerOp;
 
-const TRIM_PENDING: &str = "音声の前後の切り取りがまだ保存されていません。先に保存してください（保存すると、切り取った音声は戻せません）。";
+fn trim_pending() -> &'static str {
+    tr!("appTrim.trimPending")
+}
 
 impl Core {
     /// 保存すると切り取る、残す範囲。
@@ -30,7 +33,7 @@ impl Core {
     /// 切り取りを保存していないので、今の音声の全体を使う操作は断る。
     pub(crate) fn trim_rejection(&self) -> Option<CommandResult> {
         let pending = self.trim.is_some();
-        pending.then(|| CommandResult::rejected(RejectCode::UnsavedChanges, TRIM_PENDING))
+        pending.then(|| CommandResult::rejected(RejectCode::UnsavedChanges, trim_pending()))
     }
 
     /// 切り取った音声を保存している（時刻が変わるので、認識を始めない）。
@@ -55,13 +58,10 @@ impl Core {
             return (rejection, Vec::new());
         }
         if self.listening() {
-            return reject(
-                RejectCode::Locked,
-                "録音中・認識中は音声を切り取れません。終わってからやり直してください。",
-            );
+            return reject(RejectCode::Locked, tr!("appTrim.trimAudio"));
         }
         let Some(audio) = &self.recognition.audio else {
-            return reject(RejectCode::FeatureUnavailable, "切り取る音声がありません。");
+            return reject(RejectCode::FeatureUnavailable, tr!("appTrim.trimAudio2"));
         };
         let after = match keep {
             None => None,
@@ -69,10 +69,7 @@ impl Core {
                 let shortest = u64::from(audio.sample_rate / 2).max(1);
                 let range = SampleRange::new(start.0, end.0.min(audio.frames));
                 let Some(range) = range.filter(|r| r.len() >= shortest) else {
-                    return reject(
-                        RejectCode::NoValidTime,
-                        "残す音声が短すぎます。0.5 秒以上残してください。",
-                    );
+                    return reject(RejectCode::NoValidTime, tr!("appTrim.trimAudio3"));
                 };
                 (range.len() < audio.frames).then_some(range)
             }
@@ -82,9 +79,9 @@ impl Core {
             return (CommandResult::Accepted, Vec::new());
         }
         let label = if after.is_some() {
-            "前後の切り取り"
+            tr!("appTrim.trimAudio4")
         } else {
-            "切り取りをやめる"
+            tr!("appTrim.trimAudio5")
         };
         self.record_speaker_ops(label, SpeakerOp::Trimmed { before, after })
     }

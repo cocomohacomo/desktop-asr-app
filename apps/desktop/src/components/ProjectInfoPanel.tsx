@@ -20,6 +20,7 @@ import { AliasInput } from "./AliasInput.tsx";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./ProjectInfoPanel.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ProjectInfoPanelProps {
   metadata: ProjectMetadataView;
@@ -161,34 +162,34 @@ export function ProjectInfoPanel({
           {error ?? problem}
         </p>
       )}
-      {readOnly && <p className={styles.hint}>読み取り専用のため変更できません。</p>}
+      {readOnly && <p className={styles.hint}>{tr("projectInfoPanel.text")}</p>}
 
-      <section className={styles.section} aria-label="基本情報">
-        <h3 className={styles.heading}>基本情報</h3>
+      <section className={styles.section} aria-label={tr("projectInfoPanel.label")}>
+        <h3 className={styles.heading}>{tr("projectInfoPanel.label")}</h3>
         <div className={styles.grid}>
           <div className={styles.full}>
             <LineField
-              label="題名"
+              label={tr("projectInfoPanel.label2")}
               value={draft.title}
-              placeholder="例: 12 月定例会議"
+              placeholder={tr("projectInfoPanel.placeholder")}
               disabled={readOnly}
               onChange={(v) => set("title", v)}
             />
           </div>
           <LineField
-            label="作成者・担当者"
+            label={tr("projectInfoPanel.label3")}
             value={draft.author}
             disabled={readOnly}
             onChange={(v) => set("author", v)}
           />
           <label className={styles.field}>
-            <span className={styles.label}>録音開始時刻</span>
+            <span className={styles.label}>{tr("projectInfoPanel.text2")}</span>
             <span className={styles.inline}>
               <input
                 className={styles.input}
                 data-recorded-at=""
                 value={draft.recordedAt?.replace("T", " ") ?? ""}
-                placeholder="例: 2026-12-01 10:00"
+                placeholder={tr("projectInfoPanel.placeholder2")}
                 aria-describedby="recorded-at-hint"
                 disabled={readOnly}
                 maxLength={META_LINE_MAX + 20}
@@ -198,69 +199,69 @@ export function ProjectInfoPanel({
                 <Button
                   onClick={() => set("recordedAt", localTimestamp(new Date()))}
                 >
-                  今
+                  {tr("projectInfoPanel.text3")}
                 </Button>
               )}
             </span>
             {recordedClock(draft.recordedAt) === null && (
               <span id="recorded-at-hint" className={styles.hint}>
                 {draft.recordedAt?.trim()
-                  ? "時刻として読めません。「2026-12-01 10:00」のように、日付と時刻を入れてください。"
-                  : "入れると、タイムラインを実際の時刻（録音時刻）で表示できます。"}
+                  ? tr("projectInfoPanel.text4")
+                  : tr("projectInfoPanel.text5")}
               </span>
             )}
           </label>
           <LineField
-            label="場所"
+            label={tr("common.location")}
             value={draft.location}
             disabled={readOnly}
             onChange={(v) => set("location", v)}
           />
           <div className={styles.field}>
-            <span className={styles.label}>タグ</span>
+            <span className={styles.label}>{tr("projectInfoPanel.text6")}</span>
             {readOnly ? (
               <span className={styles.static}>{draft.tags.join("、") || "—"}</span>
             ) : (
               <AliasInput
                 value={draft.tags}
-                label="タグ"
-                placeholder="Enter で追加（例: 会議）"
+                label={tr("projectInfoPanel.text6")}
+                placeholder={tr("projectInfoPanel.placeholder3")}
                 onChange={(v) => set("tags", v)}
               />
             )}
           </div>
           <div className={`${styles.field} ${styles.full}`}>
-            <span className={styles.label}>参加者</span>
+            <span className={styles.label}>{tr("projectInfoPanel.text7")}</span>
             {readOnly ? (
               <span className={styles.static}>{draft.participants.join("、") || "—"}</span>
             ) : (
               <AliasInput
                 value={draft.participants}
-                label="参加者"
-                placeholder="Enter で追加"
+                label={tr("projectInfoPanel.text7")}
+                placeholder={tr("projectInfoPanel.placeholder4")}
                 onChange={(v) => set("participants", v)}
               />
             )}
           </div>
           <label className={`${styles.field} ${styles.full}`}>
-            <span className={styles.label}>説明</span>
+            <span className={styles.label}>{tr("projectInfoPanel.text8")}</span>
             <textarea
               className={styles.textarea}
               rows={3}
               value={draft.description ?? ""}
               disabled={readOnly}
               maxLength={META_TEXT_MAX + 100}
-              placeholder="概要・議題・注意点など"
+              placeholder={tr("projectInfoPanel.placeholder5")}
               onChange={(e) => set("description", e.target.value)}
             />
           </label>
         </div>
       </section>
 
-      <section className={styles.section} aria-label="ユーザー定義の項目">
-        <h3 className={styles.heading}>ユーザー定義の項目</h3>
+      <section className={styles.section} aria-label={tr("projectInfoPanel.label4")}>
+        <h3 className={styles.heading}>{tr("projectInfoPanel.label4")}</h3>
         <p className={styles.hint}>
-          案件番号・部署・機密区分など、自由に項目を足せます。使った項目名は登録され、次のプロジェクトで候補に出ます。
+          {tr("projectInfoPanel.text9")}
         </p>
         {draft.custom.length > 0 && (
           <ul className={styles.customs}>
@@ -269,8 +270,8 @@ export function ProjectInfoPanel({
                 <span className={styles.customHead}>
                   <input
                     className={styles.input}
-                    aria-label={`項目名 ${index + 1}`}
-                    placeholder="項目名"
+                    aria-label={tr("projectInfoPanel.label5", { index: index + 1 })}
+                    placeholder={tr("projectInfoPanel.placeholder6")}
                     value={field.key}
                     list="metadata-keys"
                     disabled={readOnly}
@@ -280,19 +281,19 @@ export function ProjectInfoPanel({
                     <>
                       <IconButton
                         icon={ArrowUp}
-                        label="上へ"
+                        label={tr("projectInfoPanel.label6")}
                         disabled={index === 0}
                         onClick={() => moveField(index, -1)}
                       />
                       <IconButton
                         icon={ArrowDown}
-                        label="下へ"
+                        label={tr("projectInfoPanel.label7")}
                         disabled={index === draft.custom.length - 1}
                         onClick={() => moveField(index, 1)}
                       />
                       <IconButton
                         icon={Trash2}
-                        label="項目を外す"
+                        label={tr("projectInfoPanel.label8")}
                         onClick={() =>
                           set(
                             "custom",
@@ -305,8 +306,8 @@ export function ProjectInfoPanel({
                 </span>
                 <input
                   className={styles.input}
-                  aria-label={`値 ${index + 1}`}
-                  placeholder="値"
+                  aria-label={tr("projectInfoPanel.label9", { index: index + 1 })}
+                  placeholder={tr("projectInfoPanel.placeholder7")}
                   value={field.value}
                   disabled={readOnly}
                   onChange={(e) => setField(index, { value: e.target.value })}
@@ -324,16 +325,16 @@ export function ProjectInfoPanel({
           <div className={styles.inline}>
             <Button onClick={() => set("custom", [...draft.custom, { key: "", value: "" }])}>
               <Plus size={14} aria-hidden="true" />
-              項目を追加
+              {tr("projectInfoPanel.text10")}
             </Button>
             {unused.length > 0 && (
-              <span className={styles.chips} aria-label="登録した項目名">
+              <span className={styles.chips} aria-label={tr("projectInfoPanel.label10")}>
                 {unused.slice(0, 12).map((k) => (
                   <span key={k} className={styles.chip}>
                     <button
                       type="button"
                       className={styles.chipAdd}
-                      title={`「${k}」を足す`}
+                      title={tr("projectInfoPanel.buttonTitle", { k })}
                       onClick={() => set("custom", [...draft.custom, { key: k, value: "" }])}
                     >
                       + {k}
@@ -341,7 +342,7 @@ export function ProjectInfoPanel({
                     <button
                       type="button"
                       className={styles.chipRemove}
-                      aria-label={`登録した項目名「${k}」を消す`}
+                      aria-label={tr("projectInfoPanel.buttonLabel", { k })}
                       onClick={() => setKeys(saveMetadataKeys(keys.filter((x) => x !== k)))}
                     >
                       ×
@@ -355,8 +356,8 @@ export function ProjectInfoPanel({
       </section>
 
       {facts.length > 0 && (
-        <section className={styles.section} aria-label="ファイルの情報">
-          <h3 className={styles.heading}>ファイルの情報（自動）</h3>
+        <section className={styles.section} aria-label={tr("projectInfoPanel.label11")}>
+          <h3 className={styles.heading}>{tr("projectInfoPanel.text11")}</h3>
           <dl className={styles.facts}>
             {facts.map((f) => (
               <div key={f.label} className={styles.fact}>

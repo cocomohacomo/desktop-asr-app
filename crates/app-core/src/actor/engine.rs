@@ -9,6 +9,7 @@
 //! - 録音中に増えた辞書の語は、エンジンを作り直すまでホットワードとして先に効かせる
 //!   （ライブラリは辞書ファイルを起動時に読む。作り直しは録音が止んでから）。
 
+use messages::tr;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -176,8 +177,9 @@ impl ActiveJournal {
                     self.signal.stop.store(true, Ordering::Release);
                     self.signal.finalize_on_stop.store(true, Ordering::Release);
                     Some((
-                        Delivery::Failed(AsrError::Load(format!(
-                            "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
+                        Delivery::Failed(AsrError::Load(tr!(
+                            "appActorEngine.recordDelivery",
+                            error = error
                         ))),
                         None,
                     ))
@@ -309,7 +311,7 @@ impl Actor {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Error,
                         code: "dictionaryNotWritten".into(),
-                        message: format!("辞書をエンジンへ渡せません: {e}"),
+                        message: tr!("appActorEngine.engineDictionary", e = e),
                     });
                 })
                 .ok()
@@ -424,7 +426,7 @@ impl Actor {
         let mut events = vec![CoreEvent::Notice {
             level: NoticeLevel::Error,
             code: "engineConfigFailed".into(),
-            message: format!("音声認識の設定を反映できません: {reason}"),
+            message: tr!("appActorEngine.engineFailed", reason = reason),
         }];
         if let (Some(good), Some(factory)) = (fallback, self.services.engines.clone()) {
             events.extend(self.replace_engine(factory.as_ref(), good));
@@ -557,7 +559,7 @@ impl Actor {
             });
         if let Err(e) = spawned {
             self.core
-                .hotwords_applied(version, Err(format!("ホットワードを反映できません: {e}")));
+                .hotwords_applied(version, Err(tr!("appActorEngine.applyHotwords", e = e)));
         }
     }
 

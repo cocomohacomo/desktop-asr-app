@@ -2,6 +2,7 @@ import type { SpeakerView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import { halfWidthDigits, newSpeakerName, speakerCandidates } from "../app/speakerRename.ts";
 import styles from "./SpeakerNameEditor.module.css";
+import { tr } from "../i18n.ts";
 
 export interface SpeakerNameEditorProps {
   initial: string;
@@ -45,9 +46,9 @@ export function SpeakerNameEditor({
     })),
     ...(known
       ? []
-      : [{ key: "new", label: `新しい話者「${created}」`, name: created, color: null }]),
+      : [{ key: "new", label: tr("speakerNameEditor.newLabel", { created }), name: created, color: null }]),
     ...(typed === "" && initial !== ""
-      ? [{ key: "none", label: "未割当にする", name: "", color: null }]
+      ? [{ key: "none", label: tr("speakerNameEditor.noneLabel"), name: "", color: null }]
       : []),
   ];
 
@@ -86,7 +87,7 @@ export function SpeakerNameEditor({
         value={value}
         inputMode={typing ? "text" : "none"}
         onPointerDown={() => setTyping(true)}
-        aria-label="話者名（Enter で確定、Esc で取り消し）"
+        aria-label={tr("speakerNameEditor.label")}
         aria-autocomplete="list"
         style={{ width: `${Math.max(4, [...value].length + 1.5)}em` }}
         onChange={(event) => {
@@ -129,7 +130,7 @@ export function SpeakerNameEditor({
       <span className={styles.sep} aria-hidden="true">
         {" : "}
       </span>
-      <span className={styles.list} role="listbox" aria-label="話者の候補">
+      <span className={styles.list} role="listbox" aria-label={tr("speakerNameEditor.label2")}>
         {options.map((option, index) => (
           <span
             key={option.key}
@@ -151,7 +152,7 @@ export function SpeakerNameEditor({
           </span>
         ))}
         <span className={styles.hint}>
-          Enter で確定 · 新しい名前も可 · 空欄で未割当 · Esc で取消
+          {tr("speakerNameEditor.text")}
         </span>
       </span>
     </span>

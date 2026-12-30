@@ -1,5 +1,6 @@
 //! 差分によるUndo/Redoの単位（16.29）。
 
+use messages::tr;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -233,17 +234,14 @@ impl DocumentChange {
             };
             let start = block_start(current, expected, start, start);
             let Some(actual) = current.get(start..start + expected.len()) else {
-                return Some(conflict("変更対象の発話が見つかりません。"));
+                return Some(conflict(tr!("editingChange.spliceInOrder")));
             };
             if let Some((_, e)) = actual
                 .iter()
                 .zip(expected)
                 .find(|(x, e)| !Arc::ptr_eq(x, e))
             {
-                return Some(conflict(format!(
-                    "変更対象の発話が別の操作で変更されています: {}",
-                    e.id()
-                )));
+                return Some(conflict(tr!("editingChange.spliceInOrder2", id = e.id())));
             }
             out.extend_from_slice(&current[pos..start]);
             out.extend(replacement.iter().cloned());
@@ -270,24 +268,21 @@ impl DocumentChange {
                 Some(anchor) => match segments.iter().position(|s| s.id() == anchor) {
                     Some(i) => i + 1,
                     None => {
-                        return conflict(format!("位置決めに使う発話が見つかりません: {anchor}"));
+                        return conflict(tr!("editingChange.spliceBySearch", anchor = anchor));
                     }
                 },
                 None => 0,
             };
             let start = block_start(&segments, expected, start, 0);
             let Some(actual) = segments.get(start..start + expected.len()) else {
-                return conflict("変更対象の発話が見つかりません。");
+                return conflict(tr!("editingChange.spliceInOrder"));
             };
             if let Some((_, e)) = actual
                 .iter()
                 .zip(expected)
                 .find(|(x, e)| !Arc::ptr_eq(x, e))
             {
-                return conflict(format!(
-                    "変更対象の発話が別の操作で変更されています: {}",
-                    e.id()
-                ));
+                return conflict(tr!("editingChange.spliceInOrder2", id = e.id()));
             }
             segments.splice(start..start + expected.len(), replacement.iter().cloned());
         }
@@ -307,7 +302,7 @@ impl DocumentChange {
         };
         let present: HashSet<&Chunk> = current.chunks().iter().collect();
         if chunks_expected.iter().any(|c| !present.contains(c)) {
-            return conflict("変更対象のチャンクが別の操作で変更されています。");
+            return conflict(tr!("editingChange.finishApply"));
         }
         let expected: HashSet<&Chunk> = chunks_expected.iter().collect();
         let mut chunks: Vec<Chunk> = current
@@ -333,12 +328,9 @@ impl DocumentChange {
                 .collect()
         };
 
-        current.with_parts(chunks, segments, lineage).or_else(|e| {
-            conflict(format!(
-                "適用後の文書が不変条件を満たしません: {}",
-                e.message
-            ))
-        })
+        current
+            .with_parts(chunks, segments, lineage)
+            .or_else(|e| conflict(tr!("editingChange.lineagerecord", message = e.message)))
     }
 }
 

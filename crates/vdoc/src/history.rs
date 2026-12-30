@@ -10,6 +10,7 @@
 //! - 過去の Revision へ戻しても新しい Revision は作らない。戻した Revision が次の保存の
 //!   親になる（16.4）。中身が親と同じ保存では Revision を増やさない。
 
+use messages::tr;
 use std::collections::{BTreeMap, HashSet};
 
 use domain::Id16;
@@ -141,37 +142,46 @@ pub(crate) fn from_file(
     blob_listed: impl Fn(&str) -> bool,
 ) -> VdocResult<History> {
     if file.revisions.len() > max {
-        return fail(VdocErrorKind::Unsafe, "保存履歴が多すぎます。");
+        return fail(VdocErrorKind::Unsafe, tr!("vdocHistory.fromFile"));
     }
     let expected: HashSet<&str> = DOCUMENT_FILES.into_iter().collect();
     let mut seen = HashSet::new();
     let mut revisions = Vec::with_capacity(file.revisions.len());
     for dto in &file.revisions {
         let Some(id) = Id16::parse(&dto.id) else {
-            return reference(format!("保存履歴の ID が不正です: {:?}", dto.id));
+            return reference(tr!(
+                "vdocHistory.fromFile2",
+                id = format_args!("{:?}", dto.id)
+            ));
         };
         if !seen.insert(id) {
-            return reference(format!("保存履歴の ID が重複しています: {id}"));
+            return reference(tr!("vdocHistory.fromFile3", id = id));
         }
         // 親は一覧の前にあること（循環しない）。
         let parent = match &dto.parent {
             None => None,
             Some(p) => match Id16::parse(p).filter(|p| *p != id && seen.contains(p)) {
                 Some(p) => Some(p),
-                None => return reference(format!("保存履歴 {id} の親 {p:?} がありません。")),
+                None => {
+                    return reference(tr!(
+                        "vdocHistory.fromFile4",
+                        id = id,
+                        p = format_args!("{:?}", p)
+                    ));
+                }
             },
         };
         let keys: HashSet<&str> = dto.files.keys().map(String::as_str).collect();
         if keys != expected {
-            return reference(format!("保存履歴 {id} のファイルの一覧が不正です。"));
+            return reference(tr!("vdocHistory.fromFile5", id = id));
         }
         for sha in dto.files.values() {
             if !is_sha256(sha) || !blob_listed(sha) {
-                return reference(format!("保存履歴 {id} の中身 {sha} がありません。"));
+                return reference(tr!("vdocHistory.fromFile6", id = id, sha = sha));
             }
         }
         if dto.changed.iter().any(|c| !expected.contains(c.as_str())) {
-            return reference(format!("保存履歴 {id} の変更の記録が不正です。"));
+            return reference(tr!("vdocHistory.fromFile7", id = id));
         }
         revisions.push(Revision {
             id,
@@ -189,7 +199,7 @@ pub(crate) fn from_file(
         None => None,
         Some(c) => match Id16::parse(c).filter(|c| seen.contains(c)) {
             Some(c) => Some(c),
-            None => return reference(format!("今の保存履歴 {c:?} がありません。")),
+            None => return reference(tr!("vdocHistory.fromFile8", c = format_args!("{:?}", c))),
         },
     };
     Ok(History { revisions, current })

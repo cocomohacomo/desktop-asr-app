@@ -7,6 +7,7 @@
 //!   読み取り専用にする（経過時間だけでは解除しない）。
 //! - 手放すときは、中身が自分の実行のものであることを確かめてから消す。
 
+use messages::tr;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -79,14 +80,10 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
             Err(e) => return Acquired::Unwritable(e.to_string()),
         }
         let Some(bytes) = std::fs::read(&path).ok() else {
-            return Acquired::ReadOnly(
-                "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
-            );
+            return Acquired::ReadOnly(tr!("appLock.acquire").into());
         };
         let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
-            return Acquired::ReadOnly(
-                "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
-            );
+            return Acquired::ReadOnly(tr!("appLock.acquire").into());
         };
         if owner.instance == me.instance
             && owner.pid == me.pid
@@ -96,10 +93,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
             return Acquired::Owned(path);
         }
         if owner.host != me.host {
-            return Acquired::ReadOnly(format!(
-                "{} が編集中のため、読み取り専用で開きました。",
-                owner.describe()
-            ));
+            return Acquired::ReadOnly(tr!("appLock.acquire2", describe = owner.describe()));
         }
         match owner_process_alive(&owner) {
             Some(false) => {
@@ -111,15 +105,12 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
                 }
             }
             Some(true) => {
-                return Acquired::ReadOnly(format!(
-                    "この PC の別のアプリ（{}）が編集中のため、読み取り専用で開きました。",
-                    owner.user
-                ));
+                return Acquired::ReadOnly(tr!("appLock.acquire3", user = owner.user));
             }
             None => break,
         }
     }
-    Acquired::ReadOnly("編集ロックの状態を確かめられないため、読み取り専用で開きました。".into())
+    Acquired::ReadOnly(tr!("appLock.acquire4").into())
 }
 
 /// 他の実行が編集中か（ロックファイルを読むだけで、取りも消しもしない）。編集中なら誰かを返す。
@@ -127,7 +118,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
 pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     let bytes = std::fs::read(lock_path(vdoc)).ok()?;
     let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
-        return Some("所有者の分からない編集ロックがあります".into());
+        return Some(tr!("appLock.heldByOther").into());
     };
     if owner.instance == me.instance
         && owner.pid == me.pid
@@ -139,7 +130,7 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     if owner.host == me.host && owner_process_alive(&owner) == Some(false) {
         return None;
     }
-    Some(format!("{} が編集中です", owner.describe()))
+    Some(tr!("appLock.heldByOther2", describe = owner.describe()))
 }
 
 /// Serialize stale-lock deletion. Claims carry process identity so a crashed

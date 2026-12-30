@@ -10,6 +10,7 @@ import {
 } from "./editorState.ts";
 import { FADE_AFTER_MS } from "./noticeQueue.ts";
 import styles from "./MainEditor.module.css";
+import { tr } from "../i18n.ts";
 
 /** 保存の状態が変わるたびに、本文の上に出す案内を決める。 */
 export function useSaveBanner(status: StatusView | null) {
@@ -74,7 +75,7 @@ export function SaveBannerView({
             : SAVE_BANNER_TEXT.savedTitle}
         </span>
         <span className={styles.bannerSpacer} />
-        <Button onClick={onClose}>閉じる</Button>
+        <Button onClick={onClose}>{tr("common.close")}</Button>
       </span>
       <span>
         {failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}

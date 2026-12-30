@@ -14,6 +14,7 @@
 //!
 //! 投入するイベントは、コールバック外で有効な値（アプリ所有のコピー）であること。
 
+use messages::tr;
 use std::any::Any;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -384,7 +385,7 @@ impl<E: Send + 'static> EventPump<E> {
         });
         let worker_shared = Arc::clone(&shared);
         if FAIL_NEXT_SPAWN.with(|fail| fail.replace(false)) {
-            return Err(io::Error::other("試験で注入した失敗"));
+            return Err(io::Error::other(tr!("eventsPump.withLimits")));
         }
         let worker = thread::Builder::new()
             .name("event-pump".into())

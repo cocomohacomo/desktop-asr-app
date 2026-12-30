@@ -2,6 +2,7 @@
 //!
 //! ファイルを動かすのはアクター（`actor/rename.rs`）。ここは受け付けの判断だけ。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 
 use contract::{CommandResult, CoreEvent, RejectCode};
@@ -26,16 +27,16 @@ pub(crate) fn vdoc_file_name(name: &str) -> Result<String, CommandResult> {
         _ => name,
     };
     if stem.is_empty() {
-        return Err(invalid("ファイル名を入れてください。"));
+        return Err(invalid(tr!("appRename.vdocFileName")));
     }
     if let Some(c) = stem
         .chars()
         .find(|c| c.is_control() || r#"\/:*?"<>|"#.contains(*c))
     {
         return Err(invalid(if c.is_control() {
-            "ファイル名に使えない文字（改行など）があります。".to_owned()
+            tr!("appRename.vdocFileName2").to_owned()
         } else {
-            format!("ファイル名に「{c}」は使えません。")
+            tr!("appRename.vdocFileName3", c = c)
         }));
     }
     let device = stem
@@ -53,12 +54,10 @@ pub(crate) fn vdoc_file_name(name: &str) -> Result<String, CommandResult> {
         || numbered("COM")
         || numbered("LPT")
     {
-        return Err(invalid(format!(
-            "「{stem}」は Windows が使う名前なので、ファイル名にできません。"
-        )));
+        return Err(invalid(tr!("appRename.vdocFileName4", stem = stem)));
     }
     if stem.len() > MAX_BYTES {
-        return Err(invalid("ファイル名が長すぎます。短くしてください。"));
+        return Err(invalid(tr!("appRename.vdocFileName5")));
     }
     Ok(format!("{stem}{EXTENSION}"))
 }
@@ -75,7 +74,7 @@ impl Core {
         if self.recording().is_some() || self.recognition_busy() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "録音中・認識中はファイル名を変えられません。終わってから変えてください。",
+                tr!("appRename.renameTarget"),
             ));
         }
         Ok(Some(path.with_file_name(file_name)))

@@ -4,6 +4,7 @@
 //! 項目（名前と値の組、並び順を保つ）を持つ。題名は従来どおり `project.json` の `title`。
 //! 知らない項目は `extra` に残し、保存し直しても消さない。
 
+use messages::tr;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -82,8 +83,9 @@ fn text_ok(text: &str) -> bool {
 /// 題名の検査（無し・空でもよい）。
 pub fn check_title(title: Option<&str>) -> Result<(), String> {
     match title {
-        Some(t) if !line_ok(t) => Err(format!(
-            "題名は改行を含めず {MAX_META_LINE} 文字以内にしてください。"
+        Some(t) if !line_ok(t) => Err(tr!(
+            "vdocMetadata.checkTitle",
+            max_meta_line = MAX_META_LINE
         )),
         _ => Ok(()),
     }
@@ -92,57 +94,80 @@ pub fn check_title(title: Option<&str>) -> Result<(), String> {
 /// メタ情報の検査。理由は画面にそのまま出せる文。
 pub fn check_metadata(metadata: &ProjectMetadata) -> Result<(), String> {
     for (label, value) in [
-        ("作成者", &metadata.author),
-        ("録音開始時刻", &metadata.recorded_at),
-        ("場所", &metadata.location),
+        (tr!("vdocMetadata.checkMetadata"), &metadata.author),
+        (tr!("vdocMetadata.checkMetadata2"), &metadata.recorded_at),
+        (tr!("vdocMetadata.checkMetadata3"), &metadata.location),
     ] {
         if let Some(v) = value
             && !line_ok(v)
         {
-            return Err(format!(
-                "{label}は改行を含めず {MAX_META_LINE} 文字以内にしてください。"
+            return Err(tr!(
+                "vdocMetadata.checkMetadata4",
+                label = label,
+                max_meta_line = MAX_META_LINE
             ));
         }
     }
     if let Some(d) = &metadata.description
         && !text_ok(d)
     {
-        return Err(format!("説明は {MAX_META_TEXT} 文字以内にしてください。"));
+        return Err(tr!(
+            "vdocMetadata.checkMetadata5",
+            max_meta_text = MAX_META_TEXT
+        ));
     }
-    for (label, items) in [("参加者", &metadata.participants), ("タグ", &metadata.tags)] {
+    for (label, items) in [
+        (tr!("vdocMetadata.checkMetadata6"), &metadata.participants),
+        (tr!("vdocMetadata.checkMetadata7"), &metadata.tags),
+    ] {
         if items.len() > MAX_META_ITEMS {
-            return Err(format!("{label}は {MAX_META_ITEMS} 件までです。"));
+            return Err(tr!(
+                "vdocMetadata.checkMetadata8",
+                label = label,
+                max_meta_items = MAX_META_ITEMS
+            ));
         }
         let mut seen = HashSet::new();
         for item in items {
             if item.trim().is_empty() || !line_ok(item) {
-                return Err(format!(
-                    "{label}は空にせず、改行を含めず {MAX_META_LINE} 文字以内にしてください。"
+                return Err(tr!(
+                    "vdocMetadata.checkMetadata9",
+                    label = label,
+                    max_meta_line = MAX_META_LINE
                 ));
             }
             if !seen.insert(item.as_str()) {
-                return Err(format!("{label}「{item}」が 2 回あります。"));
+                return Err(tr!(
+                    "vdocMetadata.checkMetadata10",
+                    label = label,
+                    item = item
+                ));
             }
         }
     }
     if metadata.custom.len() > MAX_META_ITEMS {
-        return Err(format!("項目は {MAX_META_ITEMS} 件までです。"));
+        return Err(tr!(
+            "vdocMetadata.checkMetadata11",
+            max_meta_items = MAX_META_ITEMS
+        ));
     }
     let mut keys = HashSet::new();
     for field in &metadata.custom {
         if field.key.trim().is_empty() || !line_ok(&field.key) {
-            return Err(format!(
-                "項目名は空にせず、改行を含めず {MAX_META_LINE} 文字以内にしてください。"
+            return Err(tr!(
+                "vdocMetadata.checkMetadata12",
+                max_meta_line = MAX_META_LINE
             ));
         }
         if !text_ok(&field.value) {
-            return Err(format!(
-                "項目「{}」の値は {MAX_META_TEXT} 文字以内にしてください。",
-                field.key
+            return Err(tr!(
+                "vdocMetadata.checkMetadata13",
+                key = field.key,
+                max_meta_text = MAX_META_TEXT
             ));
         }
         if !keys.insert(field.key.as_str()) {
-            return Err(format!("項目名「{}」が 2 回あります。", field.key));
+            return Err(tr!("vdocMetadata.checkMetadata14", key = field.key));
         }
     }
     Ok(())

@@ -12,6 +12,7 @@ import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
 import { FileProgressLabel } from "./FileProgressLabel.tsx";
 import { WindowControls } from "./WindowControls.tsx";
 import styles from "./WorkspaceShell.module.css";
+import { tr } from "../i18n.ts";
 
 export type WorkspacePage =
   | "home"
@@ -88,7 +89,7 @@ export function WorkspaceShell({
     <div className={styles.shell}>
       <header className={styles.topbar} data-titlebar="">
         <span className={styles.app}>VDoc Studio</span>
-        <span className={styles.crumb}>ワークスペース</span>
+        <span className={styles.crumb}>{tr("workspaceShell.text")}</span>
         {progress && (
           <>
             <span className={styles.fileName} title={progress.name}>
@@ -101,51 +102,51 @@ export function WorkspaceShell({
         <WindowControls />
       </header>
       <div className={styles.body}>
-        <nav className={styles.nav} aria-label="ワークスペース">
+        <nav className={styles.nav} aria-label={tr("workspaceShell.text")}>
           {nav.onBack && (
             <>
-              <p className={styles.navHeading}>編集中</p>
+              <p className={styles.navHeading}>{tr("workspaceShell.text2")}</p>
               <button
                 type="button"
                 className={[styles.navItem, styles.editing].join(" ")}
-                title="編集画面に戻る"
-                aria-label={`編集画面に戻る: ${nav.editingName ?? "無題"}`}
+                title={tr("common.backToEditor")}
+                aria-label={tr("workspaceShell.buttonLabel", { editingName: nav.editingName ?? tr("common.untitled") })}
                 onClick={nav.onBack}
               >
                 <FilePen size={16} aria-hidden="true" />
-                <span className={styles.editingName}>{nav.editingName ?? "無題"}</span>
+                <span className={styles.editingName}>{nav.editingName ?? tr("common.untitled")}</span>
               </button>
               <span className={styles.navGap} aria-hidden="true" />
             </>
           )}
-          <p className={styles.navHeading}>ワークスペース</p>
+          <p className={styles.navHeading}>{tr("workspaceShell.text")}</p>
           <NavItem
             icon={House}
-            label="ホーム"
+            label={tr("common.home")}
             active={active === "home"}
             onClick={nav.onHome}
           />
           <NavItem
             icon={Layers}
-            label="バッチ処理"
+            label={tr("common.batch")}
             active={active === "batch"}
             onClick={nav.onBatch}
           />
           <NavItem
             icon={Users}
-            label="話者ライブラリ"
+            label={tr("common.speakerLibrary")}
             active={active === "voiceprints"}
             onClick={() => nav.onLibrary("voiceprints")}
           />
           <NavItem
             icon={BookText}
-            label="辞書ライブラリ"
+            label={tr("common.dictionaryLibrary")}
             active={active === "dictionaries"}
             onClick={() => nav.onLibrary("dictionaries")}
           />
           <NavItem
             icon={Settings}
-            label="設定"
+            label={tr("common.settings")}
             active={active === "settings"}
             onClick={() => nav.onLibrary("settings")}
           />

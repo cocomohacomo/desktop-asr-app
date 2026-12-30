@@ -1,6 +1,7 @@
 import type { ChangeRecordView } from "@desktop-asr/contract";
 import { csvCell } from "./csvSafety.ts";
 import { graphemes } from "./textOffsets.ts";
+import { tr } from "../i18n.ts";
 
 /** 記録の日時（ISO 8601）を この PC の時刻で「2026/12/18 14:05:09」に。読めなければそのまま。 */
 export function formatChangeTime(at: string): string {
@@ -18,14 +19,14 @@ export function formatChangeTime(at: string): string {
  * 列: 日時, 編集者, 操作, 発話ID, 変更前, 変更後。発話の追加は変更前、削除は変更後が空。
  */
 export function toChangeCsv(records: readonly ChangeRecordView[]): string {
-  const rows = [["日時", "編集者", "操作", "発話ID", "変更前", "変更後"]];
+  const rows = [[tr("changeHistory.toChangeCsvRows"), tr("changeHistory.toChangeCsvRows2"), tr("common.actions"), tr("changeHistory.toChangeCsvRows3"), tr("changeHistory.toChangeCsvRows4"), tr("changeHistory.toChangeCsvRows5")]];
   for (const r of records) {
     const time = formatChangeTime(r.at);
     for (const s of r.segments) {
       rows.push([time, r.author, r.label, s.segmentId, s.before ?? "", s.after ?? ""]);
     }
     if (r.omitted > 0) {
-      rows.push([time, r.author, r.label, "", `（ほか ${r.omitted} 件の発話は省略）`, ""]);
+      rows.push([time, r.author, r.label, "", tr("changeHistory.toChangeCsvPush", { omitted: r.omitted }), ""]);
     }
   }
   return "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";

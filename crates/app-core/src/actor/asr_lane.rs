@@ -3,6 +3,7 @@
 //! 認識のスレッドは [`send_asr`] でレーンへ積み、アクターは知らせ（[`Message::AsrWake`]）を
 //! 受けて順に反映する。
 
+use messages::tr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -537,16 +538,16 @@ fn read_spilled_event(
                 && session.generation == receipt.generation
                 && session.journal_id == receipt.journal_id
         })
-        .ok_or("認識イベントの受領情報が現在の耐久ジャーナルと一致しません。")?;
+        .ok_or(tr!("appActorAsrLane.readSpilledEvent"))?;
     let record = session
         .journal
         .read_record_at(receipt.sequence)
-        .map_err(|e| format!("耐久ジャーナルからイベントを読み戻せません: {e}"))?
+        .map_err(|e| tr!("appActorAsrLane.readSpilledEvent2", e = e))?
         .filter(|record| record.generation == receipt.generation)
-        .ok_or("耐久ジャーナルに受領したイベントがありません。")?;
+        .ok_or(tr!("appActorAsrLane.readSpilledEvent3"))?;
     record
         .event
-        .ok_or_else(|| "耐久ジャーナルの受領番号がイベントではありません。".to_owned())
+        .ok_or_else(|| tr!("appActorAsrLane.readSpilledEvent4").to_owned())
 }
 
 /// ASR の配送を Actor のレーンへ積む（[`AsrLane`]）。待たない。
@@ -745,9 +746,7 @@ impl Actor {
                 if !receipt_matches_active_session {
                     self.fail_event_journal(receipt.job);
                     return self.core.apply_delivery(Delivery::Failed(
-                        asr_adapter::AsrError::Load(
-                            "認識イベントの受領情報が現在の耐久ジャーナルと一致しません。".into(),
-                        ),
+                        asr_adapter::AsrError::Load(tr!("appActorAsrLane.readSpilledEvent").into()),
                     ));
                 }
                 match self.core.apply_journaled_event(
@@ -763,8 +762,9 @@ impl Actor {
                     Err(error) => {
                         self.fail_event_journal(receipt.job);
                         self.core
-                            .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(format!(
-                                "耐久ジャーナルのイベントをCoreへ適用できません: {error}"
+                            .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(tr!(
+                                "appActorAsrLane.applyQueuedAsr",
+                                error = error
                             ))))
                     }
                 }
@@ -773,7 +773,7 @@ impl Actor {
                 self.fail_event_journal(receipt.job);
                 self.core
                     .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
-                        "耐久ジャーナルの受領情報とイベント形式が一致しません。".into(),
+                        tr!("appActorAsrLane.applyQueuedAsr2").into(),
                     )))
             }
             (None, delivery) => {

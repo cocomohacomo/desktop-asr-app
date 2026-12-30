@@ -8,11 +8,15 @@ license.workspace = true
 publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+messages.workspace = true
 windows = { version = "0.61", features = [
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
 ] }
+
+[dev-dependencies]
+messages.workspace = true
 
 # Windows の COM を直接呼ぶため unsafe を許可する。それ以外はワークスペースの規則と同じ。
 [lints.rust]
