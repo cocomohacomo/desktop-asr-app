@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { hasLoopPoints, nextLoopMode, segmentAt } from "./playbackMode.ts";
 
 describe("ループの切り替え", () => {
-  it("なし → 発話 → A-B → なし（A-B は点が揃うときだけ）", () => {
-    expect(nextLoopMode("off", true)).toBe("segment");
-    expect(nextLoopMode("segment", true)).toBe("range");
+  it("なし ⇔ くり返し（A-B の点が揃っていれば A-B、なければ発話）", () => {
+    expect(nextLoopMode("off", true)).toBe("range");
+    expect(nextLoopMode("off", false)).toBe("segment");
+    expect(nextLoopMode("segment", true)).toBe("off");
     expect(nextLoopMode("range", true)).toBe("off");
     expect(nextLoopMode("segment", false)).toBe("off");
   });

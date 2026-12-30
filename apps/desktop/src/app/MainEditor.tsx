@@ -71,6 +71,7 @@ import {
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
+import { useSelectionLoop } from "./useSelectionLoop.ts";
 import { metadataRows, recordedClock } from "./projectMetadata.ts";
 import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
@@ -447,6 +448,13 @@ export function MainEditor({
     spaceHeld,
   });
   const { playing } = playback;
+  useSelectionLoop({
+    backend,
+    document: session.document,
+    enabled: Boolean(session.document?.audio) && !recording,
+    playing,
+    run: session.run,
+  });
   const proofreading = useProofreading({
     segments,
     activeSegmentId,
@@ -1437,6 +1445,9 @@ export function MainEditor({
               heading={segment.heading ?? ""}
               note={segment.note ?? ""}
               onSave={(heading, note) => saveNote(segment.id, heading, note)}
+              onDelete={
+                segment.heading || segment.note ? () => saveNote(segment.id, "", "") : undefined
+              }
               onCancel={() => {
                 setNoteFor(null);
                 returnToText(segment.id);

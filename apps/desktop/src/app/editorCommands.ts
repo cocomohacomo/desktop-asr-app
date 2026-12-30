@@ -26,7 +26,7 @@ export const PLAYER_COMMANDS: readonly PlayerCommand[] = [
   { id: "togglePlayback", text: "再生", tip: "音声を聞きます。鳴っている所の文字に色が付きます。", shown: true },
   { id: "seekForward", text: "進む", tip: "少し先へ飛ばします。", shown: true },
   { id: "stopPlayback", text: "停止", tip: "再生をやめます。次の再生は、カーソルのある発話の始めからになります。", shown: false },
-  { id: "loop", text: "くり返し", tip: "同じ所をくり返し聞くかどうかと、その範囲を選びます。", shown: true },
+  { id: "loop", text: "くり返し", tip: "押すと、くり返しを入れたり切ったりします。文字を選ぶと、その範囲をくり返します。", shown: true },
   { id: "rate", text: "速度", tip: "ゆっくり聞き取ったり、速く聞き流したりできます。", shown: true },
   { id: "volume", text: "音量", tip: "このアプリで聞く音の大きさです。", shown: true },
 ];

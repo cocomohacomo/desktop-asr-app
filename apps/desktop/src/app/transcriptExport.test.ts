@@ -50,7 +50,7 @@ describe("transcriptExport", () => {
       start: { segmentId: "2", offset: 2 },
       end: { segmentId: "3", offset: 2 },
     });
-    expect(toSpeakerText(blocks, R)).toBe("佐藤: しく。\n\n鈴木: はい");
+    expect(toSpeakerText(blocks, R)).toBe("佐藤: しく。\n鈴木: はい");
   });
 
   it("時刻つきのテキスト", () => {
@@ -111,8 +111,8 @@ describe("全文コピーと字幕の分け方", () => {
       paragraphGap: true,
       notes: true,
     });
-    expect(full).toContain("■ 開会");
-    expect(full).toContain("※ 固有名詞を確認");
+    expect(full).toContain("■開会");
+    expect(full).toContain("※固有名詞を確認");
     expect(full).toContain("佐藤");
     const plain = clipboardText(marked, names, R, {
       speaker: false,
@@ -157,7 +157,7 @@ describe("Markdown の書き出し", () => {
     const md = toMarkdown(
       "定例会議",
       [
-        { speaker: "佐藤", text: "# 議題は *3 件* です", start: 16_000, end: 32_000, heading: "冒頭" },
+        { speaker: "佐藤", text: "# 議題は *3 件* です", start: 16_000, end: 32_000, heading: "冒頭", headingNote: "時間を確認" },
         { speaker: "田中", text: "1. 予算", start: 32_000, end: 48_000, notes: ["要確認"] },
       ],
       16_000,
@@ -166,11 +166,11 @@ describe("Markdown の書き出し", () => {
     expect(md).toBe(
       [
         "# 定例会議",
-        "## 冒頭",
-        "\\[00:00:01\\] **佐藤**: \\# 議題は \\*3 件\\* です",
+        "## ■冒頭:時間を確認",
+        "\\[00:00:01\\] **佐藤**: \\# 議題は \\*3 件\\* です  ",
+        "※要確認  ",
         "\\[00:00:02\\] **田中**: 1\\. 予算",
-        "> ※ 要確認",
-      ].join("\n\n") + "\n",
+      ].join("\n") + "\n",
     );
   });
 
@@ -179,7 +179,7 @@ describe("Markdown の書き出し", () => {
       speakers: false,
       timestamps: false,
     });
-    expect(md).toBe("# t\n\n本文\n");
+    expect(md).toBe("# t\n本文\n");
     expect(escapeMarkdown("- 項目 <b>")).toBe("\\- 項目 \\<b\\>");
   });
 
@@ -191,8 +191,8 @@ describe("Markdown の書き出し", () => {
       speakers: false,
       timestamps: false,
     });
-    expect(md).toContain("一\n\\# 二");
-    expect(md).toContain("> ※ メモ\n\\- 続き");
+    expect(md).toContain("一  \n\\# 二");
+    expect(md).toContain("※メモ  \n\\- 続き  \n");
   });
 });
 
@@ -206,7 +206,7 @@ describe("発話の途中から始まる段落", () => {
     speakerBlocks(marked, names, span).map((b) => b.text);
   it("段落ごとに分け、続く発話は最後の段落につなぐ", () => {
     expect(texts()).toEqual(["こん", "にち", "は。よろしく。", "はい、", "お願", "いします。"]);
-    expect(speakerBlocks(marked, names)[2]!.notes).toEqual(["メモ"]);
+    expect(speakerBlocks(marked, names)[0]!.notes).toEqual(["メモ"]);
   });
   it("範囲選択の中だけを分ける", () => {
     const at = (offset: number) => ({ segmentId: "1", offset });
@@ -237,8 +237,8 @@ describe("冒頭の文書情報", () => {
       }),
     );
   it("テキスト・Markdown・Word の本文の前に付ける", () => {
-    expect(text("txt")).toMatch(/^題名: 定例 \*会議\*\n説明: 1 行目\n\n2 行目\n\n\S+: /);
-    expect(text("md")).toContain("# t\n\n- **題名**: 定例 \\*会議\\*\n- **説明**: 1 行目  \n  2 行目\n\n");
+    expect(text("txt")).toMatch(/^題名: 定例 \*会議\*\n説明: 1 行目\n2 行目\n\S+: /);
+    expect(text("md")).toContain("# t\n**題名**: 定例 \\*会議\\*  \n**説明**: 1 行目  \n2 行目  \n");
     const word = text("docx");
     expect(word.indexOf("題名: ")).toBeGreaterThan(0);
     expect(word).toContain("<w:br/>");
@@ -254,4 +254,24 @@ it("コピーは、はじめの設定では段落の間に空行を入れない"
   const out = clipboardText(segments, names, R, copy);
   expect(out).toContain("\n");
   expect(out).not.toContain("\n\n");
+});
+
+it("メモは見出しに続けて「■見出し:メモ」とし、どの形式にも空の行を入れない", () => {
+  const marked = segments.map((s, i) =>
+    i === 0 ? { ...s, heading: "開会", note: "開始は\n\n5 分遅れ" } : i === 2 ? { ...s, note: "要確認" } : s,
+  );
+  const out = (format: "txt" | "md") =>
+    new TextDecoder().decode(
+      buildExport(format, {
+        title: "t",
+        segments: marked,
+        names,
+        rate: R,
+        options: { speakers: true, timestamps: false },
+        info: [{ label: "説明", value: "一\n\n二" }],
+      }),
+    );
+  expect(out("txt")).toMatch(/^説明: 一\n二\n■開会:開始は\n5 分遅れ\n佐藤: .+\n※要確認\n鈴木: /);
+  expect(out("md")).toContain("## ■開会:開始は 5 分遅れ\n**佐藤**: ");
+  for (const f of ["txt", "md"] as const) expect(out(f)).not.toMatch(/\n\s*\n/);
 });

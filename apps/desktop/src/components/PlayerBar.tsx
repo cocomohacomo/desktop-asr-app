@@ -1,5 +1,6 @@
 import type { Command, CommandResult, PlaybackView } from "@desktop-asr/contract";
 import {
+  ChevronDown,
   Gauge,
   Pause,
   Play,
@@ -159,13 +160,28 @@ export function PlayerBar(props: PlayerBarProps) {
 
       {audio && <div className={styles.right}>
         {shows("loop") && (
-          <PopoverButton
-            side="above"
+          <span className={styles.split} role="group" aria-label="くり返し">
+          <IconButton
             icon={loop === "segment" ? Repeat1 : Repeat}
             text={{ off: "くり返し", segment: "発話", range: "A-B" }[loop]}
             pressed={loop !== "off"}
             label={withKey(`くり返し: ${LOOP_LABEL[loop]}`, key("cyclePlaybackMode"))}
-            tip="同じ所をくり返し聞くかどうかと、その範囲を選びます。"
+            tip={
+              loop !== "off"
+                ? "くり返しをやめます。"
+                : pointsReady
+                  ? "A から B をくり返します。"
+                  : "カーソルのある発話をくり返します。文字を選ぶと、その範囲をくり返します。"
+            }
+            disabled={disabled}
+            onClick={() => onAction("cyclePlaybackMode")}
+          />
+          <PopoverButton
+            side="above"
+            icon={ChevronDown}
+            size={12}
+            className={styles.more}
+            label="くり返す範囲を選ぶ"
             disabled={disabled}
           >
             {(close) => (
@@ -178,7 +194,7 @@ export function PlayerBar(props: PlayerBarProps) {
                     "range",
                     "loopRange",
                     "A から B をくり返す",
-                    pointsReady ? "決めた範囲を、何度も再生します" : "先に下で A と B の位置を決めます",
+                    pointsReady ? "決めた範囲を、何度も再生します" : "本文の文字を選ぶか、下で A と B の位置を決めます",
                   ),
                   { ...pointItem("a", a), divided: true },
                   pointItem("b", b),
@@ -193,6 +209,7 @@ export function PlayerBar(props: PlayerBarProps) {
               />
             )}
           </PopoverButton>
+          </span>
         )}
         {shows("rate") && (
           <PopoverButton

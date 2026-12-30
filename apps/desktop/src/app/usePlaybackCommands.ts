@@ -26,12 +26,16 @@ export function usePlaybackCommands({
   const hasAudio = Boolean(session.document?.audio);
   const playing = session.playback?.mode === "playing";
 
-  /** その発話の先頭から再生する（ループのしかたはそのまま）。 */
+  /** その発話の先頭から再生する（ループのしかたはそのまま。A-B の外の発話なら、A-B をやめる）。 */
   const playFromSegment = async (segmentId: string | null) => {
     const segment = segments.find((s) => s.id === segmentId) ?? segments[0];
     if (!segment || !hasAudio) return;
     const loop = await session.run({ type: "SetLoopSegment", segmentId: segment.id });
     if (loop.status === "rejected") return;
+    const p = session.playback;
+    if (p?.loopMode === "range" && hasLoopPoints(p) && (segment.start < p.loopA! || segment.start >= p.loopB!)) {
+      await session.run({ type: "SetLoop", mode: "off" });
+    }
     await session.run({ type: "Seek", position: segment.start });
     if (session.playback?.mode !== "playing") {
       await session.run({ type: "SetPlaybackMode", mode: "playing" });
@@ -42,6 +46,13 @@ export function usePlaybackCommands({
   const stopPlayback = () => {
     void session.run({ type: "SetPlaybackMode", mode: "paused" });
   };
+  /** A-B ループのとき、次に鳴らす位置が A-B の外なら A にする。 */
+  const cueInRange = async () => {
+    const p = session.playback;
+    if (p?.loopMode !== "range" || !hasLoopPoints(p)) return;
+    if (p.cue !== null && p.cue >= p.loopA! && p.cue < p.loopB!) return;
+    await session.run({ type: "Seek", position: p.loopA! });
+  };
   /** 再生・再開: 一時停止の位置（少し戻す）、無ければキャレットの発話の先頭から。 */
   const resumePlayback = async (segmentId: string | null) => {
     if (!hasAudio) return;
@@ -51,6 +62,7 @@ export function usePlaybackCommands({
       const moved = await session.run({ type: "SetLoopSegment", segmentId: id });
       if (moved.status === "rejected") return;
     }
+    await cueInRange();
     const cue = before?.mode === "paused" && before.segmentId === id ? before.cue : null;
     const back = getUiPrefs().assist.rewindSec * (session.document?.audio?.sampleRate ?? 16_000);
     if (cue !== null && back > 0) {
@@ -68,9 +80,10 @@ export function usePlaybackCommands({
     const result = await session.run({ type: "PlayFromText", at, loopMode });
     if (result.status === "rejected") session.notify(result.message);
   };
-  /** Space: カーソル位置から発話をくり返す / 止める。 */
+  /** Space: カーソル位置から発話をくり返す / 止める。A-B ループなら、A-B を鳴らす。 */
   const toggleLoopFromCaret = () => {
     if (playing) stopPlayback();
+    else if (session.playback?.loopMode === "range") void resumePlayback(activeSegmentId);
     else void playFromCaret("segment");
   };
   /** Space+Enter: カーソル位置から続けて鳴らす / 止める。くり返している間なら、そのまま先へ続ける。 */

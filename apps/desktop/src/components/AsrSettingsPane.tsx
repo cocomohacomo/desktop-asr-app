@@ -597,6 +597,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           />
           <Row
             label="見出し・メモを入れる"
+            desc="「■見出し:メモ」の形で、段落の前に入れます。"
             control={
               <Toggle
                 checked={prefs.copy.notes}

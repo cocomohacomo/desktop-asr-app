@@ -308,7 +308,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "openVoiceprints", label: "話者と声紋のライブラリ", category: "話者", defaults: [], when: "app" },
   {
     action: "loopFromCaret",
-    label: "カーソル位置の音から発話をくり返し再生 / 停止",
+    label: "カーソル位置の音から発話（A-B ループ中は A-B）をくり返し再生 / 停止",
     category: "再生・認識",
     defaults: ["Space"],
   },
@@ -326,7 +326,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "cyclePlaybackMode",
-    label: "ループを切り替え（なし → 発話 → A-B）",
+    label: "ループを切り替え（なし ⇔ A-B か発話）",
     category: "再生・認識",
     defaults: ["Space+L", "Alt+L"],
   },

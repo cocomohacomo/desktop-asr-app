@@ -53,6 +53,16 @@
   color: var(--state-disabled);
 }
 
+/* くり返しと、範囲を選ぶ ▾ を 1 つのボタンに見せる。 */
+.split {
+  display: flex;
+  align-items: center;
+}
+
+.split button.more {
+  width: calc(18px + var(--icon-grow) / 2);
+}
+
 .time {
   margin: 0 4px 0 8px;
   font-family: var(--type-mono);

@@ -1,6 +1,7 @@
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { memo, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import type { CaretMove } from "../app/bodyCaret.ts";
+import { compact } from "../app/transcriptExport.ts";
 import { NON_TEXT_ATTR } from "../app/documentSelection.ts";
 import { lineBlockStarts, type Paragraph } from "../app/paragraphs.ts";
 import { ROW_GROUP_ATTR } from "../app/rowGroups.ts";
@@ -144,7 +145,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
           ✓
         </span>
       )}
-      {segment.note && (
+      {segment.note && !segment.heading && (
         <button
           type="button"
           className={styles.noteMark}
@@ -279,11 +280,14 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           type="button"
           className={styles.heading}
           tabIndex={-1}
-          title={`見出し（押すと直せます）${noteKey}`}
+          title={`見出し・メモ（押すと直せます）${noteKey}`}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={() => actions.editNote(paragraph.segments[0]!.id)}
         >
-          {paragraph.heading}
+          ■{paragraph.heading}
+          {paragraph.segments[0]!.note && (
+            <span className={styles.headingNote}>:{compact(paragraph.segments[0]!.note)}</span>
+          )}
         </button>
       )}
       {showSpeakers && editingName && (

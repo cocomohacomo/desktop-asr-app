@@ -56,6 +56,7 @@ import {
   segmentAtTime,
   visibleRange,
 } from "../app/timelineView.ts";
+import { headingLine } from "../app/transcriptExport.ts";
 import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
@@ -899,8 +900,11 @@ const Bands = memo(function Bands({
             aria-label={`${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`}
             title={[
               `${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`,
-              segment.heading ? `■ ${segment.heading}` : "",
-              segment.note ? `※ ${segment.note}` : "",
+              segment.heading
+                ? headingLine(segment.heading, segment.note)
+                : segment.note
+                  ? `※${segment.note}`
+                  : "",
             ]
               .filter(Boolean)
               .join("\n")}
