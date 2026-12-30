@@ -326,12 +326,19 @@
   margin: 0;
 }
 
+/* 下の中央に浮く再生バーと重なる幅では、その上に出す。 */
+@media (max-width: 1300px) {
+  .guide {
+    bottom: 80px;
+  }
+}
+
 /* スマホの幅: タイムラインの右に収まらないので、画面の下に重ねる。 */
 @media (max-width: 600px) {
   .guide {
     position: fixed;
     right: 8px;
-    bottom: 40px;
+    bottom: 104px;
     left: 8px;
     width: auto;
   }
