@@ -637,6 +637,18 @@ fn timed(text: &str, speech: (f64, f64), times: &[f64], channel: i32) -> AsrEven
     }
 }
 
+/// 時刻を、聞かせた音の始まり `start` からにする。
+fn shifted(event: &AsrEvent, start: f64) -> AsrEvent {
+    AsrEvent {
+        t0: event.t0 - start,
+        t1: event.t1 - start,
+        speech_t0: event.speech_t0 - start,
+        speech_t1: event.speech_t1 - start,
+        char_times: event.char_times.iter().map(|t| t - start).collect(),
+        ..event.clone()
+    }
+}
+
 /// `before` を文字起こしした後、`[from, to)` を認識し直して `heard`（文書の時刻）が出たときの本文。
 fn recut_heard(before: &[AsrEvent], from: f64, to: f64, heard: &[AsrEvent]) -> Vec<String> {
     let mut core = empty();
@@ -648,19 +660,7 @@ fn recut_heard(before: &[AsrEvent], from: f64, to: f64, heard: &[AsrEvent]) -> V
     let (job, _, _) = core.recut_chunk(core.revision(), at(from), at(to)).unwrap();
     let start = (from - 1.5).max(0.0);
     for event in heard {
-        let mut event = event.clone();
-        for t in [
-            &mut event.t0,
-            &mut event.t1,
-            &mut event.speech_t0,
-            &mut event.speech_t1,
-        ] {
-            *t -= start;
-        }
-        for t in &mut event.char_times {
-            *t -= start;
-        }
-        hear(&mut core, event);
+        hear(&mut core, shifted(event, start));
     }
     core.finish_job(job.id, None);
     texts(&core).into_iter().map(str::to_owned).collect()
@@ -746,4 +746,43 @@ fn 認識し直して文字が変わっても_範囲の外の文字は変えな�
     );
     let after = recut_heard(&[whole], 4.0, 6.4, &[again]);
     assert_eq!(after, ["予算が計画", "の通りで"]);
+}
+
+#[test]
+fn 認識し直した発話を_元の発話の始まりより前へ広げない() {
+    // 実機での値: もう一方のチャンネルの発話は 15.13 秒からなのに、13.726 秒からと出る。
+    let left = timed(
+        "分かりました",
+        (12.2, 14.6),
+        &[12.2, 12.6, 13.0, 13.4, 13.8, 14.2],
+        0,
+    );
+    let right = timed(
+        "予算は計画",
+        (15.13, 16.81),
+        &[15.1, 15.4, 15.6, 16.0, 16.4],
+        1,
+    );
+    let again = timed(
+        "予算は計画",
+        (13.726, 16.81),
+        &[13.376, 14.516, 14.756, 16.0, 16.4],
+        1,
+    );
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    hear(&mut core, left.clone());
+    hear(&mut core, right);
+    core.finish_job(job.id, None);
+    let (job, _, _) = core
+        .recut_chunk(core.revision(), at(12.106), at(15.914))
+        .unwrap();
+    for event in [left, again] {
+        hear(&mut core, shifted(&event, 12.106 - 1.5));
+    }
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["分かりました", "予算は", "計画"]);
+    let range = core.document().segments()[1].range();
+    assert_eq!(range.start().0, at(15.13).0);
+    assert_eq!(range.end().0, at(15.914).0);
 }

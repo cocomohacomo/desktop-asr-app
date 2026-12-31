@@ -476,6 +476,7 @@ impl Side {
 /// 認識し直すと文字の時刻は 1〜2 秒ずれることがあり（チャンネルごとに認識するときに多い）、時刻だけで
 /// 分けると、本文に残る文字が範囲の中にもう一度出たり、抜いた文字が範囲の外とみなされて消えたりする。
 /// 本文の 1 文字は 1 か所だけに合わせ、合わない文字は、前後の合う文字と食い違わない限り時刻のまま。
+/// 頭の文字が本文の発話の頭と合えば、その発話の始まりより前へは広げない。
 pub fn place_by_text(
     document: &TranscriptDocument,
     range: SampleRange,
@@ -488,6 +489,8 @@ pub fn place_by_text(
         edges.iter().any(|at| from(*at) <= seconds * second)
     };
     let mut written: Vec<(TimedWord, Side)> = Vec::new();
+    // 発話の頭の文字（`written` の何番目か）と、発話の始まり。
+    let mut heads: Vec<(usize, SamplePosition)> = Vec::new();
     for segment in document.segments() {
         let own = segment.range();
         let (before, after) = if own.end() <= range.start() {
@@ -510,7 +513,11 @@ pub fn place_by_text(
                 },
             )
         };
-        let words = timed_words(segment.chars(), own).into_iter();
+        let words = timed_words(segment.chars(), own);
+        if words.first().is_some_and(|w| close(w, 7)) {
+            heads.push((written.len(), own.start()));
+        }
+        let words = words.into_iter();
         written.extend(words.filter(|w| close(w, 7)).map(|w| {
             let side = match w.index {
                 i if i < before => Side::Before,
@@ -540,8 +547,15 @@ pub fn place_by_text(
         if run.pairs.iter().any(|(_, w)| used[*w]) {
             continue;
         }
+        let result = &mut results[i];
+        let head = result.chars.iter().position(is_word);
         for (index, w) in run.pairs {
             used[w] = true;
+            if let Some((_, start)) = heads.iter().find(|h| h.0 == w && head == Some(index)) {
+                let later = result.range.start().max(*start);
+                result.range =
+                    SampleRange::from_positions(later, result.range.end()).unwrap_or(result.range);
+            }
             sides[i][index] = Some(written[w].1);
         }
     }
