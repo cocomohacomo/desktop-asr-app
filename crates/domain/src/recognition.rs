@@ -303,6 +303,30 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
     (before, after)
 }
 
+/// `range` を抜いた後の、発話 `own` の前と後ろに残る音の範囲。0.1 秒に満たない切れ端は残さない。
+fn sides_left(
+    own: SampleRange,
+    range: SampleRange,
+    rate: u64,
+) -> (Option<SampleRange>, Option<SampleRange>) {
+    let long = |side: &SampleRange| side.len() * 10 >= rate;
+    (
+        SampleRange::from_positions(own.start(), range.start()).filter(long),
+        SampleRange::from_positions(range.end(), own.end()).filter(long),
+    )
+}
+
+/// 発話 `segment` の文字のうち、`range` を抜いた後に残る前の終わりと、後ろの始まり。
+/// 音の範囲が残らない側の文字は、抜く方に入れる。
+fn kept_places(segment: &Segment, range: SampleRange, rate: u64) -> (usize, usize) {
+    let (before, after) = cut_places(segment, range);
+    let (left, right) = sides_left(segment.range(), range, rate);
+    (
+        if left.is_some() { before } else { 0 },
+        right.map_or(segment.chars().len(), |_| after),
+    )
+}
+
 /// 句読点を除いた文字と、その時刻。
 struct TimedWord<'a> {
     /// 発話の何文字目か。
@@ -399,10 +423,7 @@ pub fn settle_head(
             }
             continue;
         }
-        let (mut from, to) = cut_places(segment, range);
-        if at.start() >= range.start() {
-            from = 0;
-        }
+        let (from, to) = kept_places(segment, range, 2 * half);
         if let Some(c) = chars[..from].iter().rfind(|c| is_word(c)) {
             kept = Some(c.text.as_str());
         }
@@ -498,20 +519,7 @@ pub fn place_by_text(
         } else if own.start() >= range.end() {
             (0, 0)
         } else {
-            let (before, after) = cut_places(segment, range);
-            // 音の範囲が残らない側の文字は抜かれる（`cut_out`）。
-            (
-                if own.start() < range.start() {
-                    before
-                } else {
-                    0
-                },
-                if own.end() > range.end() {
-                    after
-                } else {
-                    usize::MAX
-                },
-            )
+            kept_places(segment, range, second)
         };
         let words = timed_words(segment.chars(), own);
         if words.first().is_some_and(|w| close(w, 7)) {
@@ -675,7 +683,13 @@ pub fn without_repeats(
     mut results: Vec<RecognizedSegment>,
 ) -> Vec<RecognizedSegment> {
     type Word<'a> = TimedWord<'a>;
-    let edge = u64::from(document.sample_rate().hertz()) / 5;
+    let rate = u64::from(document.sample_rate().hertz());
+    let edge = rate / 5;
+    // 切れ端が残らず、全部が抜かれる発話は、外の発話ではない。
+    let stays = |s: &Segment, left: bool| {
+        let (before, after) = sides_left(s.range(), range, rate);
+        !s.range().intersects(&range) || if left { before } else { after }.is_some()
+    };
     let close_to = |a: SamplePosition, b: SamplePosition| a.0.abs_diff(b.0) <= edge;
     let near = |w: &Word, at: SamplePosition| close_to(at.clamp(w.start, w.end), at);
     // どちらも端に近い順。端をまたいで同じ並びが 2 度続く、最も長い文字数を返す。
@@ -701,12 +715,12 @@ pub fn without_repeats(
     let after = document
         .segments()
         .iter()
-        .filter(|s| s.range().end() > range.end())
+        .filter(|s| s.range().end() > range.end() && stays(s, false))
         .min_by_key(|s| s.range().start());
     if let (Some(after), Some(last)) = (after, results.last_mut()) {
         // 範囲に掛からない発話は、頭の文字の時刻が範囲の中でも、全部が外の文字。
         let from = if after.range().intersects(&range) {
-            cut_places(after, range).1
+            kept_places(after, range, rate).1
         } else {
             0
         };
@@ -722,10 +736,10 @@ pub fn without_repeats(
     let before = document
         .segments()
         .iter()
-        .rfind(|s| s.range().start() < range.start());
+        .rfind(|s| s.range().start() < range.start() && stays(s, true));
     if let (Some(before), Some(first)) = (before, results.first_mut()) {
         let to = if before.range().intersects(&range) {
-            cut_places(before, range).0
+            kept_places(before, range, rate).0
         } else {
             before.chars().len()
         };
@@ -754,6 +768,7 @@ fn cut_out(
         sources: Vec::new(),
     };
     let mut rest = Vec::new();
+    let rate = u64::from(document.sample_rate().hertz());
     for segment in document.segments() {
         let own = segment.range();
         if !own.intersects(&range) {
@@ -761,13 +776,9 @@ fn cut_out(
             continue;
         }
         cut.sources.push(segment.id().0);
-        let (before, after) = cut_places(segment, range);
-        let left = SampleRange::from_positions(own.start(), range.start());
-        let right = SampleRange::from_positions(range.end(), own.end());
+        let (left, right) = sides_left(own, range, rate);
+        let (from, to) = kept_places(segment, range, rate);
         let chars = segment.chars();
-        // 音の範囲が残らない側の文字は、抜く方に入れる。
-        let from = if left.is_some() { before } else { 0 };
-        let to = if right.is_some() { after } else { chars.len() };
         cut.removed.extend_from_slice(&chars[from..to]);
         if from == 0 && to > 0 && segment.marks().paragraph {
             let first = cut.removed.len() - to;
