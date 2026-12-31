@@ -300,27 +300,47 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
     (before, after)
 }
 
+/// 句読点を除いた文字と、その時刻（始まり・終わり）。
+///
+/// 1 つのまとまりで認識された文字は、頭の文字だけが時刻を持つ。時刻の無い文字は直前の文字と、頭から
+/// 無ければ発話の始まりと同じとみなす。
+fn timed_words(
+    chars: &[TranscriptChar],
+    own: SampleRange,
+) -> Vec<(&str, SamplePosition, SamplePosition)> {
+    let mut last = (own.start(), own.start());
+    let mut words = Vec::new();
+    for c in chars {
+        if let Some(a) = c.alignment {
+            last = (a.start, a.end.map_or(a.start, |end| end.max(a.start)));
+        }
+        if is_word(c) {
+            words.push((c.text.as_str(), last.0, last.1));
+        }
+    }
+    words
+}
+
+fn is_word(c: &TranscriptChar) -> bool {
+    c.text.chars().any(char::is_alphanumeric)
+}
+
 /// 範囲の端で音が切れたために、範囲のすぐ外の文字がもう一度出たものを `results` から除く。
 ///
-/// 端から 0.2 秒の内に始まり、外の文字の続きと同じ文字だけを除く。時刻の無い文字は除かない。
+/// 端から 0.2 秒の内にあり、外の文字の続きと同じ文字だけを除く。
 pub fn without_repeats(
     document: &TranscriptDocument,
     range: SampleRange,
     mut results: Vec<RecognizedSegment>,
 ) -> Vec<RecognizedSegment> {
+    type Word<'a> = (&'a str, SamplePosition, SamplePosition);
     let edge = u64::from(document.sample_rate().hertz()) / 5;
-    let is_word = |c: &TranscriptChar| c.text.chars().any(char::is_alphanumeric);
-    let near = |c: &TranscriptChar, at: SamplePosition| {
-        c.alignment.is_some_and(|a| {
-            let nearest = a
-                .end
-                .map_or(a.start, |end| at.clamp(a.start, end.max(a.start)));
-            nearest.0.abs_diff(at.0) <= edge
-        })
-    };
+    let close_to = |a: SamplePosition, b: SamplePosition| a.0.abs_diff(b.0) <= edge;
+    let near = |&(_, start, end): &Word, at: SamplePosition| close_to(at.clamp(start, end), at);
     // どちらも端に近い順。端をまたいで同じ並びが 2 度続く、最も長い文字数を返す。
-    let repeated = |inside: &[&TranscriptChar], outside: &[&TranscriptChar], at| {
-        if !outside.first().is_some_and(|c| near(c, at)) {
+    // `touches`: 外の発話そのものが端に接している（頭の文字の時刻は、発話の始まりより遅いことがある）。
+    let repeated = |inside: &[Word], outside: &[Word], at, touches: bool| {
+        if !touches && !outside.first().is_some_and(|c| near(c, at)) {
             return 0;
         }
         let close = inside.iter().take_while(|c| near(c, at)).count();
@@ -328,7 +348,7 @@ pub fn without_repeats(
             .rev()
             .find(|n| {
                 let turned = inside[..*n].iter().rev();
-                turned.zip(outside).all(|(a, b)| a.text == b.text)
+                turned.zip(outside).all(|(a, b)| a.0 == b.0)
             })
             .unwrap_or(0)
     };
@@ -340,12 +360,11 @@ pub fn without_repeats(
         .min_by_key(|s| s.range().start());
     if let (Some(after), Some(last)) = (after, results.last_mut()) {
         let from = cut_places(after, range).1;
-        let outside: Vec<_> = after.chars()[from..]
-            .iter()
-            .filter(|c| is_word(c))
-            .collect();
-        let inside: Vec<_> = last.chars.iter().rev().filter(|c| is_word(c)).collect();
-        let mut drop = repeated(&inside, &outside, range.end());
+        let outside = timed_words(&after.chars()[from..], after.range());
+        let mut inside = timed_words(&last.chars, last.range);
+        inside.reverse();
+        let touches = close_to(after.range().start(), range.end());
+        let mut drop = repeated(&inside, &outside, range.end(), touches);
         while drop > 0 {
             drop -= usize::from(last.chars.pop().is_some_and(|c| is_word(&c)));
         }
@@ -356,13 +375,11 @@ pub fn without_repeats(
         .rfind(|s| s.range().start() < range.start());
     if let (Some(before), Some(first)) = (before, results.first_mut()) {
         let to = cut_places(before, range).0;
-        let outside: Vec<_> = before.chars()[..to]
-            .iter()
-            .rev()
-            .filter(|c| is_word(c))
-            .collect();
-        let inside: Vec<_> = first.chars.iter().filter(|c| is_word(c)).collect();
-        let mut drop = repeated(&inside, &outside, range.start());
+        let mut outside = timed_words(&before.chars()[..to], before.range());
+        outside.reverse();
+        let inside = timed_words(&first.chars, first.range);
+        let touches = close_to(before.range().end(), range.start());
+        let mut drop = repeated(&inside, &outside, range.start(), touches);
         while drop > 0 {
             drop -= usize::from(is_word(&first.chars.remove(0)));
         }

@@ -433,4 +433,21 @@ fn 範囲の端で切れた音から出た隣の文字は重ねない() {
     let events = core.finish_job(job.id, None);
     assert!(noticed(&events, "chunkNotHeard"));
     assert_eq!(core.document().segments(), before.segments());
+
+    // 「かき」のうち「か」だけに時刻がある（表示の書き換えで「き」は時刻が無い）。隣の発話は 10 秒から
+    // でも、その頭の文字の時刻は 10.5 秒。
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    let mut late = spoken("かきくけ", 10.0);
+    late.char_times = vec![10.5, 10.7, 11.0, 11.5];
+    hear(&mut core, late);
+    core.finish_job(job.id, None);
+    let (job, _, _) = core
+        .create_chunk(core.revision(), at(5.0), at(10.0))
+        .unwrap();
+    let mut joined = spoken("かき", 6.45);
+    joined.raw_text = Some("か木".into());
+    hear(&mut core, joined);
+    let events = core.finish_job(job.id, None);
+    assert!(noticed(&events, "chunkNotHeard"), "{:?}", texts(&core));
 }
