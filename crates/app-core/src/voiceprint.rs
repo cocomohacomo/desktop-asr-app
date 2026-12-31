@@ -383,7 +383,6 @@ fn restore(
     }
 }
 
-#[allow(clippy::cast_precision_loss)] // チャンネル数・フレーム数は小さい
 /// 音声の範囲を mono で読む（元のサンプルレートのまま。ライブラリが 16 kHz へ変換する）。
 fn read_mono(
     source: &audio::AudioSource,
@@ -400,6 +399,7 @@ fn read_mono(
     let channels = usize::from(reader.channels()).max(1);
     let (mut position, mut raw) = (start, Vec::new());
     let mut mono = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
+    let mut mixer = PhaseMixer::new(channels);
     while position < end {
         raw.clear();
         let want = usize::try_from(end - position)
@@ -409,13 +409,66 @@ fn read_mono(
         if n == 0 {
             break;
         }
-        mono.extend(
-            raw.chunks(channels)
-                .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32),
-        );
+        mixer.add(&raw, &mut mono);
         position += n as u64;
     }
     Ok((mono, reader.sample_rate()))
+}
+
+/// 多チャンネルを平均して mono にする。チャンネル 0 と逆につながったチャンネルは符号を返してから足す
+/// （そのまま平均すると声が打ち消し合い、登録できない）。見分け方はライブラリの `input_mode=mix` と同じで、
+/// 波形と、その 1 サンプルごとの差の、両方の相関を見る（離れたマイクの低い声だけの逆相と区別する）。
+struct PhaseMixer {
+    channels: Vec<PhaseSums>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PhaseSums {
+    last: f32,
+    energy: f64,
+    product: f64,
+    step_energy: f64,
+    step_product: f64,
+}
+
+impl PhaseMixer {
+    fn new(channels: usize) -> Self {
+        Self {
+            channels: vec![PhaseSums::default(); channels.max(1)],
+        }
+    }
+
+    /// インターリーブの続きを足す。逆かどうかは、これまでの全部で決める。
+    #[allow(clippy::cast_precision_loss)] // チャンネル数は小さい
+    fn add(&mut self, interleaved: &[f32], mono: &mut Vec<f32>) {
+        let channels = self.channels.len();
+        for frame in interleaved.chunks_exact(channels) {
+            let first = frame[0];
+            let step = f64::from(first - self.channels[0].last);
+            for (sums, &sample) in self.channels.iter_mut().zip(frame) {
+                let own = f64::from(sample - sums.last);
+                sums.energy += f64::from(sample) * f64::from(sample);
+                sums.product += f64::from(first) * f64::from(sample);
+                sums.step_energy += own * own;
+                sums.step_product += step * own;
+                sums.last = sample;
+            }
+        }
+        let first = self.channels[0];
+        let gains: Vec<f32> = self
+            .channels
+            .iter()
+            .map(|c| {
+                let inverted = c.product < -0.8 * (first.energy * c.energy).sqrt()
+                    && c.step_product < -0.6 * (first.step_energy * c.step_energy).sqrt();
+                if inverted { -1.0 } else { 1.0 }
+            })
+            .collect();
+        mono.extend(interleaved.chunks_exact(channels).map(|frame| {
+            let sum: f32 = frame.iter().zip(&gains).map(|(s, gain)| s * gain).sum();
+            sum / channels as f32
+        }));
+    }
 }
 
 /// 声紋の状態（Core が持つ。一覧はストアの写し）。
@@ -859,5 +912,38 @@ fn failure_notice(op: &VoiceprintOp, error: &VoiceprintError) -> CoreEvent {
             "voiceprintFailed",
             format!("{what}: {}", error.message),
         ),
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::PhaseMixer;
+
+    fn mixed(right: impl Fn(f32) -> f32) -> (Vec<f32>, Vec<f32>) {
+        let voice: Vec<f32> = (0..4_000_u16)
+            .map(|i| (f32::from(i) * 0.09).sin() * 0.3)
+            .collect();
+        let stereo: Vec<f32> = voice.iter().flat_map(|&v| [v, right(v)]).collect();
+        let mut out = Vec::new();
+        let mut mixer = PhaseMixer::new(2);
+        for part in stereo.chunks(1_000) {
+            mixer.add(part, &mut out);
+        }
+        (voice, out)
+    }
+
+    #[test]
+    fn 逆につながったチャンネルの声が消えない() {
+        let (voice, out) = mixed(|v| -v);
+        assert_eq!(out, voice);
+        // 同じ向き・片側だけの声は、ただの平均。
+        let (voice, out) = mixed(|v| v);
+        assert_eq!(out, voice);
+        let (voice, out) = mixed(|_| 0.0);
+        assert!(
+            out.iter()
+                .zip(&voice)
+                .all(|(o, v)| (o - v / 2.0).abs() < 1e-6)
+        );
     }
 }
