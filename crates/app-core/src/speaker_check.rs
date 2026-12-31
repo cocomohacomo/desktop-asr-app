@@ -301,8 +301,13 @@ impl Core {
         });
     }
 
-    /// 新しく作った発話のうち、話者がまだ無いものの判定を順番に並べる（ADR-0002 I-26）。
-    pub(crate) fn queue_new_speaker_checks(&mut self, segments: &[SegmentId]) {
+    /// 新しく作った発話のうち、話者がまだ無い（`origin` を引き継いだだけの）ものの判定を順番に並べる
+    /// （ADR-0002 I-26・I-28）。
+    pub(crate) fn queue_new_speaker_checks(
+        &mut self,
+        segments: &[SegmentId],
+        origin: Option<SpeakerId>,
+    ) {
         if !self.recognizes_speakers() {
             return;
         }
@@ -310,14 +315,14 @@ impl Core {
         let checks: Vec<Check> = segments
             .iter()
             .filter_map(|id| document.segment(*id))
-            .filter(|s| uniform_speaker(s) == Some(None))
+            .filter(|s| uniform_speaker(s) == Some(origin))
             .map(|s| Check {
                 sides: vec![Side {
                     id: s.id(),
                     range: s.range(),
-                    speaker: Some(None),
+                    speaker: Some(origin),
                 }],
-                origin: None,
+                origin,
             })
             .collect();
         self.recognition.text.speaker.waiting.extend(checks);

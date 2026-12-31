@@ -891,6 +891,11 @@ impl Core {
                 to,
                 text: Some(text),
             } => self.create_chunk_with_text(*base_doc_revision, *from, *to, text),
+            Command::ClearRange {
+                base_doc_revision,
+                from,
+                to,
+            } => self.clear_range(*base_doc_revision, *from, *to),
             Command::LocateText { at } => self.locate_text(at),
             Command::GetChangeHistory { segment_id } => (
                 CommandResult::Accepted,

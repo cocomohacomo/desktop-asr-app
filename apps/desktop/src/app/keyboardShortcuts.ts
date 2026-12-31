@@ -1,5 +1,5 @@
 import type { KeyBinding } from "@desktop-asr/contract";
-import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS, VOLUME_STEP_PERCENT } from "./limits.ts";
+import { BOUNDARY_FINE_MS, CURSOR_FINE_MS, CURSOR_STEP_MS, RATE_STEP, SEEK_SECONDS, VOLUME_STEP_PERCENT } from "./limits.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -143,14 +143,28 @@ export type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 export type TimelineAction =
   | "timelinePrev"
   | "timelineNext"
-  | "timelineExtendPrev"
-  | "timelineExtendNext"
-  | "timelinePrevGap"
-  | "timelineNextGap"
+  | "timelinePrevFine"
+  | "timelineNextFine"
+  | "timelinePrevSegment"
+  | "timelineNextSegment"
+  | "timelinePrevChunk"
+  | "timelineNextChunk"
   | "timelineFirst"
   | "timelineLast"
-  | "timelineEdgeStart"
-  | "timelineEdgeEnd"
+  | "timelineExtendPrev"
+  | "timelineExtendNext"
+  | "timelineExtendPrevFine"
+  | "timelineExtendNextFine"
+  | "timelineExtendPrevSegment"
+  | "timelineExtendNextSegment"
+  | "timelineExtendPrevChunk"
+  | "timelineExtendNextChunk"
+  | "timelineExtendPrevWhole"
+  | "timelineExtendNextWhole"
+  | "timelineExtendFirst"
+  | "timelineExtendLast"
+  | "timelinePrevGap"
+  | "timelineNextGap"
   | "timelineOpen"
   | "timelineMerge"
   | "timelineClear";
@@ -199,9 +213,13 @@ export const WHEN_LABEL: Record<ShortcutWhen, string> = {
 /** タイムラインの中だけで効くか（文字を打つ所ではないので、文字だけのキーも割り当てられる）。 */
 const onTimeline = (when: ShortcutWhen) => when === "timeline" || when === "boundary";
 
-/** 2 つの場所の操作が、同時に効くことがあるか。 */
-function overlaps(a: ShortcutWhen, b: ShortcutWhen): boolean {
+/**
+ * `key` を割り当てた 2 つの場所の操作が、同時に効くことがあるか。
+ * カーソルを動かすキー（矢印など）は、タイムラインの中ではその中の操作だけが受ける。
+ */
+function overlaps(a: ShortcutWhen, b: ShortcutWhen, key: string): boolean {
   const wide = (when: ShortcutWhen) => when === "app" || when === "editor";
+  if (onTimeline(a) !== onTimeline(b) && EDIT_KEYS.has(norm(key).split("+").at(-1) ?? "")) return false;
   if (a === b || wide(a) || wide(b)) return true;
   return !onTimeline(a) && !onTimeline(b) && (a === "text" || b === "text");
 }
@@ -216,6 +234,10 @@ export interface ShortcutDefinition {
 }
 
 const SPEAKER_DIGITS: readonly SpeakerDigit[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+/** カーソルを動かす量（秒）の表示。 */
+export const CURSOR_STEP = String(CURSOR_STEP_MS / 1000);
+export const CURSOR_FINE = String(CURSOR_FINE_MS / 1000);
 
 export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "save", label: tr("common.save"), category: "file", defaults: ["Ctrl+S"] },
@@ -517,16 +539,30 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "clearLoopPoints", label: tr("keyboardShortcuts.clearLoopPointsLabel"), category: "playback", defaults: [] },
   ...(
     [
-      ["timelinePrev", tr("keyboardShortcuts.timelinePrevLabel"), ["↑"]],
-      ["timelineNext", tr("keyboardShortcuts.timelineNextLabel"), ["↓"]],
-      ["timelineExtendPrev", tr("keyboardShortcuts.timelineExtendPrevLabel"), ["Shift+↑"]],
-      ["timelineExtendNext", tr("keyboardShortcuts.timelineExtendNextLabel"), ["Shift+↓"]],
-      ["timelinePrevGap", tr("keyboardShortcuts.timelinePrevGapLabel"), ["Ctrl+↑"]],
-      ["timelineNextGap", tr("keyboardShortcuts.timelineNextGapLabel"), ["Ctrl+↓"]],
+      ["timelinePrev", tr("keyboardShortcuts.timelinePrevLabel", { s: CURSOR_STEP }), ["↑"]],
+      ["timelineNext", tr("keyboardShortcuts.timelineNextLabel", { s: CURSOR_STEP }), ["↓"]],
+      ["timelinePrevFine", tr("keyboardShortcuts.timelinePrevFineLabel", { s: CURSOR_FINE }), ["Ctrl+↑"]],
+      ["timelineNextFine", tr("keyboardShortcuts.timelineNextFineLabel", { s: CURSOR_FINE }), ["Ctrl+↓"]],
+      ["timelinePrevSegment", tr("keyboardShortcuts.timelinePrevSegmentLabel"), ["Alt+↑"]],
+      ["timelineNextSegment", tr("keyboardShortcuts.timelineNextSegmentLabel"), ["Alt+↓"]],
+      ["timelinePrevChunk", tr("keyboardShortcuts.timelinePrevChunkLabel"), ["←"]],
+      ["timelineNextChunk", tr("keyboardShortcuts.timelineNextChunkLabel"), ["→"]],
       ["timelineFirst", tr("keyboardShortcuts.timelineFirstLabel"), ["Ctrl+Home"]],
       ["timelineLast", tr("keyboardShortcuts.timelineLastLabel"), ["Ctrl+End"]],
-      ["timelineEdgeStart", tr("keyboardShortcuts.timelineEdgeStartLabel"), ["←"]],
-      ["timelineEdgeEnd", tr("keyboardShortcuts.timelineEdgeEndLabel"), ["→"]],
+      ["timelineExtendPrev", tr("keyboardShortcuts.timelineExtendPrevLabel", { s: CURSOR_STEP }), ["Shift+↑"]],
+      ["timelineExtendNext", tr("keyboardShortcuts.timelineExtendNextLabel", { s: CURSOR_STEP }), ["Shift+↓"]],
+      ["timelineExtendPrevFine", tr("keyboardShortcuts.timelineExtendPrevFineLabel", { s: CURSOR_FINE }), ["Ctrl+Shift+↑"]],
+      ["timelineExtendNextFine", tr("keyboardShortcuts.timelineExtendNextFineLabel", { s: CURSOR_FINE }), ["Ctrl+Shift+↓"]],
+      ["timelineExtendPrevSegment", tr("keyboardShortcuts.timelineExtendPrevSegmentLabel"), ["Alt+Shift+↑"]],
+      ["timelineExtendNextSegment", tr("keyboardShortcuts.timelineExtendNextSegmentLabel"), ["Alt+Shift+↓"]],
+      ["timelineExtendPrevChunk", tr("keyboardShortcuts.timelineExtendPrevChunkLabel"), ["Shift+←"]],
+      ["timelineExtendNextChunk", tr("keyboardShortcuts.timelineExtendNextChunkLabel"), ["Shift+→"]],
+      ["timelineExtendPrevWhole", tr("keyboardShortcuts.timelineExtendPrevWholeLabel"), ["Ctrl+Shift+←"]],
+      ["timelineExtendNextWhole", tr("keyboardShortcuts.timelineExtendNextWholeLabel"), ["Ctrl+Shift+→"]],
+      ["timelineExtendFirst", tr("keyboardShortcuts.timelineExtendFirstLabel"), ["Ctrl+Shift+Home"]],
+      ["timelineExtendLast", tr("keyboardShortcuts.timelineExtendLastLabel"), ["Ctrl+Shift+End"]],
+      ["timelinePrevGap", tr("keyboardShortcuts.timelinePrevGapLabel"), ["Shift+Tab"]],
+      ["timelineNextGap", tr("keyboardShortcuts.timelineNextGapLabel"), ["Tab"]],
       ["timelineOpen", tr("keyboardShortcuts.timelineOpenLabel"), ["Enter"]],
       ["timelineMerge", tr("keyboardShortcuts.timelineMergeLabel"), ["Shift+Enter"]],
       ["timelineClear", tr("keyboardShortcuts.timelineClearLabel"), ["Delete", "Backspace"]],
@@ -544,8 +580,8 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     [
       ["boundaryEarlier", tr("keyboardShortcuts.boundaryEarlierShortcutActions"), ["↑"]],
       ["boundaryLater", tr("keyboardShortcuts.boundaryLaterShortcutActions"), ["↓"]],
-      ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↑"]],
-      ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Shift+↓"]],
+      ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Ctrl+↑", "Shift+↑"]],
+      ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Ctrl+↓", "Shift+↓"]],
       ["boundaryPrev", tr("keyboardShortcuts.boundaryPrevShortcutActions"), ["Shift+Tab"]],
       ["boundaryNext", tr("keyboardShortcuts.boundaryNextShortcutActions"), ["Tab"]],
       ["boundaryPrevChunk", tr("keyboardShortcuts.boundaryPrevChunkShortcutActions"), ["Shift+←"]],
@@ -858,7 +894,7 @@ export function bindingProblem(
   const taken = SHORTCUT_ACTIONS.filter(
     (def) =>
       def.action !== action &&
-      overlaps(when, def.when ?? "editor") &&
+      overlaps(when, def.when ?? "editor", key) &&
       bindings[def.action].some((k) => norm(k) === key),
   );
   if (taken.length === 0) return null;

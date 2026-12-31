@@ -1,103 +1,68 @@
 // タイムライン編集モードの対象（チャンクと、文字の無い所）と、その選択。
 import type { ChunkEdge, SampleSpan } from "@desktop-asr/contract";
-import { emptyGaps } from "./newChunk.ts";
 import { chunkEdgeRange, type TimelineBoundary } from "./timelineView.ts";
 
 /** 編集する対象。`segment` は本文の文字、`timeline` は音声の区間。 */
 export type EditMode = "segment" | "timeline";
 
-/** タイムラインで選ぶ 1 つ分。`segmentIds` は文書順。 */
-export interface TimelineUnit extends SampleSpan {
-  key: string;
-  /** 文字の無い所なら null。 */
-  chunkId: string | null;
-  segmentIds: string[];
-}
-
 interface Span extends SampleSpan {
   id: string;
 }
 
-/** 文字のあるチャンクと、その間の文字の無い所（時刻順）。`within` は音声の残す範囲。 */
-export function timelineUnits(
-  chunks: readonly Span[],
-  segments: readonly Span[],
-  within: SampleSpan | null,
-  rate: number,
-): TimelineUnit[] {
-  const units = chunks.map(
-    (c): TimelineUnit => ({ key: c.id, chunkId: c.id, start: c.start, end: c.end, segmentIds: [] }),
-  );
-  for (const segment of segments) {
-    let lo = 0;
-    let hi = units.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (units[mid]!.end <= segment.start) lo = mid + 1;
-      else hi = mid;
-    }
-    const unit = units[lo];
-    if (unit && unit.start <= segment.start) unit.segmentIds.push(segment.id);
-  }
-  const written = units.filter((u) => u.segmentIds.length > 0);
-  const gaps = within ? emptyGaps([...written, ...segments], within, rate) : [];
-  return [
-    ...written,
-    ...gaps.map((g): TimelineUnit => ({ ...g, key: `gap:${g.start}`, chunkId: null, segmentIds: [] })),
-  ].sort((a, b) => a.start - b.start);
-}
-
-/** 選んだものの覚え方。操作でチャンクが作り直されても、同じ所を選び直せるように時刻も持つ。 */
-export interface UnitRef {
-  key: string;
+/** カーソルの位置。`anchor` があれば、そこから `at` までの範囲を選んでいる。 */
+export interface TimelineCaret {
   at: number;
+  anchor: number | null;
 }
 
-export const refOf = (unit: TimelineUnit): UnitRef => ({
-  key: unit.key,
-  at: (unit.start + unit.end) / 2,
-});
-
-/** その時刻のもの（無ければ、いちばん近いもの）の番号。何も無ければ -1。 */
-export function unitIndexAt(units: readonly SampleSpan[], at: number): number {
-  let best = -1;
-  let distance = Infinity;
-  units.forEach((u, i) => {
-    const away = Math.max(u.start - at, at - u.end + 1, 0);
-    if (away < distance) [best, distance] = [i, away];
-  });
-  return best;
+/** 選んでいる範囲。無ければ null。 */
+export function caretRange({ at, anchor }: TimelineCaret): SampleSpan | null {
+  return anchor === null || anchor === at
+    ? null
+    : { start: Math.min(at, anchor), end: Math.max(at, anchor) };
 }
 
-export function unitIndex(units: readonly TimelineUnit[], ref: UnitRef): number {
-  const same = units.findIndex((u) => u.key === ref.key);
-  return same >= 0 ? same : unitIndexAt(units, ref.at);
+/** `to` へ動かす。`extend` なら、今の位置（選んでいれば、その起点）から選ぶ。 */
+export function movedCaret(caret: TimelineCaret, to: number, extend: boolean): TimelineCaret {
+  return { at: to, anchor: extend ? (caret.anchor ?? caret.at) : null };
 }
 
-export type UnitMove = "prev" | "next" | "prevGap" | "nextGap" | "first" | "last";
+/** 始まりと終わりの時刻（時刻順、重なりは 1 つ）。 */
+export function edgesOf(spans: readonly SampleSpan[]): number[] {
+  return [...new Set(spans.flatMap((s) => [s.start, s.end]))].sort((a, b) => a - b);
+}
 
-/** `index` から移る先。無ければ動かない。 */
-export function movedIndex(units: readonly TimelineUnit[], index: number, move: UnitMove): number {
-  const last = units.length - 1;
-  const gap = (u: TimelineUnit) => u.chunkId === null;
-  switch (move) {
-    case "prev":
-      return Math.max(0, index - 1);
-    case "next":
-      return Math.min(last, index + 1);
-    case "first":
-      return Math.min(0, last);
-    case "last":
-      return last;
-    case "prevGap": {
-      const found = units.slice(0, Math.max(0, index)).findLastIndex(gap);
-      return found < 0 ? index : found;
-    }
-    case "nextGap": {
-      const found = units.findIndex((u, i) => i > index && gap(u));
-      return found < 0 ? index : found;
-    }
-  }
+/** `points`（時刻順）のうち、`at` の次（前）の位置。無ければ `within` の端。 */
+export function nextPoint(
+  points: readonly number[],
+  at: number,
+  direction: -1 | 1,
+  within: SampleSpan,
+): number {
+  const inside = points.filter((p) => p >= within.start && p <= within.end);
+  return direction < 0
+    ? (inside.findLast((p) => p < at) ?? within.start)
+    : (inside.find((p) => p > at) ?? within.end);
+}
+
+/** `at` にあるもの。どこにも入っていなければ、そこで終わるもの。 */
+export function spanAt<T extends SampleSpan>(spans: readonly T[], at: number): T | null {
+  return spans.find((s) => s.start <= at && at < s.end) ?? spans.find((s) => s.end === at) ?? null;
+}
+
+/** `at` より後（前）の、文字の無い所。いま選んでいる所は飛ばす。 */
+export function nextGap(
+  gaps: readonly SampleSpan[],
+  at: number,
+  range: SampleSpan | null,
+  direction: -1 | 1,
+): SampleSpan | null {
+  const chosen = (g: SampleSpan) => range !== null && g.start === range.start && g.end === range.end;
+  const found =
+    direction < 0
+      ? gaps.findLast((g) => !chosen(g) && g.start < (range?.start ?? at))
+      : gaps.find((g) => !chosen(g) && g.end > (range?.end ?? at));
+  return found ?? null;
 }
 
 /** つかんでいる端。チャンクの端か、チャンクの中の発話の境目。 */

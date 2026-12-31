@@ -17,7 +17,7 @@ use contract::{
 };
 use domain::recognition::{
     ContextSlot, RecognitionPlan, RecognitionWindow, RecognizedSegment, apply_recognition,
-    insert_chunk, plan_recognition,
+    clear_range, insert_chunk, plan_recognition, recut_chunk,
 };
 use domain::{
     ChunkId, ErrorKind, SamplePosition, SampleRange, SegmentId, SpeakerId, TimePrecision,
@@ -37,14 +37,24 @@ pub const MIN_CONTEXT_SECONDS: u32 = 1;
 /// 新しく作る Chunk のいちばん短い長さ（ミリ秒）。
 const MIN_NEW_CHUNK_MS: u64 = 500;
 
+/// 再認識の結果の入れ方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReRecognitionKind {
+    /// 前・対象・後の Chunk を置き換える。
+    Replace,
+    /// 発話の無い所に新しい Chunk を作る（ADR-0002 I-26）。
+    Create,
+    /// 選んだ時刻の範囲を 1 つの Chunk に切り出す（ADR-0002 I-28）。
+    Recut,
+}
+
 /// 実行中の再認識。
 #[derive(Debug, Clone)]
 pub struct ReRecognition {
     pub plan: RecognitionPlan,
     /// 認識器へ渡した音の範囲。
     pub input: SampleRange,
-    /// 発話の無い所に新しい Chunk を作る（置き換えではない）。
-    pub creates: bool,
+    pub kind: ReRecognitionKind,
     /// Undo の表示名。
     pub label: &'static str,
     /// 届いた Final（完了まで文書へ反映しない）。
@@ -215,14 +225,14 @@ impl Core {
                 rejected(code, e.message)
             })?;
         let range = plan.window.input_range();
-        Ok(self.begin_rerecognition(plan, range, false, label))
+        Ok(self.begin_rerecognition(plan, range, ReRecognitionKind::Replace, label))
     }
 
     fn begin_rerecognition(
         &mut self,
         plan: RecognitionPlan,
         input: SampleRange,
-        creates: bool,
+        kind: ReRecognitionKind,
         label: &'static str,
     ) -> StartedJob {
         let audio = self.recognition.audio.as_ref().expect("音声を確かめた後");
@@ -231,7 +241,7 @@ impl Core {
         self.recognition.rerecognition = Some(ReRecognition {
             plan,
             input,
-            creates,
+            kind,
             label,
             finals: Vec::new(),
             texts: Vec::new(),
@@ -249,6 +259,42 @@ impl Core {
     ) -> Result<StartedJob, CommandResult> {
         self.check_rerecognition()?;
         let range = self.new_chunk_range(base, from, to)?;
+        self.check_empty(range)?;
+        let label = tr!("appRerecognition.createChunk");
+        Ok(self.recognize_only(range, ReRecognitionKind::Create, label))
+    }
+
+    /// `[from, to)` を認識し、ちょうど 1 つの Chunk に切り出す（ADR-0002 I-28）。
+    pub fn recut_chunk(
+        &mut self,
+        base: u64,
+        from: SamplePos,
+        to: SamplePos,
+    ) -> Result<StartedJob, CommandResult> {
+        self.check_rerecognition()?;
+        let range = self.new_chunk_range(base, from, to)?;
+        let label = tr!("appRerecognition.recutChunk");
+        Ok(self.recognize_only(range, ReRecognitionKind::Recut, label))
+    }
+
+    /// 時刻が `[from, to)` の中の文字を消す。
+    pub(crate) fn clear_range(&mut self, base: u64, from: SamplePos, to: SamplePos) -> Outcome {
+        let Some(range) = SampleRange::new(from.0, to.0) else {
+            let message = tr!("domainRecognition.clearRangeEmpty");
+            return (rejected(RejectCode::NoValidTime, message), Vec::new());
+        };
+        self.edit(base, tr!("appRerecognition.clearRange"), |doc, ids| {
+            clear_range(doc, range, ids)
+        })
+    }
+
+    /// `range` だけを対象に認識を始める。
+    fn recognize_only(
+        &mut self,
+        range: SampleRange,
+        kind: ReRecognitionKind,
+        label: &'static str,
+    ) -> StartedJob {
         let audio = self.recognition.audio.as_ref().expect("範囲を確かめた後");
         // 短い範囲でも文字が欠けないよう、前後の音も聞かせる（使うのは範囲の中の文字だけ）。
         let input = audio.with_context(range).unwrap_or(range);
@@ -262,9 +308,15 @@ impl Core {
                 .iter()
                 .map(|c| c.id)
                 .collect(),
-            segments: Vec::new(),
+            segments: self
+                .document()
+                .segments()
+                .iter()
+                .filter(|s| s.range().intersects(&range))
+                .map(|s| s.id())
+                .collect(),
         };
-        Ok(self.begin_rerecognition(plan, input, true, tr!("appRerecognition.createChunk")))
+        self.begin_rerecognition(plan, input, kind, label)
     }
 
     /// 発話の無い `[from, to)` に、打った文字 `text` の発話を持つ新しい Chunk を作る。
@@ -275,7 +327,8 @@ impl Core {
         to: SamplePos,
         text: &str,
     ) -> Outcome {
-        let range = match self.new_chunk_range(base, from, to) {
+        let range = self.new_chunk_range(base, from, to);
+        let range = match range.and_then(|range| self.check_empty(range).map(|()| range)) {
             Ok(range) => range,
             Err(rejection) => return (rejection, Vec::new()),
         };
@@ -308,7 +361,7 @@ impl Core {
             doc.with_segments(segments.collect())
         });
         if outcome.0 == CommandResult::Accepted && self.engine_usable() {
-            self.queue_new_speaker_checks(&created);
+            self.queue_new_speaker_checks(&created, None);
         }
         outcome
     }
@@ -351,14 +404,18 @@ impl Core {
                     ),
                 )
             })?;
-        let segments = self.document().segments();
-        if segments.iter().any(|s| s.range().intersects(&range)) {
+        Ok(range)
+    }
+
+    fn check_empty(&self, range: SampleRange) -> Result<(), CommandResult> {
+        let mut segments = self.document().segments().iter();
+        if segments.any(|s| s.range().intersects(&range)) {
             return Err(rejected(
                 RejectCode::NoValidTime,
                 tr!("domainRecognition.insertChunkOverlap"),
             ));
         }
-        Ok(range)
+        Ok(())
     }
 
     /// 新しい Chunk の認識の終了。文字が出なければ何も変えない。
@@ -385,7 +442,14 @@ impl Core {
             return events;
         }
         let current = self.document().clone();
-        let (next, created) = match insert_chunk(&current, range, results, self.ids.as_mut()) {
+        let recut = done.kind == ReRecognitionKind::Recut;
+        let made = if recut {
+            self.recut(&current, range, results)
+        } else {
+            insert_chunk(&current, range, results, self.ids.as_mut())
+                .map(|(next, created)| (next, created, None))
+        };
+        let (next, created, speaker) = match made {
             Ok(inserted) => inserted,
             Err(e) => {
                 events.extend([
@@ -403,7 +467,7 @@ impl Core {
         let change = DocumentChange::compute(&current, &next);
         events.extend(self.commit_recorded(done.label, change, next));
         events.extend(self.suggest_for_rerecognized(&done.finals, &done.texts, &segment_ids));
-        self.queue_new_speaker_checks(&created);
+        self.queue_new_speaker_checks(&created, speaker);
         events.push(CoreEvent::FinalCommitted {
             doc_revision: self.revision(),
             segment_ids,
@@ -411,9 +475,43 @@ impl Core {
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "reRecognitionDone".into(),
-            message: tr!("appRerecognition.newChunkDone").into(),
+            message: if recut {
+                tr!("appRerecognition.recutDone")
+            } else {
+                tr!("appRerecognition.newChunkDone")
+            }
+            .into(),
         });
         events
+    }
+
+    /// `range` を 1 つの Chunk に切り出した文書と、できた発話、元の話者。
+    fn recut(
+        &mut self,
+        current: &TranscriptDocument,
+        range: SampleRange,
+        results: Vec<RecognizedSegment>,
+    ) -> domain::DomainResult<(TranscriptDocument, Vec<SegmentId>, Option<SpeakerId>)> {
+        let microphone = self.microphone_speaker();
+        let recut = recut_chunk(current, range, results, move_paragraphs, self.ids.as_mut())?;
+        // 話者の決まらなかった発話は元の話者のままにし、後で声から判定する（マイクの話者は、
+        // チャンネルで決まるので引き継がない）。
+        let speaker = recut.speaker.filter(|s| Some(*s) != microphone);
+        let segments = recut.document.segments().iter().map(|s| {
+            let unknown = s.chars().iter().all(|c| c.speaker.is_none());
+            if speaker.is_none() || !unknown || !recut.created.contains(&s.id()) {
+                return Ok(Arc::clone(s));
+            }
+            let chars = s.chars().iter().cloned();
+            s.with_chars(chars.map(|c| c.with_speaker(speaker)).collect())
+                .map(Arc::new)
+        });
+        let segments = segments.collect::<domain::DomainResult<Vec<_>>>()?;
+        Ok((
+            recut.document.with_segments(segments)?,
+            recut.created,
+            speaker,
+        ))
     }
 
     /// 実行中の再認識のロック（画面向け）。
@@ -549,7 +647,7 @@ impl Core {
             ];
         }
 
-        if rerecognition.creates {
+        if rerecognition.kind != ReRecognitionKind::Replace {
             return self.finish_new_chunk(&rerecognition);
         }
         let ReRecognition {
@@ -711,15 +809,26 @@ fn carry_paragraphs(
         starts.extend(segment.paragraph_starts().iter().map(|at| from + at));
         before.extend(segment.chars().iter().map(|c| c.text.as_str()));
     }
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    place_paragraphs(&before, starts, results);
+}
+
+/// 差し替える文字 `before` の段落の始まりを、時刻順の `results` の同じ文字へ移す。
+fn move_paragraphs(before: &[TranscriptChar], results: &mut [RecognizedSegment]) {
+    let starts = (0..before.len()).filter(|&i| before[i].paragraph).collect();
+    let before: Vec<&str> = before.iter().map(|c| c.text.as_str()).collect();
+    place_paragraphs(&before, starts, results);
+}
+
+fn place_paragraphs(before: &[&str], starts: Vec<usize>, results: &mut [RecognizedSegment]) {
     if starts.is_empty() {
         return;
     }
-    results.sort_by_key(|r| (r.range.start(), r.range.end()));
     let after: Vec<&str> = results
         .iter()
         .flat_map(|r| r.chars.iter().map(|c| c.text.as_str()))
         .collect();
-    let kept = unchanged(&before, &after, |a, b| a == b);
+    let kept = unchanged(before, &after, |a, b| a == b);
     let head = starts.first() == Some(&0);
     let mut moved = moved_starts(starts.into_iter().filter(|&at| at > 0), &kept);
     if head {

@@ -119,6 +119,7 @@ impl Actor {
                 | Command::MergeChunks { .. }
                 | Command::ReRecognizeRange { .. }
                 | Command::CreateChunk { text: None, .. }
+                | Command::RecutChunk { .. }
                 | Command::ReRecognizeSelection { .. }
                 | Command::StartRecording
                 | Command::NewProject { .. }

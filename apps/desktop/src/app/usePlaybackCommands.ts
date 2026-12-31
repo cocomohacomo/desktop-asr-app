@@ -12,7 +12,8 @@ import { tr } from "../i18n.ts";
 export function usePlaybackCommands({
   session,
   loopSelection,
-  timelineSpan,
+  timelineStart,
+  timelineRanged,
   stream,
   segments,
   activeSegmentId,
@@ -22,8 +23,10 @@ export function usePlaybackCommands({
   session: DocumentSession;
   /** 選んだ範囲があれば、その A-B を鳴らせるようにする。 */
   loopSelection: () => Promise<SelectionLoop>;
-  /** タイムライン編集で選んでいる区間。セグメント編集なら null。 */
-  timelineSpan: () => { start: number; end: number } | null;
+  /** タイムライン編集で鳴らし始める所（範囲の始まり、無ければカーソル）。セグメント編集なら null。 */
+  timelineStart: () => number | null;
+  /** タイムライン編集で範囲を選んでいる。 */
+  timelineRanged: () => boolean;
   stream: StreamStore;
   segments: readonly SegmentView[];
   activeSegmentId: string | null;
@@ -93,10 +96,12 @@ export function usePlaybackCommands({
     const result = await session.run({ type: "PlayFromText", at, loopMode });
     if (result.status === "rejected") session.notify(result.message);
   };
-  /** Space: 選んだ範囲があれば A-B を、無ければカーソル位置からその発話をくり返す / 止める。 */
+  /** Space: 選んだ範囲があれば A-B を、無ければカーソル位置からその発話をくり返す（タイムライン編集なら続けて鳴らす）/ 止める。 */
   const toggleLoopFromCaret = async () => {
     if (playing) return stopPlayback();
     if (!hasAudio) return;
+    const start = timelineStart();
+    if (start !== null && !timelineRanged()) return playOn(Math.round(start));
     const selection = await loopSelection();
     if (selection === "none") return playFromCaret("segment");
     if (selection !== "placed") return resumePlayback(activeSegmentId);
@@ -113,8 +118,8 @@ export function usePlaybackCommands({
   };
   /** Space+Enter: カーソル位置から続けて鳴らす / 止める。くり返している間なら、そのまま先へ続ける。 */
   const togglePlayFromCaret = () => {
-    const span = timelineSpan();
-    if (!playing && span) void playOn(span.start);
+    const start = timelineStart();
+    if (!playing && start !== null) void playOn(Math.round(start));
     else if (!playing) void playFromCaret("off");
     else if (session.playback?.loopMode === "off") stopPlayback();
     else void session.run({ type: "SetLoop", mode: "off" });

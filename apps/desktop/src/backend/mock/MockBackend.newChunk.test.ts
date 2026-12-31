@@ -73,6 +73,45 @@ describe("文字の無い所に新しいチャンク（Mock）", () => {
   });
 });
 
+describe("範囲をチャンクに切り出す（Mock）", () => {
+  it("既にある文字に掛かる範囲も、ちょうど 1 つのチャンクになり、外の文字は残る", async () => {
+    const { backend, document } = await opened();
+    const before = await document();
+    const [first, second] = [before.segments[0]!, before.segments[1]!];
+    const from = Math.round((first.start + first.end) / 2);
+    const to = Math.round((second.start + second.end) / 2);
+    vi.useFakeTimers();
+    try {
+      const command = { type: "RecutChunk", baseDocRevision: before.docRevision, from, to } as const;
+      expect(await backend.invoke(command)).toEqual({ status: "accepted" });
+      await vi.advanceTimersByTimeAsync(1600);
+    } finally {
+      vi.useRealTimers();
+    }
+    const after = await document();
+    expect(after.chunks.filter((c) => c.start < to && from < c.end)).toMatchObject([{ start: from, end: to }]);
+    const inside = after.segments.filter((s) => s.start < to && from < s.end);
+    expect(inside).toMatchObject([{ start: from, end: to }]);
+    expect(first.text.startsWith(after.segments[0]!.text)).toBe(true);
+    expect(after.segments[0]!.id).toBe(first.id);
+    await backend.invoke({ type: "Undo" });
+    expect((await document()).segments.map((s) => s.text)).toEqual(before.segments.map((s) => s.text));
+  });
+
+  it("範囲の文字だけを消し、文字の無い範囲では断る", async () => {
+    const { backend, document } = await opened();
+    const before = await document();
+    const first = before.segments[0]!;
+    const from = Math.round((first.start + first.end) / 2);
+    const command = { type: "ClearRange", baseDocRevision: before.docRevision, from, to: first.end } as const;
+    expect(await backend.invoke(command)).toEqual({ status: "accepted" });
+    const after = await document();
+    expect(after.segments[0]).toMatchObject({ id: first.id, start: first.start, end: from });
+    const again = await backend.invoke({ ...command, baseDocRevision: after.docRevision });
+    expect(again.status).toBe("rejected");
+  });
+});
+
 describe("録音の開始・終了時刻（Mock）", () => {
   it("入っていない時刻だけを入れる", async () => {
     const { backend, events } = await opened();

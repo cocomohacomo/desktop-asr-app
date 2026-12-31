@@ -62,10 +62,3 @@ export function movedEdge(
     ? { ...span, start: Math.max(gap.start, Math.min(at, span.end - shortest)) }
     : { ...span, end: Math.min(gap.end, Math.max(at, span.start + shortest)) };
 }
-
-/** ドラッグで引いた範囲。短すぎれば `firstSpan`。 */
-export function draggedSpan(gap: SampleSpan, from: number, to: number, rate: number): SampleSpan {
-  const inside = (at: number) => Math.round(Math.min(gap.end, Math.max(gap.start, at)));
-  const span = { start: inside(Math.min(from, to)), end: inside(Math.max(from, to)) };
-  return span.end - span.start < shortestChunk(rate) ? firstSpan(gap, from, rate) : span;
-}

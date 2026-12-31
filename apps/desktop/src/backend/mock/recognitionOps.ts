@@ -51,7 +51,7 @@ export interface RecognitionMutators {
   setStatus: (status: StatusView) => void;
   emitAll: (events: CoreEvent[]) => void;
   /** 新しいチャンクの認識が終わった。 */
-  insertHeard: (command: Extract<Command, { type: "CreateChunk" }>) => void;
+  insertHeard: (command: Extract<Command, { type: "CreateChunk" | "RecutChunk" }>) => void;
 }
 
 function applyLocksToDocument(
@@ -256,7 +256,7 @@ export function handleRecognitionCommand(
     return { status: "accepted" };
   }
 
-  if (command.type === "CreateChunk" && command.text === null) {
+  if (command.type === "RecutChunk" || (command.type === "CreateChunk" && command.text === null)) {
     const jobId = id("j", bundle.nextJobSerial);
     bundle.nextJobSerial += 1;
     const target = { start: command.from, end: command.to };
@@ -265,7 +265,10 @@ export function handleRecognitionCommand(
       {
         jobId,
         state: "running",
-        lockedSegmentIds: [],
+        lockedSegmentIds: mutators
+          .getDocument()
+          .segments.filter((s) => s.start < target.end && target.start < s.end)
+          .map((s) => s.id),
         lockedRange: target,
         window: { before: { kind: "null" }, target, after: { kind: "null" } },
         progress: { kind: "indeterminate" },

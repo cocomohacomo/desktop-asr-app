@@ -11,6 +11,9 @@ export const RATE_MIN = 0.5;
 export const RATE_MAX = 5;
 /** 音量を 1 回で変える量（%）。 */
 export const VOLUME_STEP_PERCENT = 5;
+/** タイムラインのカーソルを動かす量（ミリ秒）。標準と、細かく動かすとき。 */
+export const CURSOR_STEP_MS = 100;
+export const CURSOR_FINE_MS = 10;
 /** 境界を細かく動かす量と、チャンクの端を動かす量（ミリ秒）。 */
 export const BOUNDARY_FINE_MS = 10;
 export const CHUNK_EDGE_MS = 50;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draggedSpan, emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "./newChunk.ts";
+import { emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "./newChunk.ts";
 
 const RATE = 1000;
 const span = (start: number, end: number) => ({ start: start * RATE, end: end * RATE });
@@ -43,12 +43,5 @@ describe("作る範囲", () => {
     expect(movedEdge(now, gap, "start", 18 * RATE, RATE)).toEqual(span(14.5, 15));
     expect(movedEdge(now, gap, "end", 99 * RATE, RATE)).toEqual(span(12, 20));
     expect(movedEdge(now, gap, "end", 0, RATE)).toEqual(span(12, 12.5));
-  });
-
-  it("ドラッグは上下どちらへ引いてもよい", () => {
-    const gap = span(10, 20);
-    expect(draggedSpan(gap, 15 * RATE, 12 * RATE, RATE)).toEqual(span(12, 15));
-    expect(draggedSpan(gap, 15 * RATE, 40 * RATE, RATE)).toEqual(span(15, 20));
-    expect(draggedSpan(gap, 15 * RATE, 15.1 * RATE, RATE)).toEqual(gap);
   });
 });

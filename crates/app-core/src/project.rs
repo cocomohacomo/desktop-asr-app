@@ -1222,6 +1222,8 @@ impl Core {
             | Command::JoinIntoChunk { .. }
             | Command::ExtractChunk { .. }
             | Command::CreateChunk { .. }
+            | Command::RecutChunk { .. }
+            | Command::ClearRange { .. }
             | Command::TrimAudio { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }

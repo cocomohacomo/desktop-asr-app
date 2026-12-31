@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.65.0: 範囲の切り出しと、範囲の文字の消去。`RecutChunk { baseDocRevision, from, to }` は `[from, to)`（0.5 秒以上）をちょうど1つのChunkに切り出し、その音を認識して中の文字を差し替える（ADR-0002 I-28）。発話の無い所も既存のChunkに掛かる所も含められる。`RecognitionLockChanged`・`CancelJob` は再認識と同じ。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`ClearRange { baseDocRevision, from, to }` は、時刻がその中の文字だけを消す（音声は残す）。消す文字が無ければ拒否する。どちらも元に戻すのは1回。
+
 契約 v0.64.0: 時刻で分ける。`SplitAt { baseDocRevision, at }` は、その時刻にいちばん近い文字の間で、発話とChunkを2つに分ける（ADR-0002 I-27）。結果と元に戻し方は `SplitSegment` と同じ。分けられる文字が無ければ `SplitAtEdge` で断る。
 
 契約 v0.63.0: 文字の無い所の新しいChunkと、録音の開始・終了時刻。`CreateChunk { baseDocRevision, from, to, text? }` は、発話の無い `[from, to)`（0.5 秒以上）に新しいChunkを作る（ADR-0002 I-26）。`text` が無ければその範囲を認識し（`RecognitionLockChanged`・`CancelJob` は再認識と同じ）、出た発話を時刻順の位置に入れる。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`text` があれば認識せず、その文字の発話を入れる。発話に掛かる範囲・短すぎる範囲は `NoValidTime` で拒否する。先の方だけを作った文書でも `StartRecognition` で残りを始められ、作った所は無音として渡す。`ProjectMetadataView` に `recordedEndAt` を足し、`recordedAt` とともに録音の開始・停止でコアが入れる（入っている時刻は変えない）。

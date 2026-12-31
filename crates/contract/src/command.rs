@@ -439,6 +439,26 @@ pub enum Command {
         to: SamplePos,
         text: Option<String>,
     },
+    /// 時刻 `[from, to)` をちょうど 1 つの Chunk に切り出し、その音を認識して中の文字を差し替える
+    /// （ADR-0002 I-28）。発話の無い所も、既存の Chunk に掛かる所も含められる。外の文字は残す。
+    /// 文字が出なければ何も変えず `chunkNotHeard` で知らせる。
+    #[serde(rename_all = "camelCase")]
+    RecutChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
+    },
+    /// 時刻が `[from, to)` の中の文字を消す（音声は残す）。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    ClearRange {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
+    },
     /// 音声の前後を切り取り、`keep` だけを残す（`None` なら切り取りをやめる）。元に戻せる。
     /// 次の保存で、範囲の外の音声と本文を廃棄し、時刻を数え直す（保存履歴は新しく始める）。
     /// 録音中・認識中は拒否する。

@@ -112,7 +112,10 @@ export interface TimelineProps {
   /** タイムライン編集から本文へ戻る。`segmentId` があれば、その先頭へ。 */
   onExitTimeline: (segmentId: string | null) => void;
   onMergeSelection: (selection: TimelineSelection) => void;
-  onClearSelection: (selection: TimelineSelection) => void;
+  /** 範囲の中の文字を消す。 */
+  onClearRange: (span: SampleSpan) => void;
+  /** 範囲を 1 つのチャンクに切り出して認識する。拒否されたら理由を返す。 */
+  onRecut: (span: SampleSpan) => Promise<string | null>;
   onCopySelection: (selection: TimelineSelection) => void;
   /** 重ねて出したもの（新しいチャンク・切り取り）から本文へ戻る（Esc）。 */
   onExitBoundary: () => void;
@@ -128,10 +131,12 @@ export interface TimelineApi {
   exit: () => void;
   /** 近くの端をつかむ（セグメント編集なら、タイムライン編集に入って）。 */
   focusNearestBoundary: () => void;
-  /** 前後のものを選び、その区間を返す。 */
+  /** 前後のチャンクへ移り、その区間を返す。 */
   step: (direction: -1 | 1) => TimelineSelection | null;
   /** タイムライン編集で選んでいる区間。セグメント編集なら null。 */
   selection: () => TimelineSelection | null;
+  /** タイムライン編集のカーソルの時刻。セグメント編集なら null。 */
+  cursor: () => number | null;
   focusCursor: () => void;
   /** カーソルにいちばん近い、文字の無い所に新しいチャンクを作る範囲を出す。 */
   openNewChunk: () => void;
@@ -195,7 +200,8 @@ export function Timeline({
   onSelectUnit,
   onExitTimeline,
   onMergeSelection,
-  onClearSelection,
+  onClearRange,
+  onRecut,
   onCopySelection,
   onExitBoundary,
   onEnterBoundary,
@@ -324,12 +330,11 @@ export function Timeline({
     const active = segments.find((s) => s.id === activeSegmentId);
     return caretTime.get() ?? active?.start ?? store.get().playbackPosition;
   };
-  const create = useRef((_at: number) => {});
+  const create = useRef((_span: SampleSpan | number) => {});
   const edit = useTimelineEdit({
     mode,
     document,
     rate,
-    pps,
     total: totalSamples,
     readOnly,
     locks: recognitionLocks,
@@ -340,9 +345,11 @@ export function Timeline({
     onMoveInner: onMoveSegmentBoundary,
     onExit: onExitTimeline,
     onMerge: onMergeSelection,
-    onClear: onClearSelection,
+    onClear: onClearRange,
     onCopy: onCopySelection,
-    onCreate: (at) => create.current(at),
+    onRecut: async (span) => setBoundaryError(await onRecut(span)),
+    onCreate: (span) => create.current(span),
+    onCreateAt: (at) => create.current(at),
     onProblem: setBoundaryError,
   });
   /** 重ねて出したもの（新しいチャンクなど）を閉じた後の戻り先。 */
@@ -373,13 +380,20 @@ export function Timeline({
       el.scrollTop = Math.max(0, top - el.clientHeight / 4);
     }
   };
-  create.current = (at) => {
-    setBoundaryError(null);
+  create.current = (target) => {
+    const at = typeof target === "number" ? target : target.start;
     if (recognizeBlocked) openNewChunk(at);
-    else newChunk.recognizeAt(at);
+    else if (typeof target === "number") newChunk.recognizeAt(target);
+    else newChunk.recognizeSpan(target);
   };
   /** Shift を押しながらのドラッグで範囲を引いている（引き始めの時刻）。 */
   const drawing = useRef<number | null>(null);
+  const drawn = useRef(false);
+  const drawRange = (from: number, to: number) => {
+    if (mode !== "timeline" && !edit.enter(from)) return;
+    if (!drawn.current) edit.moveTo(from);
+    edit.moveTo(to, true);
+  };
 
   // ---- ドラッグでスクロール（少し動かしてから。動かさずに離したらクリックとして扱う）----
   const drag = useRef<{ id: number; y: number; top: number } | null>(null);
@@ -396,8 +410,6 @@ export function Timeline({
     if (event.shiftKey) {
       // 本文の選択を広げない。離した後のクリックでも移らない。
       event.preventDefault();
-      onEnterBoundary();
-      setBoundaryError(null);
       el.setPointerCapture(event.pointerId);
       dragMoved.current = true;
     }
@@ -407,7 +419,10 @@ export function Timeline({
     const el = scrollRef.current;
     if (!d || !el || d.id !== event.pointerId) return;
     if (drawing.current !== null) {
-      newChunk.drag(drawing.current, sampleAt(event.clientY), false);
+      // 少し動かすまでは Shift+クリック（今のカーソルから広げる）とみなす。
+      if (Math.abs(event.clientY - d.y) < DRAG_THRESHOLD && !drawn.current) return;
+      drawRange(drawing.current, sampleAt(event.clientY));
+      drawn.current = true;
       return;
     }
     const dy = event.clientY - d.y;
@@ -425,9 +440,13 @@ export function Timeline({
     drag.current = null;
     setDragging(false);
     if (drawing.current !== null) {
-      if (event.type === "pointercancel") newChunk.cancel();
-      else newChunk.drag(drawing.current, sampleAt(event.clientY), true);
+      if (!drawn.current && event.type !== "pointercancel") {
+        if (mode === "timeline") edit.moveTo(sampleAt(event.clientY), true);
+        else edit.enter(sampleAt(event.clientY));
+      }
+      edit.focusCursor();
       drawing.current = null;
+      drawn.current = false;
     }
     if (scrollRef.current?.hasPointerCapture(event.pointerId)) {
       scrollRef.current.releasePointerCapture(event.pointerId);
@@ -471,10 +490,8 @@ export function Timeline({
     }
     if (!current) {
       const active = segments.find((s) => s.id === activeSegmentId);
-      const chosen = edit.active ? edit.unit : null;
-      const index = chosen
-        ? chunks.findIndex((c) => c.id === chosen.chunkId)
-        : chunkIndexAt(chunks, caretTime.get() ?? active?.start ?? 0);
+      const at = edit.active ? edit.atNow() : (caretTime.get() ?? active?.start ?? 0);
+      const index = chunkIndexAt(chunks, at);
       const range = chunkEdgeRange(chunks, segments, index, edge, rate, totalSamples);
       if (!range) return setBoundaryError(tr("timeline.nudgeChunkEdgeSetBoundaryError"));
       current = { ...range, to: range.at };
@@ -510,11 +527,12 @@ export function Timeline({
       },
       exit: edit.exit,
       focusNearestBoundary: () => edit.holdNearest(startAt()),
+      cursor: () => (mode === "timeline" ? edit.atNow() : null),
       step: edit.step,
       selection: () => (mode === "timeline" ? edit.selectionNow() : null),
       focusCursor: edit.focusCursor,
       openNewChunk: () => {
-        if (edit.active && edit.unit) return openNewChunk(edit.unit.start, true);
+        if (edit.active) return openNewChunk(edit.atNow(), true);
         const active = segments.find((s) => s.id === activeSegmentId);
         openNewChunk(caretTime.get() ?? active?.end ?? store.get().playbackPosition, true);
       },
@@ -617,17 +635,20 @@ export function Timeline({
           className={styles.track}
           style={{ height }}
           onClickCapture={(event) => {
-            // タイムライン編集では、押した所のものを選ぶ（本文へは移らない）。
+            // タイムライン編集では、押した所へカーソルを移す（本文へは移らない）。
             if (mode !== "timeline" || (event.target as HTMLElement).closest(HANDLES)) return;
             event.stopPropagation();
             const at = Math.min(totalSamples, sampleAt(event.clientY));
-            edit.chooseAt(at);
+            edit.moveTo(at);
             edit.focusCursor();
             if (!playing) onSeek(at);
           }}
           onDoubleClick={(event) => {
-            if (mode === "timeline" || (event.target as HTMLElement).closest(HANDLES)) return;
-            edit.enter(sampleAt(event.clientY));
+            if ((event.target as HTMLElement).closest(HANDLES)) return;
+            // 本文の語と同じく、2 回押したらその 1 つ（チャンク・文字の無い所）を選ぶ。
+            const at = sampleAt(event.clientY);
+            if (mode === "timeline" || edit.enter(at)) edit.selectAt(at);
+            edit.focusCursor();
           }}
           onClick={(event) => {
             if (event.target !== event.currentTarget) return;
@@ -693,7 +714,7 @@ export function Timeline({
           />
           {/* 編集する位置を示す線は 1 本だけ。セグメント編集では本文のカーソル、タイムライン編集では選んだ所。 */}
           {mode === "segment" && <CaretLine store={caretTime} toY={toY} rate={rate} />}
-          <TimelineCursor control={edit} rate={rate} toY={toY} sampleAt={sampleAt} />
+          <TimelineCursor control={edit} rate={rate} total={totalSamples} toY={toY} sampleAt={sampleAt} />
           <Playhead store={store} toY={toY} />
         </div>
       </div>

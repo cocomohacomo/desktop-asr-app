@@ -347,6 +347,91 @@ function commitSegments(
   ]);
 }
 
+/** `range` の外の発話。掛かる発話は、外に残る文字だけにする（文字は等間隔とみなす）。 */
+function outsideOf(document: DocumentView, range: { start: number; end: number }, mutators: EditMutators) {
+  return document.segments
+    .flatMap((s): SegmentView[] => {
+      if (s.end <= range.start || range.end <= s.start) return [s];
+      const letters = graphemes(s.text);
+      const offsetAt = (at: number) => {
+        const share = (at - s.start) / (s.end - s.start);
+        return Math.round(Math.min(1, Math.max(0, share)) * letters.length);
+      };
+      const part = (id: string, from: number, to: number, start: number, end: number): SegmentView[] =>
+        to > from && end > start
+          ? [
+              {
+                ...s,
+                id,
+                start,
+                end,
+                text: letters.slice(from, to).join(""),
+                speakerSpans: [{ from: 0, to: to - from, speakerId: s.speakerSpans[0]?.speakerId ?? null }],
+                suggestions: [],
+              },
+            ]
+          : [];
+      const left = part(s.id, 0, offsetAt(range.start), s.start, range.start);
+      const id = left.length > 0 ? newSegmentId(mutators) : s.id;
+      return [...left, ...part(id, offsetAt(range.end), letters.length, range.end, s.end)];
+    })
+    .toSorted((a, b) => a.start - b.start);
+}
+
+/** `range` を空け（`text` があれば 1 つのチャンクにして入れ）、発話の残らない切れ端のチャンクを外す（コアと同じ）。 */
+function commitCut(
+  mutators: EditMutators,
+  range: { start: number; end: number },
+  outside: readonly SegmentView[],
+  text: string | null,
+  label: string,
+) {
+  const { start, end } = range;
+  const chunkId = newSegmentId(mutators);
+  const kept = mutators
+    .getDocument()
+    .chunks.flatMap((c): ChunkView[] => {
+      if (c.end <= start || end <= c.start) return [c];
+      const left = { ...c, end: start };
+      const right = { ...c, start: end };
+      const both = left.end > left.start && right.end > right.start;
+      return [left, both ? { ...right, id: newSegmentId(mutators) } : right].filter(
+        (side) => side.end > side.start && outside.some((s) => s.start < side.end && side.start < s.end),
+      );
+    });
+  const chunks = (
+    text === null
+      ? kept
+      : [
+          ...kept,
+          { id: chunkId, start, end, state: "recognized", representativeSpeaker: { kind: "unknown" } } as ChunkView,
+        ]
+  ).toSorted((a, b) => a.start - b.start);
+  const segments = outside.map((s) => withChunkIds(s, chunks));
+  if (text !== null) {
+    const at = segments.findIndex((s) => s.start >= end);
+    segments.splice(at < 0 ? segments.length : at, 0, {
+      id: newSegmentId(mutators),
+      chunkIds: [chunkId],
+      text,
+      start,
+      end,
+      speakerSpans: [{ from: 0, to: graphemes(text).length, speakerId: null }],
+      timePrecision: "segment",
+      language: null,
+      suggestions: [],
+      locked: false,
+      editProtected: true,
+    });
+  }
+  commitSegments(mutators, label, segments, chunks);
+}
+
+/** 認識の終わった範囲を、`text` の 1 つのチャンクに差し替える。 */
+export function commitRecut(mutators: EditMutators, range: { start: number; end: number }, text: string) {
+  commitCut(mutators, range, outsideOf(mutators.getDocument(), range, mutators), text, "範囲を切り出して再認識");
+}
+
 export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
@@ -442,43 +527,21 @@ export function handleEditCommand(
         message: "文字のある所には、新しいチャンクを作れません。",
       };
     }
-    const chunkId = newSegmentId(mutators);
-    // 掛かっているチャンクは切り、発話の残らない切れ端は外す（コアと同じ）。
-    const chunks = document.chunks
-      .flatMap((c): ChunkView[] =>
-        within(c)
-          ? [
-              { ...c, end: start },
-              { ...c, id: newSegmentId(mutators), start: end },
-            ].filter(
-              (side) =>
-                side.end > side.start &&
-                document.segments.some((s) => s.start < side.end && side.start < s.end),
-            )
-          : [c],
-      )
-      .concat({ id: chunkId, start, end, state: "recognized", representativeSpeaker: { kind: "unknown" } })
-      .toSorted((a, b) => a.start - b.start);
-    const created: SegmentView = {
-      id: newSegmentId(mutators),
-      chunkIds: [chunkId],
-      text,
-      start,
-      end,
-      speakerSpans: [{ from: 0, to: graphemes(text).length, speakerId: null }],
-      timePrecision: "segment",
-      language: null,
-      suggestions: [],
-      locked: false,
-      editProtected: true,
-    };
-    const at = document.segments.findIndex((s) => s.start >= end);
-    commitSegments(
-      mutators,
-      "新しいチャンクを作る",
-      document.segments.toSpliced(at < 0 ? document.segments.length : at, 0, created),
-      chunks,
-    );
+    commitCut(mutators, { start, end }, document.segments, text, "新しいチャンクを作る");
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ClearRange") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const range = { start: command.from, end: command.to };
+    const segments = outsideOf(document, range, mutators);
+    const lengthOf = (all: readonly SegmentView[]) => all.reduce((n, s) => n + graphemes(s.text).length, 0);
+    if (lengthOf(segments) === lengthOf(document.segments)) {
+      return { status: "rejected", code: "NoValidTime", message: "選んだ範囲に文字がありません。" };
+    }
+    commitCut(mutators, range, segments, null, "範囲の文字を消す");
     return { status: "accepted" };
   }
 

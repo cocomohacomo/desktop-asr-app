@@ -289,3 +289,129 @@ fn 話者は見本の声と比べて付け_まとめて元に戻る() {
         assert_eq!(texts(&core), ["あいうえ", "かきくけ"]);
     }
 }
+
+fn recut(core: &mut Core, from: f64, to: f64, heard: &[AsrEvent]) -> Vec<CoreEvent> {
+    let (job, _, _) = core.recut_chunk(core.revision(), at(from), at(to)).unwrap();
+    for event in heard {
+        hear(core, event.clone());
+    }
+    core.finish_job(job.id, None)
+}
+
+/// 時刻が重ならず、発話がどれも Chunk に掛かり、`range` がちょうど 1 つの Chunk。
+fn assert_one_chunk(core: &Core, from: f64, to: f64) {
+    let chunks = core.document().chunks();
+    assert!(
+        chunks
+            .windows(2)
+            .all(|c| c[0].range.end() <= c[1].range.start())
+    );
+    assert!(
+        chunks
+            .iter()
+            .any(|c| c.range.start().0 == at(from).0 && c.range.end().0 == at(to).0),
+        "{chunks:?}"
+    );
+}
+
+#[test]
+fn 発話の途中から無い所までを1つのチャンクに切り出し_外の文字は残す() {
+    let mut core = core();
+    let before = core.document().clone();
+    let origin = before.segments()[0].chars()[0].speaker;
+    assert!(origin.is_some());
+    // 1〜4 秒。聞かせるのは 0〜5.5 秒なので、セッションの 0 秒は音声の 0 秒。
+    let events = recut(&mut core, 1.0, 4.0, &[spoken("あいさしすせ", 0.0)]);
+    assert!(noticed(&events, "reRecognitionDone"));
+    assert_eq!(texts(&core), ["あい", "さしすせ", "かきくけ"]);
+    let segments = core.document().segments();
+    // 前に残った発話の ID は変わらず、差し替えた所は元の話者のまま。
+    assert_eq!(segments[0].id(), before.segments()[0].id());
+    assert_eq!(segments[0].range().end().0, at(1.0).0);
+    assert!(segments[1].chars().iter().all(|c| c.speaker == origin));
+    assert_one_chunk(&core, 1.0, 4.0);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().segments(), before.segments());
+    assert_eq!(core.document().chunks(), before.chunks());
+}
+
+#[test]
+fn 発話の中だけを切り出すと前後が残る() {
+    let mut core = core();
+    recut(&mut core, 10.5, 11.5, &[spoken("がぎ", 1.5)]);
+    assert_eq!(texts(&core), ["あいうえ", "か", "がぎ", "け"]);
+    assert_one_chunk(&core, 10.5, 11.5);
+}
+
+#[test]
+fn 複数のチャンクに掛かる範囲も1つのチャンクになる() {
+    let mut core = core();
+    recut(
+        &mut core,
+        0.5,
+        11.0,
+        &[spoken("いう", 0.5), spoken("か", 10.0)],
+    );
+    assert_eq!(texts(&core), ["あ", "いう", "か", "くけ"]);
+    assert_one_chunk(&core, 0.5, 11.0);
+}
+
+#[test]
+fn 切り出しで文字が出なければ何も変えない() {
+    let mut core = core();
+    let before = core.document().clone();
+    let events = recut(&mut core, 1.0, 4.0, &[]);
+    assert!(noticed(&events, "chunkNotHeard"));
+    assert_eq!(core.document().segments(), before.segments());
+    assert_eq!(core.document().chunks(), before.chunks());
+    let short = core.recut_chunk(core.revision(), at(1.0), at(1.2));
+    assert_eq!(code(&short.unwrap_err()), Some(RejectCode::NoValidTime));
+}
+
+#[test]
+fn 切り出した段落の始まりは残る() {
+    let mut core = core();
+    let id = core.document().segments()[1].id().to_string();
+    let broken = core.execute(&Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: contract::TextPos {
+            segment_id: contract::Id16(id),
+            offset: 0,
+        },
+        speakers: None,
+    });
+    assert_eq!(broken.0, CommandResult::Accepted);
+    // 8.5 秒から聞かせる。
+    recut(&mut core, 10.0, 11.0, &[spoken("かき", 1.5)]);
+    assert_eq!(texts(&core), ["あいうえ", "かき", "くけ"]);
+    let starts: Vec<bool> = core
+        .document()
+        .segments()
+        .iter()
+        .map(|s| s.marks().paragraph)
+        .collect();
+    assert_eq!(starts[1..], [true, false]);
+}
+
+#[test]
+fn 範囲の文字だけを消し_1回で元に戻せる() {
+    let mut core = core();
+    let before = core.document().clone();
+    let clear = |core: &mut Core, from: f64, to: f64| {
+        core.execute(&Command::ClearRange {
+            base_doc_revision: core.revision(),
+            from: at(from),
+            to: at(to),
+        })
+        .0
+    };
+    assert_eq!(clear(&mut core, 0.5, 11.0), CommandResult::Accepted);
+    assert_eq!(texts(&core), ["あ", "くけ"]);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().segments(), before.segments());
+    // 文字の無い所。
+    assert!(code(&clear(&mut core, 5.0, 7.0)).is_some());
+    // 全部消してもよい。
+    assert_eq!(clear(&mut core, 0.0, 20.0), CommandResult::Accepted);
+    assert_eq!(texts(&core), [] as [&str; 0]);
+}

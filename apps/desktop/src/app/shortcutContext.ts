@@ -1,4 +1,4 @@
-import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
+import { CURSOR_FINE, CURSOR_STEP, speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
 import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS } from "./limits.ts";
 import { SHORTCUT_NOTES } from "./shortcutNotes.ts";
 import { tr } from "../i18n.ts";
@@ -126,10 +126,13 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "timeline":
       return [
-        ...pair(["timelinePrev", "timelineNext"], tr("shortcutContext.timelineMove")),
+        ...pair(["timelinePrev", "timelineNext"], tr("shortcutContext.timelineMove", { s: CURSOR_STEP })),
+        ...pair(["timelinePrevFine", "timelineNextFine"], tr("shortcutContext.timelineFine", { s: CURSOR_FINE })),
+        ...pair(["timelinePrevSegment", "timelineNextSegment"], tr("shortcutContext.timelineSegment")),
+        ...pair(["timelinePrevChunk", "timelineNextChunk"], tr("shortcutContext.timelineChunk")),
         ...pair(["timelineExtendPrev", "timelineExtendNext"], tr("shortcutContext.timelineExtend")),
+        ...pair(["timelineExtendPrevChunk", "timelineExtendNextChunk"], tr("shortcutContext.timelineExtendChunk")),
         ...pair(["timelinePrevGap", "timelineNextGap"], tr("shortcutContext.timelineGap")),
-        ...pair(["timelineEdgeStart", "timelineEdgeEnd"], tr("shortcutContext.timelineEdge")),
         ...k("timelineOpen", tr("shortcutContext.timelineOpen")),
         ...k("timelineMerge", tr("keyboardShortcuts.timelineMergeLabel")),
         ...k("timelineClear", tr("keyboardShortcuts.timelineClearLabel")),
@@ -144,7 +147,6 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       return [
         ...pair(["boundaryEarlier", "boundaryLater"], tr("shortcutContext.boundaryPair")),
         ...pair(["boundaryEarlierFine", "boundaryLaterFine"], tr("shortcutContext.boundaryPair2", { ms: BOUNDARY_FINE_MS })),
-        ...pair(["timelineEdgeStart", "timelineEdgeEnd"], tr("shortcutContext.timelineEdge")),
         ...pair(["boundaryPrev", "boundaryNext"], tr("shortcutContext.boundaryPair3")),
         ...pair(["boundaryPrevChunk", "boundaryNextChunk"], tr("shortcutContext.boundaryPair4")),
         ...k("boundaryCommit", tr("shortcutContext.boundaryBoundaryCommitK")),

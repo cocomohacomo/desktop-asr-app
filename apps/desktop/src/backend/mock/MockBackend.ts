@@ -22,7 +22,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
-import { handleEditCommand, opSegmentIds, withSpeaker } from "./editOps.ts";
+import { commitRecut, handleEditCommand, opSegmentIds, withSpeaker, type EditMutators } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -828,6 +828,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "JoinIntoChunk" ||
         command.type === "ExtractChunk" ||
         command.type === "CreateChunk" ||
+        command.type === "RecutChunk" ||
+        command.type === "ClearRange" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
@@ -881,6 +883,24 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      const editMutators: EditMutators = {
+        getDocument: () => document,
+        setDocument: (next) => {
+          document = next;
+        },
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        pushHistory,
+        undoEvent,
+        emitAll,
+        nextSegmentSerial: () => nextSegmentSerial,
+        bumpSegmentSerial: () => {
+          nextSegmentSerial += 1;
+        },
+        markDirty,
+      };
       const recognitionResult = handleRecognitionCommand(
         command,
         recognitionBundle,
@@ -907,11 +927,9 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
               ]);
               return;
             }
-            void this.invoke({
-              ...heard,
-              baseDocRevision: document.docRevision,
-              text: "ここは新しく認識した文です。",
-            });
+            const text = "ここは新しく認識した文です。";
+            if (heard.type === "RecutChunk") commitRecut(editMutators, { start: heard.from, end: heard.to }, text);
+            else void this.invoke({ ...heard, baseDocRevision: document.docRevision, text });
           },
         },
       );
@@ -994,24 +1012,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      const editResult = handleEditCommand(command, {
-        getDocument: () => document,
-        setDocument: (next) => {
-          document = next;
-        },
-        getStatus: () => status,
-        setStatus: (next) => {
-          status = next;
-        },
-        pushHistory,
-        undoEvent,
-        emitAll,
-        nextSegmentSerial: () => nextSegmentSerial,
-        bumpSegmentSerial: () => {
-          nextSegmentSerial += 1;
-        },
-        markDirty,
-      });
+      const editResult = handleEditCommand(command, editMutators);
       if (editResult) return editResult;
 
       if (command.type === "TrimAudio") {

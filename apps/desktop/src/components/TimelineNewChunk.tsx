@@ -15,7 +15,7 @@ import {
   timelineBoundaryStep,
   type BoundaryKeyAction,
 } from "../app/timelineView.ts";
-import { draggedSpan, emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "../app/newChunk.ts";
+import { emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "../app/newChunk.ts";
 import { comboFromEvent, shortcutActionOf } from "../app/keyboardShortcuts.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { keptSpan } from "../app/trim.ts";
@@ -33,8 +33,6 @@ export interface NewChunkDraft {
   span: SampleSpan;
   /** 文字を打つ欄を出している。 */
   typing: boolean;
-  /** ドラッグで範囲を引いている。 */
-  dragging?: boolean;
   /** 認識を頼んで、結果を待っている。 */
   waiting?: boolean;
   error?: string;
@@ -132,14 +130,10 @@ export function useNewChunk({
       if (!gap) return onProblem(tr("timelineNewChunk.notEmpty"));
       void send({ gap, span: firstSpan(gap, at, rate), typing: false }, null);
     },
-    /** `from` から `to` までドラッグで引いた。 */
-    drag: (from: number, to: number, done: boolean) => {
-      const gap = blocked ? null : gapAt(gaps(), from);
-      if (!gap) {
-        if (done) onProblem(blocked ?? tr("timelineNewChunk.notEmpty"));
-        return;
-      }
-      setDraft({ gap, span: draggedSpan(gap, from, to, rate), typing: false, dragging: !done });
+    /** 選んだ範囲（文字の無い所の中）を認識する。 */
+    recognizeSpan: (span: SampleSpan) => {
+      if (blocked) return onProblem(blocked);
+      void send({ gap: gapAt(gaps(), span.start) ?? span, span, typing: false }, null);
     },
     move: (edge: Edge, to: (now: number) => number) =>
       setDraft((d) =>
@@ -244,15 +238,15 @@ export function NewChunkPanel({
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
-  const shown = draft !== null && !draft.dragging && !draft.waiting;
+  const shown = draft !== null && !draft.waiting;
   const typing = draft?.typing ?? false;
   useLayoutEffect(() => {
     if (shown) (typing ? input.current : panel.current)?.focus({ preventScroll: true });
   }, [shown, typing]);
-  if (!draft || draft.dragging) return null;
+  if (!draft) return null;
   const { span, error, waiting } = draft;
   const keys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
-  const sides = [...bindings.timelineEdgeStart, ...bindings.timelineEdgeEnd].join(" ");
+  const sides = [...bindings.timelinePrevChunk, ...bindings.timelineNextChunk].join(" ");
   return (
     <div
       ref={panel}
@@ -348,8 +342,8 @@ export function useNewChunkKeys(
     if (event.key === "Tab") return;
     const side = shortcutActionOf(comboFromEvent(event.nativeEvent), bindings, ["timeline"]);
     const action: BoundaryKeyAction | null =
-      side === "timelineEdgeStart" || side === "timelineEdgeEnd"
-        ? { type: "go", direction: side === "timelineEdgeStart" ? "prev" : "next", chunkOnly: false }
+      side === "timelinePrevChunk" || side === "timelineNextChunk"
+        ? { type: "go", direction: side === "timelinePrevChunk" ? "prev" : "next", chunkOnly: false }
         : boundaryKeyAction(event.nativeEvent, bindings);
     if (!action) return;
     event.preventDefault();

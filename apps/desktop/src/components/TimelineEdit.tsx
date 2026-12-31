@@ -1,4 +1,4 @@
-import type { ChunkEdge, DocumentView, RecognitionLock } from "@desktop-asr/contract";
+import type { ChunkEdge, DocumentView, RecognitionLock, SampleSpan } from "@desktop-asr/contract";
 import {
   useContext,
   useEffect,
@@ -11,126 +11,155 @@ import {
 } from "react";
 import {
   comboFromEvent,
+  CURSOR_FINE,
+  CURSOR_STEP,
   shortcutActionOf,
   type ShortcutAction,
   type TimelineAction,
 } from "../app/keyboardShortcuts.ts";
-import { BOUNDARY_FINE_MS } from "../app/limits.ts";
+import { BOUNDARY_FINE_MS, CURSOR_FINE_MS, CURSOR_STEP_MS } from "../app/limits.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import {
   boundaryKeyOf,
+  caretRange,
+  edgesOf,
   gripOf,
   gripRange,
-  movedIndex,
-  refOf,
-  timelineUnits,
-  unitIndex,
-  unitIndexAt,
+  movedCaret,
+  nextGap,
+  nextPoint,
+  spanAt,
   type EditMode,
   type Grip,
-  type TimelineUnit,
-  type UnitMove,
-  type UnitRef,
+  type TimelineCaret,
 } from "../app/timelineEdit.ts";
+import { emptyGaps } from "../app/newChunk.ts";
 import {
   adjacentBoundary,
   boundaryKeyAction,
-  fineBoundaryStep,
   formatDelta,
   formatPrecise,
   timelineBoundaries,
-  timelineBoundaryStep,
   type BoundaryKeyAction,
 } from "../app/timelineView.ts";
 import { keptSpan } from "../app/trim.ts";
 import { tr } from "../i18n.ts";
 import styles from "./TimelineEdit.module.css";
 
-/** タイムライン編集モードで選んでいる区間。 */
-export interface TimelineSelection {
-  start: number;
-  end: number;
-  /** 選んだチャンクの発話（文書順）。文字の無い所だけなら空。 */
+/** タイムライン編集で操作の対象になる所。範囲を選んでいればその範囲、無ければカーソルのあるチャンク。 */
+export interface TimelineSelection extends SampleSpan {
+  /** 範囲を選んでいる。 */
+  ranged: boolean;
+  /** 掛かっている発話（文書順）。 */
   segmentIds: string[];
   chunkIds: string[];
 }
 
-const MOVES: Partial<Record<TimelineAction, readonly [UnitMove, boolean]>> = {
-  timelinePrev: ["prev", false],
-  timelineNext: ["next", false],
-  timelineExtendPrev: ["prev", true],
-  timelineExtendNext: ["next", true],
-  timelinePrevGap: ["prevGap", false],
-  timelineNextGap: ["nextGap", false],
-  timelineFirst: ["first", false],
-  timelineLast: ["last", false],
+type Direction = -1 | 1;
+/** 動かし方: 秒数、発話・チャンクの境目、チャンク 1 つ分、音声の端。 */
+type Move = "step" | "fine" | "segment" | "chunk" | "whole" | "end";
+
+const MOVES: Partial<Record<TimelineAction, readonly [Move, Direction, boolean]>> = {
+  timelinePrev: ["step", -1, false],
+  timelineNext: ["step", 1, false],
+  timelinePrevFine: ["fine", -1, false],
+  timelineNextFine: ["fine", 1, false],
+  timelinePrevSegment: ["segment", -1, false],
+  timelineNextSegment: ["segment", 1, false],
+  timelinePrevChunk: ["chunk", -1, false],
+  timelineNextChunk: ["chunk", 1, false],
+  timelineFirst: ["end", -1, false],
+  timelineLast: ["end", 1, false],
+  timelineExtendPrev: ["step", -1, true],
+  timelineExtendNext: ["step", 1, true],
+  timelineExtendPrevFine: ["fine", -1, true],
+  timelineExtendNextFine: ["fine", 1, true],
+  timelineExtendPrevSegment: ["segment", -1, true],
+  timelineExtendNextSegment: ["segment", 1, true],
+  timelineExtendPrevChunk: ["chunk", -1, true],
+  timelineExtendNextChunk: ["chunk", 1, true],
+  timelineExtendPrevWhole: ["whole", -1, true],
+  timelineExtendNextWhole: ["whole", 1, true],
+  timelineExtendFirst: ["end", -1, true],
+  timelineExtendLast: ["end", 1, true],
 };
 
 export interface TimelineEditOptions {
   mode: EditMode;
   document: DocumentView | null;
   rate: number;
-  pps: number;
   total: number;
   readOnly: boolean;
   locks: readonly RecognitionLock[];
   /** 見える所へスクロールする。 */
   reveal: (from: number, to: number) => void;
   onMode: (mode: EditMode) => void;
-  /** 選んだ区間が変わった。 */
+  /** 対象が変わった。 */
   onSelect: (selection: TimelineSelection) => void;
   onMoveEdge: (chunkId: string, edge: ChunkEdge, to: number) => Promise<string | null>;
   onMoveInner: (segmentId: string, to: number) => Promise<string | null>;
   /** 本文へ戻る。`segmentId` があれば、その先頭へ。 */
   onExit: (segmentId: string | null) => void;
   onMerge: (selection: TimelineSelection) => void;
-  onClear: (selection: TimelineSelection) => void;
+  onClear: (span: SampleSpan) => void;
   onCopy: (selection: TimelineSelection) => void;
-  /** 文字の無い所を認識して、チャンクを作る。 */
-  onCreate: (at: number) => void;
+  /** 文字のある所に掛かる範囲を、1 つのチャンクに切り出して認識する。 */
+  onRecut: (span: SampleSpan) => void;
+  /** 文字の無い範囲を認識して、チャンクを作る。 */
+  onCreate: (span: SampleSpan) => void;
+  /** カーソルのある、文字の無い所を認識する。 */
+  onCreateAt: (at: number) => void;
   onProblem: (message: string | null) => void;
 }
 
-/** タイムライン編集モード: 選ぶ・端を動かす・キー。 */
+/** タイムライン編集モード: カーソルを動かす・範囲を選ぶ・端を動かす・キー。 */
 export function useTimelineEdit(options: TimelineEditOptions) {
-  const { mode, document, rate, pps, total, readOnly, locks, onProblem } = options;
+  const { mode, document, rate, total, readOnly, locks, onProblem } = options;
   const bindings = useContext(ShortcutBindingsContext);
   const chunks = useMemo(() => document?.chunks ?? [], [document?.chunks]);
   const segments = useMemo(() => document?.segments ?? [], [document?.segments]);
   const kept = document && keptSpan(document);
-  const units = useMemo(
-    () => timelineUnits(chunks, segments, kept && { start: kept.start, end: kept.end }, rate),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chunks, segments, kept?.start, kept?.end, rate],
-  );
+  const from = kept?.start ?? 0;
+  const until = Math.max(from, kept?.end ?? total);
   const boundaries = useMemo(() => timelineBoundaries(chunks, segments), [chunks, segments]);
+  // 文字を消したチャンクは、カーソルの止まる所にしない。
+  const written = useMemo(
+    () => chunks.filter((c) => segments.some((s) => s.start < c.end && c.start < s.end)),
+    [chunks, segments],
+  );
+  const points = useMemo(
+    () => ({ segment: edgesOf(segments), chunk: edgesOf(written) }),
+    [segments, written],
+  );
 
-  const [selected, setSelected] = useState<{ anchor: UnitRef; focus: UnitRef } | null>(null);
+  const [placed, setCaret] = useState<TimelineCaret>({ at: 0, anchor: null });
+  // キーは描き直しより速く続くことがあるので、今の値は ref に持つ。
+  const caretRef = useRef(placed);
+  const place = (next: TimelineCaret) => {
+    caretRef.current = next;
+    setCaret(next);
+  };
   const [grip, setGrip] = useState<Grip | null>(null);
   /** つかんだ端の仮の位置。動かしていなければ null。 */
   const [to, setTo] = useState<number | null>(null);
-  /** モードに入ったときに選んだもの（選び直さずに戻れば、本文の元のカーソルへ戻す）。 */
-  const entered = useRef<string | null>(null);
+  /** モードに入ったときの位置（動かさずに戻れば、本文の元のカーソルへ戻す）。 */
+  const entered = useRef<number | null>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
-  const repeats = useRef(0);
   const active = mode === "timeline";
 
-  const indexes = (at = selected) => {
-    if (!at || units.length === 0) return null;
-    const focus = unitIndex(units, at.focus);
-    const anchor = at.anchor === at.focus ? focus : unitIndex(units, at.anchor);
-    return { anchor, focus, first: Math.min(anchor, focus), last: Math.max(anchor, focus) };
-  };
-  const selectionOf = (at = selected): TimelineSelection | null => {
-    const found = indexes(at);
-    if (!found) return null;
-    const chosen = units.slice(found.first, found.last + 1);
-    const ids = new Set(chosen.flatMap((u) => u.segmentIds));
+  const inside = (at: number) => Math.round(Math.min(until, Math.max(from, at)));
+  const gaps = () => emptyGaps(segments, { start: from, end: until }, rate);
+  const over = <T extends SampleSpan & { id: string }>(spans: readonly T[], span: SampleSpan) =>
+    spans.filter((s) => s.start < span.end && span.start < s.end).map((s) => s.id);
+  const selectionOf = (caret = caretRef.current): TimelineSelection => {
+    const range = caretRange(caret);
+    const span = range ?? spanAt(written, caret.at) ?? { start: caret.at, end: caret.at };
     return {
-      start: chosen[0]!.start,
-      end: chosen.at(-1)!.end,
-      segmentIds: segments.filter((s) => ids.has(s.id)).map((s) => s.id),
-      chunkIds: chosen.flatMap((u) => u.chunkId ?? []),
+      start: span.start,
+      end: span.end,
+      ranged: range !== null,
+      segmentIds: over(segments, span),
+      chunkIds: over(chunks, span),
     };
   };
 
@@ -139,55 +168,70 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     setGrip(null);
     setTo(null);
   };
-  const choose = (anchor: TimelineUnit, focus: TimelineUnit) => {
+  /** カーソルを `at` へ動かす（`extend` なら範囲を選ぶ）。 */
+  const moveTo = (at: number, extend = false) => {
     release();
     onProblem(null);
-    const ref = refOf(focus);
-    const next = { anchor: anchor === focus ? ref : refOf(anchor), focus: ref };
-    setSelected(next);
-    options.reveal(focus.start, focus.end);
+    const next = movedCaret(caretRef.current, inside(at), extend);
+    place(next);
+    options.reveal(next.at, next.at);
   };
-  const chooseAt = (at: number): TimelineUnit | null => {
-    const unit = units[unitIndexAt(units, at)];
-    if (unit) choose(unit, unit);
-    return unit ?? null;
+  /** 範囲を選ぶ（カーソルは終わり）。 */
+  const select = (span: SampleSpan) => {
+    release();
+    onProblem(null);
+    place({ anchor: inside(span.start), at: inside(span.end) });
+    options.reveal(span.start, span.end);
+  };
+  /** `at` のチャンク（無ければ、文字の無い所）を範囲で選ぶ。 */
+  const selectAt = (at: number) => {
+    const span = spanAt(written, at) ?? gaps().find((g) => g.start <= at && at <= g.end);
+    if (span) select(span);
   };
 
-  /** タイムライン編集に入り、`at` のものを選ぶ。 */
+  /** タイムライン編集に入り、カーソルを `at` に置く。 */
   const enter = (at: number) => {
-    const unit = chooseAt(at);
-    if (!unit) {
+    if (until <= from) {
       onProblem(tr("timelineEdit.nothing"));
-      return null;
+      return false;
     }
-    if (!active) entered.current = unit.key;
+    moveTo(at);
+    if (!active) entered.current = caretRef.current.at;
     options.onMode("timeline");
-    return unit;
+    return true;
   };
   const latest = useRef({ focusCursor, options });
   latest.current = { focusCursor, options };
   useLayoutEffect(() => {
     if (active) latest.current.focusCursor();
     else {
-      setSelected(null);
+      caretRef.current = { ...caretRef.current, anchor: null };
+      setCaret(caretRef.current);
       setGrip(null);
       setTo(null);
     }
   }, [active]);
-  // 操作でチャンクや発話が作り直されたら、選んでいる発話を知らせ直す。
-  const chosen = active ? selectionOf() : null;
-  const signature = chosen && [chosen.start, chosen.end, ...chosen.segmentIds].join();
+  // 対象（カーソルのあるチャンク・選んだ範囲）が変わった・作り直されたら知らせる。
+  const target = active ? selectionOf(placed) : null;
+  const signature = target && [target.ranged, target.start, target.end, ...target.segmentIds].join();
   const told = useRef<string | null>(null);
   useEffect(() => {
-    if (signature !== null && chosen && told.current !== signature) options.onSelect(chosen);
+    if (signature !== null && target && told.current !== signature) options.onSelect(target);
     told.current = signature;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
-  // 文書が替わって選ぶものが無くなったら、本文へ戻す。
-  const empty = active && units.length === 0;
+  // 音声が無くなったら本文へ戻す。短くなったら、カーソルを中に入れる。
+  const empty = active && until <= from;
   useEffect(() => {
     if (empty) latest.current.options.onExit(null);
   }, [empty]);
+  useEffect(() => {
+    const { at, anchor } = caretRef.current;
+    const clamp = (n: number) => Math.min(until, Math.max(from, n));
+    if (clamp(at) !== at || (anchor !== null && clamp(anchor) !== anchor)) {
+      place({ at: clamp(at), anchor: anchor === null ? null : clamp(anchor) });
+    }
+  }, [from, until]);
 
   const range = grip && gripRange(grip, { chunks, segments }, boundaries, rate, total);
   const lost = grip !== null && range === null;
@@ -201,8 +245,8 @@ export function useTimelineEdit(options: TimelineEditOptions) {
   const blocked = (own: { min: number; max: number }) => {
     if (readOnly) return tr("common.isReadOnly");
     const locked = locks.some((lock) => {
-      const { before, target, after } = lock.window;
-      return [target, before, after].some((w) => "start" in w && w.start < own.max && w.end > own.min);
+      const { before, target: middle, after } = lock.window;
+      return [middle, before, after].some((w) => "start" in w && w.start < own.max && w.end > own.min);
     });
     return locked ? tr("timeline.lockReason2") : null;
   };
@@ -210,16 +254,10 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     const own = gripRange(next, { chunks, segments }, boundaries, rate, total);
     if (!own) return onProblem(tr("timeline.lockReason"));
     onProblem(blocked(own));
+    place({ at: own.at, anchor: null });
     setGrip(next);
     setTo(null);
     options.reveal(own.at, own.at);
-  };
-  const holdEdge = (edge: ChunkEdge, at = selected) => {
-    const found = indexes(at);
-    const unit = found && units[edge === "start" ? found.first : found.last];
-    if (!unit) return;
-    if (unit.chunkId === null) return options.onCreate(unit.start);
-    hold({ kind: "edge", chunkId: unit.chunkId, edge });
   };
   const nudge = (position: number) => {
     if (!range) return;
@@ -238,14 +276,17 @@ export function useTimelineEdit(options: TimelineEditOptions) {
         ? await options.onMoveEdge(own.chunkId, own.edge, position)
         : await options.onMoveInner(own.segmentId, position);
     if (problem) onProblem(problem);
-    else release();
+    else {
+      place({ at: inside(position), anchor: null });
+      release();
+    }
   };
+  const samples = (ms: number) => Math.round((rate * ms) / 1000);
 
   const runBoundary = (action: BoundaryKeyAction, repeat: boolean) => {
     if (!grip || !range) return;
     if (action.type === "move") {
-      repeats.current = repeat ? repeats.current + 1 : 0;
-      const step = action.fine ? fineBoundaryStep(rate) : timelineBoundaryStep(rate, pps, repeats.current);
+      const step = samples(action.fine ? CURSOR_FINE_MS : CURSOR_STEP_MS);
       nudge((to ?? range.at) + action.direction * step);
     } else if (action.type === "go") {
       const key = adjacentBoundary(
@@ -256,10 +297,7 @@ export function useTimelineEdit(options: TimelineEditOptions) {
         action.chunkOnly ? "chunk" : undefined,
       );
       const found = boundaries.find((b) => b.key === key);
-      if (!found) return;
-      const unit = units[unitIndexAt(units, found.at - 1)];
-      if (unit) choose(unit, unit);
-      hold(gripOf(found));
+      if (found) hold(gripOf(found));
     } else if (action.type === "commit") {
       // 押し続けても、結果を待つ間に同じ移動を重ねて送らない。
       if (!repeat) void commit();
@@ -270,37 +308,51 @@ export function useTimelineEdit(options: TimelineEditOptions) {
   };
 
   const exit = () => {
-    const found = indexes();
-    const unit = found && units[found.focus];
+    const { at } = caretRef.current;
+    const near = spanAt(segments, at) ?? segments.find((s) => s.start >= at) ?? segments.at(-1);
     release();
     onProblem(null);
-    options.onExit(unit && unit.key !== entered.current ? (unit.segmentIds[0] ?? null) : null);
+    options.onExit(at === entered.current ? null : (near?.id ?? null));
+  };
+  const moved = (how: Move, direction: Direction): number => {
+    const { at } = caretRef.current;
+    const span = { start: from, end: until };
+    switch (how) {
+      case "step":
+        return at + direction * samples(CURSOR_STEP_MS);
+      case "fine":
+        return at + direction * samples(CURSOR_FINE_MS);
+      case "segment":
+        return nextPoint(points.segment, at, direction, span);
+      case "chunk":
+        return nextPoint(points.chunk, at, direction, span);
+      case "whole":
+        return nextPoint(written.map((c) => (direction < 0 ? c.start : c.end)), at, direction, span);
+      case "end":
+        return direction < 0 ? from : until;
+    }
   };
   const run = (action: TimelineAction) => {
-    const found = indexes();
-    const selection = selectionOf();
-    if (!found || !selection) return;
     const move = MOVES[action];
-    if (move) {
-      const [how, extend] = move;
-      const next = units[movedIndex(units, found.focus, how)]!;
-      return choose(extend ? units[found.anchor]! : next, next);
-    }
+    if (move) return moveTo(moved(move[0], move[1]), move[2]);
+    const selection = selectionOf();
+    const { start, end, ranged, segmentIds, chunkIds } = selection;
     switch (action) {
-      case "timelineEdgeStart":
-        return holdEdge("start");
-      case "timelineEdgeEnd":
-        return holdEdge("end");
-      case "timelineOpen": {
-        const unit = units[found.focus]!;
-        if (unit.chunkId === null) return options.onCreate(unit.start);
-        return exit();
+      case "timelinePrevGap":
+      case "timelineNextGap": {
+        const own = ranged ? { start, end } : null;
+        const gap = nextGap(gaps(), caretRef.current.at, own, action === "timelinePrevGap" ? -1 : 1);
+        return gap ? select(gap) : onProblem(tr("timelineNewChunk.noGap"));
       }
+      case "timelineOpen":
+        onProblem(null);
+        if (!ranged) return segmentIds.length > 0 ? exit() : options.onCreateAt(start);
+        return segmentIds.length > 0 ? options.onRecut({ start, end }) : options.onCreate({ start, end });
       case "timelineMerge":
-        if (selection.chunkIds.length < 2) return onProblem(tr("timelineEdit.mergeNeedsTwo"));
+        if (chunkIds.length < 2) return onProblem(tr("timelineEdit.mergeNeedsTwo"));
         return options.onMerge(selection);
       case "timelineClear":
-        if (selection.segmentIds.length > 0) options.onClear(selection);
+        return ranged ? options.onClear({ start, end }) : onProblem(tr("timelineEdit.needsRange"));
     }
   };
 
@@ -312,13 +364,13 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     };
     if (combo === "Ctrl+A") {
       take();
-      if (units.length > 0) choose(units[0]!, units.at(-1)!);
+      select({ start: from, end: until });
       return;
     }
     if (combo === "Ctrl+C") {
       take();
       const selection = selectionOf();
-      if (selection && selection.segmentIds.length > 0) options.onCopy(selection);
+      if (selection.segmentIds.length > 0) options.onCopy(selection);
       return;
     }
     if (grip) {
@@ -326,30 +378,41 @@ export function useTimelineEdit(options: TimelineEditOptions) {
       if (action) {
         take();
         runBoundary(action, event.repeat);
-        return;
       }
-    } else if (combo === "Escape") {
+      return;
+    }
+    if (combo === "Escape") {
       take();
-      exit();
+      // 本文と同じく、まず選択を外す。
+      if (caretRef.current.anchor !== null) place({ ...caretRef.current, anchor: null });
+      else exit();
       return;
     }
     const action = shortcutActionOf(combo, bindings, ["timeline"]);
     if (action === "none") return;
-    // 端をつかんでいる間は、もう一方の端への持ち替えだけを受ける。
-    if (grip && action !== "timelineEdgeStart" && action !== "timelineEdgeEnd") return;
     take();
     if (!event.repeat || MOVES[action as TimelineAction]) run(action as TimelineAction);
   };
 
-  /** 端のドラッグ。離した所で決める。 */
+  /** 端のドラッグ。選んだ範囲の端はその場で、チャンクの端は離した所で決める。 */
   const dragged = useRef<{ edge: Grip; at: number; to: number; range: { min: number; max: number } } | null>(null);
-  const dragProps = (unit: TimelineUnit, edge: ChunkEdge, sampleAt: (clientY: number) => number) => ({
+  const dragProps = (edge: ChunkEdge, sampleAt: (clientY: number) => number) => ({
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       event.stopPropagation();
-      if (event.button !== 0 || unit.chunkId === null) return;
+      if (event.button !== 0) return;
       event.preventDefault();
       focusCursor();
-      const next: Grip = { kind: "edge", chunkId: unit.chunkId, edge };
+      const chosen = caretRange(caretRef.current);
+      if (chosen) {
+        // 引いた端がカーソルになるように、起点を反対の端にする。
+        const [anchor, at] = edge === "start" ? [chosen.end, chosen.start] : [chosen.start, chosen.end];
+        place({ anchor, at });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+      const chunk = spanAt(written, caretRef.current.at);
+      if (!chunk) return;
+      const next: Grip = { kind: "edge", chunkId: chunk.id, edge };
       const own = gripRange(next, { chunks, segments }, boundaries, rate, total);
       hold(next);
       if (!own || blocked(own)) return;
@@ -357,9 +420,11 @@ export function useTimelineEdit(options: TimelineEditOptions) {
       event.currentTarget.setPointerCapture(event.pointerId);
     },
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const at = sampleAt(event.clientY);
       const now = dragged.current;
-      if (!now || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-      now.to = Math.round(Math.min(now.range.max, Math.max(now.range.min, sampleAt(event.clientY))));
+      if (!now) return place(movedCaret(caretRef.current, inside(at), true));
+      now.to = Math.round(Math.min(now.range.max, Math.max(now.range.min, at)));
       setTo(now.to);
     },
     onPointerUp: () => {
@@ -374,103 +439,112 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     },
   });
 
-  const found = active ? indexes() : null;
-  const focusUnit = found ? units[found.focus]! : null;
-  const extended = found !== null && found.anchor !== found.focus;
-  const at = range
-    ? (to ?? range.at)
-    : focusUnit && (found!.focus > found!.anchor ? focusUnit.end : focusUnit.start);
-
   return {
-    active: active && focusUnit !== null,
+    active: active && !empty,
     cursorRef,
     /** カーソルの位置。 */
-    at: at ?? 0,
+    at: range ? (to ?? range.at) : placed.at,
     grip: range && { moved: to !== null ? to - range.at : 0 },
-    unit: focusUnit,
-    extended,
-    selection: chosen,
-    selectionNow: selectionOf,
+    selection: target,
+    selectionNow: () => selectionOf(),
+    atNow: () => caretRef.current.at,
     onKeyDown,
     dragProps,
     enter,
     exit,
     focusCursor,
-    chooseAt,
-    step: (direction: -1 | 1): TimelineSelection | null => {
-      const now = indexes();
-      const next = now && units[movedIndex(units, now.focus, direction < 0 ? "prev" : "next")];
-      if (!next) return null;
-      choose(next, next);
-      return selectionOf({ anchor: refOf(next), focus: refOf(next) });
+    moveTo,
+    select,
+    selectAt,
+    /** 前後のチャンクの始まりへ移り、そのチャンクを返す。 */
+    step: (direction: Direction): TimelineSelection | null => {
+      const { at } = caretRef.current;
+      const own = spanAt(written, at);
+      const chunk =
+        direction < 0
+          ? written.findLast((c) => c.start < (own?.start ?? at))
+          : written.find((c) => c.start > (own?.start ?? at));
+      if (!chunk) return null;
+      moveTo(chunk.start);
+      return selectionOf();
     },
-    /** `at` にいちばん近い、選んでいるもの（無ければ `at` のもの）の端をつかむ。 */
+    /** `near` にいちばん近い、チャンクの端をつかむ。 */
     holdNearest: (near: number) => {
-      const now = active && indexes();
-      const unit = now ? units[now.focus]! : enter(near);
-      if (!unit) return;
-      const edge = Math.abs(unit.end - near) <= Math.abs(near - unit.start) ? "end" : "start";
-      holdEdge(edge, { anchor: refOf(unit), focus: refOf(unit) });
+      if (!active && !enter(near)) return;
+      const { at } = caretRef.current;
+      const away = (c: SampleSpan) => Math.max(c.start - at, at - c.end, 0);
+      const chunk =
+        spanAt(written, at) ?? written.toSorted((a, b) => away(a) - away(b))[0];
+      if (!chunk) return onProblem(tr("timeline.lockReason"));
+      hold({
+        kind: "edge",
+        chunkId: chunk.id,
+        edge: Math.abs(chunk.end - at) <= Math.abs(at - chunk.start) ? "end" : "start",
+      });
     },
   };
 }
 
 export type TimelineEditControl = ReturnType<typeof useTimelineEdit>;
 
-/** 選んだ区間の囲みと、編集する位置を示すカーソル。 */
+/** 選んだ範囲（無ければ、カーソルのあるチャンク）と、編集する位置を示すカーソル。 */
 export function TimelineCursor({
   control,
   rate,
+  total,
   toY,
   sampleAt,
 }: {
   control: TimelineEditControl;
   rate: number;
+  total: number;
   toY: (samples: number) => number;
   sampleAt: (clientY: number) => number;
 }) {
-  const { active, at, grip, unit, extended, selection } = control;
-  if (!active || !unit || !selection) return null;
+  const { active, at, grip, selection } = control;
+  if (!active || !selection) return null;
   const top = toY(selection.start);
-  const name = unit.chunkId === null ? tr("timelineEdit.gap") : tr("timelineEdit.chunk");
+  const { ranged } = selection;
+  const sized = selection.end > selection.start;
   return (
     <>
-      <div
-        className={[styles.range, unit.chunkId === null ? styles.gap : ""].filter(Boolean).join(" ")}
-        style={{ top, height: Math.max(3, toY(selection.end) - top) }}
-        data-timeline-selection=""
-        aria-hidden="true"
-      />
-      {!extended &&
-        unit.chunkId !== null &&
+      {sized && (
+        <div
+          className={ranged ? styles.range : styles.own}
+          style={{ top, height: Math.max(2, toY(selection.end) - top) }}
+          data-timeline-selection={ranged ? "range" : "chunk"}
+          aria-hidden="true"
+        />
+      )}
+      {sized &&
         (["start", "end"] as const).map((edge) => (
           <div
             key={edge}
             className={styles.edge}
-            style={{ top: toY(unit[edge]) }}
+            style={{ top: toY(selection[edge]) }}
             data-timeline-edge={edge}
-            title={tr("timelineEdit.dragEdge")}
+            title={ranged ? tr("timelineEdit.dragRange") : tr("timelineEdit.dragEdge")}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
-            {...control.dragProps(unit, edge, sampleAt)}
+            {...control.dragProps(edge, sampleAt)}
           />
         ))}
       <div
         ref={control.cursorRef}
-        // 位置が変わるたびに点滅を始めから（本文のカーソルと同じく、動かした直後は点いている）。
         className={[styles.cursor, grip ? styles.held : ""].filter(Boolean).join(" ")}
         style={{ top: toY(at) }}
         role="slider"
         tabIndex={0}
-        data-timeline-cursor={grip ? "edge" : "unit"}
-        aria-label={grip ? tr("timelineEdit.edgeOf", { name }) : name}
+        data-timeline-cursor={grip ? "edge" : ranged ? "range" : "caret"}
+        aria-label={grip ? tr("timelineEdit.edgeOf") : tr("timelineEdit.cursor")}
         aria-orientation="vertical"
         aria-valuemin={0}
-        aria-valuemax={Math.round(selection.end)}
+        aria-valuemax={Math.round(total)}
         aria-valuenow={Math.round(at)}
         aria-valuetext={formatPrecise(at, rate)}
         onKeyDown={control.onKeyDown}
       >
+        {/* 位置が変わるたびに点滅を始めから（本文のカーソルと同じく、動かした直後は点いている）。 */}
         <span key={Math.round(at)} className={styles.line} />
         <span className={styles.time}>
           {formatPrecise(at, rate)}
@@ -499,27 +573,32 @@ export function GuideKeys({ actions, text }: { actions: readonly ShortcutAction[
   );
 }
 
-/** 選んでいる区間と、使えるキー。 */
+/** 選んでいる所と、使えるキー。 */
 export function TimelineEditGuide({ control, rate }: { control: TimelineEditControl; rate: number }) {
-  const { grip, unit, selection, at } = control;
-  if (!unit || !selection) return null;
-  const gap = unit.chunkId === null;
-  const count = selection.chunkIds.length;
+  const { active, grip, selection, at } = control;
+  if (!active || !selection) return null;
+  const { start, end, ranged, segmentIds, chunkIds } = selection;
+  const written = segmentIds.length > 0;
   return (
     <>
       <p className={styles.head}>
         <span className={styles.badge}>
-          {count > 1
-            ? tr("timelineEdit.chunks", { count })
-            : gap
-              ? tr("timelineEdit.gap")
-              : tr("timelineEdit.chunk")}
+          {grip
+            ? tr("timelineEdit.edgeOf")
+            : ranged
+              ? tr("timelineEdit.range")
+              : written
+                ? tr("timelineEdit.chunk")
+                : tr("timelineEdit.gap")}
         </span>
         <span className={styles.span}>
-          {grip
-            ? formatPrecise(at, rate)
-            : `${formatPrecise(selection.start, rate)} – ${formatPrecise(selection.end, rate)}`}
+          {!grip && ranged ? `${formatPrecise(start, rate)} – ${formatPrecise(end, rate)}` : formatPrecise(at, rate)}
         </span>
+        {!grip && ranged && (
+          <span className={styles.delta}>
+            {tr("timelineEdit.seconds", { seconds: ((end - start) / rate).toFixed(2) })}
+          </span>
+        )}
         {grip && grip.moved !== 0 && <span className={styles.delta}>{formatDelta(grip.moved, rate)}</span>}
       </p>
       <dl className={styles.keys}>
@@ -535,20 +614,45 @@ export function TimelineEditGuide({ control, rate }: { control: TimelineEditCont
             <dt>Esc</dt>
             <dd>{grip.moved !== 0 ? tr("timeline.boundaryGuideText5") : tr("timelineEdit.letGo")}</dd>
           </>
+        ) : ranged ? (
+          <>
+            <GuideKeys
+              actions={["timelineOpen"]}
+              text={written ? tr("timelineEdit.recut") : tr("timelineEdit.cut")}
+            />
+            {chunkIds.length > 1 && <GuideKeys actions={["timelineMerge"]} text={tr("timelineEdit.merge")} />}
+            {written && <GuideKeys actions={["timelineClear"]} text={tr("timelineEdit.clear")} />}
+            <GuideKeys actions={["loopFromCaret"]} text={tr("timelineEdit.loop")} />
+            <GuideKeys
+              actions={["timelineExtendPrevChunk", "timelineExtendNextChunk"]}
+              text={tr("shortcutContext.timelineExtendChunk")}
+            />
+            <dt>Esc</dt>
+            <dd>{tr("timelineEdit.unselect")}</dd>
+          </>
         ) : (
           <>
-            <GuideKeys actions={["timelinePrev", "timelineNext"]} text={tr("shortcutContext.timelineMove")} />
-            {gap ? (
-              <GuideKeys actions={["timelineOpen"]} text={tr("timelineNewChunk.recognize")} />
-            ) : (
-              <>
-                <GuideKeys actions={["timelineEdgeStart", "timelineEdgeEnd"]} text={tr("shortcutContext.timelineEdge")} />
-                {count > 1 && <GuideKeys actions={["timelineMerge"]} text={tr("timelineEdit.merge")} />}
-                <GuideKeys actions={["timelineClear"]} text={tr("timelineEdit.clear")} />
-                <GuideKeys actions={["timelineOpen"]} text={tr("timelineEdit.open")} />
-              </>
-            )}
-            <GuideKeys actions={["loopFromCaret"]} text={tr("shortcutContext.timelineLoop")} />
+            <GuideKeys
+              actions={["timelinePrev", "timelineNext"]}
+              text={tr("shortcutContext.timelineMove", { s: CURSOR_STEP })}
+            />
+            <GuideKeys
+              actions={["timelinePrevFine", "timelineNextFine"]}
+              text={tr("shortcutContext.timelineFine", { s: CURSOR_FINE })}
+            />
+            <GuideKeys
+              actions={["timelinePrevSegment", "timelineNextSegment"]}
+              text={tr("shortcutContext.timelineSegment")}
+            />
+            <GuideKeys
+              actions={["timelineExtendPrev", "timelineExtendNext"]}
+              text={tr("shortcutContext.timelineExtend")}
+            />
+            <GuideKeys actions={["timelineNextGap"]} text={tr("shortcutContext.timelineGap")} />
+            <GuideKeys
+              actions={["timelineOpen"]}
+              text={written ? tr("timelineEdit.open") : tr("timelineEdit.recognizeGap")}
+            />
             <dt>Esc</dt>
             <dd>{tr("shortcutContext.timelineEsc")}</dd>
           </>

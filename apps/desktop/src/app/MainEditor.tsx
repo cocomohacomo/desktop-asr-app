@@ -72,7 +72,6 @@ import {
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
 import type { EditMode } from "./timelineEdit.ts";
-import { graphemes } from "./textOffsets.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
 import { carriedSegment, useReplacements } from "./carriedCaret.ts";
 import { useSelectionLoop } from "./useSelectionLoop.ts";
@@ -492,9 +491,15 @@ export function MainEditor({
     session,
     loopSelection: async () => {
       const span = timelineApi.current?.selection();
-      return span ? loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) }) : loopSelection.settle();
+      return span?.ranged
+        ? loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) })
+        : loopSelection.settle();
     },
-    timelineSpan: () => timelineApi.current?.selection() ?? null,
+    timelineStart: () => {
+      const span = timelineApi.current?.selection();
+      return span?.ranged ? span.start : (timelineApi.current?.cursor() ?? null);
+    },
+    timelineRanged: () => timelineApi.current?.selection()?.ranged ?? false,
     stream,
     segments,
     activeSegmentId,
@@ -643,26 +648,21 @@ export function MainEditor({
     if (locked) return session.notify(tr("common.cannotEditNow"));
     void runOnText(command);
   };
-  const lengthOf = (segmentId: string) =>
-    graphemes(latestDocument.current?.segments.find((s) => s.id === segmentId)?.text ?? "").length;
-  const clearChunks = ({ segmentIds }: TimelineSelection) =>
-    onTimelineText({
-      type: "CommitSegmentEdit",
+  /** 範囲を 1 つのチャンクに切り出して認識する。始められなければ理由を返す。 */
+  const recut = async ({ start, end }: { start: number; end: number }): Promise<string | null> => {
+    if (locked) return tr("common.cannotEditNow");
+    const result = await runOnText({
+      type: "RecutChunk",
       baseDocRevision: 0,
-      ops: segmentIds.map((segmentId) => ({
-        kind: "delete",
-        range: { start: { segmentId, offset: 0 }, end: { segmentId, offset: lengthOf(segmentId) } },
-      })),
+      from: Math.round(start),
+      to: Math.round(end),
     });
-  const recognizeChunks = ({ segmentIds }: TimelineSelection) => {
-    const [first, last] = [segmentIds[0], segmentIds.at(-1)];
-    if (!first || !last) return timelineApi.current?.openNewChunk();
-    onTimelineText({
-      type: "ExtractChunk",
-      baseDocRevision: 0,
-      from: { segmentId: first, offset: 0 },
-      to: { segmentId: last, offset: lengthOf(last) },
-    });
+    return result.status === "rejected" ? result.message : null;
+  };
+  const recognizeChunks = async (selection: TimelineSelection) => {
+    if (selection.segmentIds.length === 0) return timelineApi.current?.openNewChunk();
+    const problem = await recut(selection);
+    if (problem) session.notify(problem);
   };
   /** 鳴らしている間に別の区間を選んだら、少し待ってそこへ移る。 */
   const following = useRef(0);
@@ -675,7 +675,7 @@ export function MainEditor({
       window.document.getElementById(`segment-${first}`)?.scrollIntoView({ block: "nearest" });
     }
     window.clearTimeout(following.current);
-    if (!playing || session.playback?.loopMode !== "range") return;
+    if (!playing || !selection.ranged || session.playback?.loopMode !== "range") return;
     following.current = window.setTimeout(
       () => void loopSelection.place({ a: Math.round(selection.start), b: Math.round(selection.end) }),
       250,
@@ -683,14 +683,16 @@ export function MainEditor({
   };
   /** 鳴らしている位置（止めていれば、その位置）で分ける。 */
   const splitAtPlayback = () => {
-    const at = playing ? stream.get().playbackPosition : session.playback?.cue;
+    const at = playing
+      ? stream.get().playbackPosition
+      : (timelineApi.current?.cursor() ?? session.playback?.cue);
     if (at === null || at === undefined) return session.notify(tr("mainEditor.splitAtPlaybackNotify"));
     onTimelineText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) });
   };
 
   const reRecognizeSelection = (mode: SelectionRecognition) => {
     const inTimeline = timelineApi.current?.selection();
-    if (inTimeline) return recognizeChunks(inTimeline);
+    if (inTimeline) return void recognizeChunks(inTimeline);
     if (!textApi.current?.reRecognizeSelection(mode)) {
       session.notify(tr("mainEditor.reRecognizeSelectionNotify"));
     }
@@ -787,14 +789,28 @@ export function MainEditor({
       case "mergeSelection":
       case "timelinePrev":
       case "timelineNext":
-      case "timelineExtendPrev":
-      case "timelineExtendNext":
-      case "timelinePrevGap":
-      case "timelineNextGap":
+      case "timelinePrevFine":
+      case "timelineNextFine":
+      case "timelinePrevSegment":
+      case "timelineNextSegment":
+      case "timelinePrevChunk":
+      case "timelineNextChunk":
       case "timelineFirst":
       case "timelineLast":
-      case "timelineEdgeStart":
-      case "timelineEdgeEnd":
+      case "timelineExtendPrev":
+      case "timelineExtendNext":
+      case "timelineExtendPrevFine":
+      case "timelineExtendNextFine":
+      case "timelineExtendPrevSegment":
+      case "timelineExtendNextSegment":
+      case "timelineExtendPrevChunk":
+      case "timelineExtendNextChunk":
+      case "timelineExtendPrevWhole":
+      case "timelineExtendNextWhole":
+      case "timelineExtendFirst":
+      case "timelineExtendLast":
+      case "timelinePrevGap":
+      case "timelineNextGap":
       case "timelineOpen":
       case "timelineMerge":
       case "timelineClear":
@@ -1372,7 +1388,15 @@ export function MainEditor({
               onMergeSelection={({ segmentIds }) =>
                 onTimelineText({ type: "JoinIntoChunk", baseDocRevision: 0, segmentIds })
               }
-              onClearSelection={clearChunks}
+              onClearRange={({ start, end }) =>
+                onTimelineText({
+                  type: "ClearRange",
+                  baseDocRevision: 0,
+                  from: Math.round(start),
+                  to: Math.round(end),
+                })
+              }
+              onRecut={recut}
               onCopySelection={({ segmentIds }) => void exporting.copySegments(segmentIds)}
               onEnterBoundary={leaveText}
               onExitBoundary={() => {

@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::error::{DomainResult, ErrorKind, fail};
-use crate::ids::{ChunkId, Id16, IdSource, SegmentId};
+use crate::ids::{ChunkId, Id16, IdSource, SegmentId, SpeakerId};
 use crate::timeline::{SamplePosition, SampleRange};
 use crate::transcript::{
     Chunk, LineageKind, LineageRecord, Segment, TimePrecision, TranscriptChar, TranscriptDocument,
@@ -244,9 +244,242 @@ pub fn insert_chunk(
             tr!("domainRecognition.insertChunkOverlap"),
         );
     }
+    let cut = CutOut {
+        segments: segments.to_vec(),
+        removed: Vec::new(),
+        sources: Vec::new(),
+    };
+    fill_chunk(document, range, cut, results, ids)
+}
+
+/// `range` の文字を抜いた本文。
+struct CutOut {
+    /// 残る発話（文書順）。`range` に掛かっていた発話は、前後の文字だけになっている。
+    segments: Vec<Arc<Segment>>,
+    /// 抜いた文字（文書順）。
+    removed: Vec<TranscriptChar>,
+    /// 文字を抜いた・範囲を縮めた発話。
+    sources: Vec<Id16>,
+}
+
+/// 発話 `segment` の文字を、時刻で `range` の前・中・後ろに分ける位置（前の終わり、後ろの始まり）。
+///
+/// 時刻の無い文字は、すぐ前の文字と同じ側とみなす。ひとつも時刻が無ければ、長さの割合で見積もる。
+fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
+    let own = segment.range();
+    let chars = segment.chars();
+    let first = chars.iter().find_map(|c| c.alignment.map(|a| a.start));
+    let count = chars.len() as u64;
+    let mut last = first;
+    let times: Vec<SamplePosition> = chars
+        .iter()
+        .zip(0_u64..)
+        .map(|(c, i)| match last {
+            Some(at) => {
+                let at = c.alignment.map_or(at, |a| a.start);
+                last = Some(at);
+                at
+            }
+            None => SamplePosition(own.start().0 + own.len() * (2 * i + 1) / (2 * count)),
+        })
+        .collect();
+    let before = times
+        .iter()
+        .position(|at| *at >= range.start())
+        .unwrap_or(times.len());
+    let mut after = times
+        .iter()
+        .rposition(|at| *at < range.end())
+        .map_or(0, |i| i + 1)
+        .max(before);
+    // 前の文の終わりの句読点を、後ろの発話の頭に残さない。
+    if after > 0 {
+        let is_word = |c: &TranscriptChar| c.text.chars().any(char::is_alphanumeric);
+        after += chars[after..].iter().take_while(|c| !is_word(c)).count();
+    }
+    (before, after)
+}
+
+/// 本文から `range` の文字を抜く。`range` に掛かる発話は、前後に残る文字だけにする。
+fn cut_out(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    fresh: &mut dyn FnMut() -> Id16,
+) -> DomainResult<CutOut> {
+    let mut cut = CutOut {
+        segments: Vec::new(),
+        removed: Vec::new(),
+        sources: Vec::new(),
+    };
+    let mut rest = Vec::new();
+    for segment in document.segments() {
+        let own = segment.range();
+        if !own.intersects(&range) {
+            cut.segments.push(Arc::clone(segment));
+            continue;
+        }
+        cut.sources.push(segment.id().0);
+        let (before, after) = cut_places(segment, range);
+        let left = SampleRange::from_positions(own.start(), range.start());
+        let right = SampleRange::from_positions(range.end(), own.end());
+        let chars = segment.chars();
+        // 音の範囲が残らない側の文字は、抜く方に入れる。
+        let from = if left.is_some() { before } else { 0 };
+        let to = if right.is_some() { after } else { chars.len() };
+        cut.removed.extend_from_slice(&chars[from..to]);
+        if from == 0 && to > 0 && segment.marks().paragraph {
+            let first = cut.removed.len() - to;
+            cut.removed[first].paragraph = true;
+        }
+        let part = |id, range, chars: &[TranscriptChar]| {
+            let marks = segment.marks().clone();
+            Segment::new(
+                id,
+                range,
+                chars.to_vec(),
+                segment.precision(),
+                segment.language().map(str::to_owned),
+            )
+            .map(|s| {
+                let paragraph = s.marks().paragraph;
+                s.mark_edited(segment.is_edited())
+                    .with_marks(crate::SegmentMarks { paragraph, ..marks })
+            })
+        };
+        let keeps_left = from > 0;
+        if let Some(left) = left.filter(|_| keeps_left) {
+            let kept = part(segment.id(), left, &chars[..from])?;
+            let marks = segment.marks().clone();
+            cut.segments.push(Arc::new(kept.with_marks(marks)));
+        }
+        if let Some(right) = right.filter(|_| to < chars.len()) {
+            // 見出し・メモは前に残る側だけが持つ。
+            let id = if keeps_left {
+                SegmentId(fresh())
+            } else {
+                segment.id()
+            };
+            let mut kept = part(id, right, &chars[to..])?;
+            if keeps_left {
+                let marks = kept.marks().clone();
+                kept = kept.with_marks(crate::SegmentMarks {
+                    heading: None,
+                    note: None,
+                    ..marks
+                });
+            }
+            rest.push(Arc::new(kept));
+        }
+    }
+    for segment in rest {
+        let at = cut
+            .segments
+            .iter()
+            .position(|s| s.range().start() > segment.range().start())
+            .unwrap_or(cut.segments.len());
+        cut.segments.insert(at, segment);
+    }
+    Ok(cut)
+}
+
+/// [`recut_chunk`] の結果。
+#[derive(Debug)]
+pub struct Recut {
+    pub document: TranscriptDocument,
+    /// 新しい Chunk の発話。
+    pub created: Vec<SegmentId>,
+    /// 差し替えた文字の話者（どれも同じなら）。
+    pub speaker: Option<SpeakerId>,
+}
+
+/// `range` をちょうど 1 つの Chunk にし、その中の文字を `results` に差し替える（ADR-0002 I-28）。
+///
+/// `range` に掛かっていた発話・Chunk は、外に残る文字だけにする。文字の無い所も含められる。
+/// 差し替える文字の話者がひとりなら、話者の無い結果に引き継ぐ。段落の始まりは同じ文字へ移す。
+pub fn recut_chunk(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    mut results: Vec<RecognizedSegment>,
+    carry: impl FnOnce(&[TranscriptChar], &mut [RecognizedSegment]),
+    ids: &mut dyn IdSource,
+) -> DomainResult<Recut> {
+    let mut reserved: Vec<Id16> = Vec::new();
+    let cut = cut_out(document, range, &mut || {
+        let id = ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id));
+        reserved.push(id);
+        id
+    })?;
+    let mut speakers = cut.removed.iter().map(|c| c.speaker);
+    let speaker = speakers
+        .next()
+        .flatten()
+        .filter(|first| speakers.all(|s| s == Some(*first)));
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    carry(&cut.removed, &mut results);
+    let (document, created) = fill_chunk(document, range, cut, results, ids)?;
+    Ok(Recut {
+        document,
+        created,
+        speaker,
+    })
+}
+
+/// 時刻が `range` の中の文字を消す（音声は残す, ADR-0002 I-28）。
+pub fn clear_range(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    ids: &mut dyn IdSource,
+) -> DomainResult<TranscriptDocument> {
+    let mut reserved: Vec<Id16> = Vec::new();
+    let cut = cut_out(document, range, &mut || {
+        let id = ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id));
+        reserved.push(id);
+        id
+    })?;
+    if cut.removed.is_empty() {
+        return fail(
+            ErrorKind::InvalidRange,
+            tr!("domainRecognition.clearRangeEmpty"),
+        );
+    }
+    // 消した所が段落の頭なら、次に残る発話を段落の頭にする。
+    let mut segments = cut.segments;
+    let mut starts = false;
+    for old in document.segments() {
+        starts |= old.marks().paragraph;
+        let Some(kept) = segments.iter_mut().find(|s| s.id() == old.id()) else {
+            continue;
+        };
+        if starts && !kept.marks().paragraph {
+            let marks = crate::SegmentMarks {
+                paragraph: true,
+                ..kept.marks().clone()
+            };
+            *kept = Arc::new(kept.as_ref().clone().with_marks(marks));
+        }
+        starts = false;
+    }
+    document.with_segments(segments)
+}
+
+/// 発話の無い `range`（`cut` で抜いた後）に、新しい Chunk と `results` の発話を入れる。
+fn fill_chunk(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    cut: CutOut,
+    results: Vec<RecognizedSegment>,
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
+    let CutOut {
+        segments, sources, ..
+    } = cut;
     let mut reserved: Vec<Id16> = Vec::new();
     let mut fresh = |ids: &mut dyn IdSource| {
-        let id = ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id));
+        let id = ids.new_id(&|id| {
+            document.is_id_taken(id)
+                || reserved.contains(&id)
+                || segments.iter().any(|s| s.id().0 == id)
+        });
         reserved.push(id);
         id
     };
@@ -309,12 +542,12 @@ pub fn insert_chunk(
         .iter()
         .position(|s| s.range().start() >= range.end())
         .unwrap_or(segments.len());
-    let mut all = segments.to_vec();
+    let mut all = segments;
     all.splice(at..at, added);
     // 元になったものが無いことで、ここで作ったものと分かる（`created_ids`）。
     lineage.push(Arc::new(LineageRecord {
         kind: LineageKind::ReRecognition,
-        source_ids: Vec::new(),
+        source_ids: sources,
         result_ids: std::iter::once(id).chain(new.iter().map(|s| s.0)).collect(),
     }));
     Ok((document.with_parts(chunks, all, lineage)?, new))
