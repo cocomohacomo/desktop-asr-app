@@ -300,6 +300,77 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
     (before, after)
 }
 
+/// 範囲の端で音が切れたために、範囲のすぐ外の文字がもう一度出たものを `results` から除く。
+///
+/// 端から 0.2 秒の内に始まり、外の文字の続きと同じ文字だけを除く。時刻の無い文字は除かない。
+pub fn without_repeats(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    mut results: Vec<RecognizedSegment>,
+) -> Vec<RecognizedSegment> {
+    let edge = u64::from(document.sample_rate().hertz()) / 5;
+    let is_word = |c: &TranscriptChar| c.text.chars().any(char::is_alphanumeric);
+    let near = |c: &TranscriptChar, at: SamplePosition| {
+        c.alignment.is_some_and(|a| {
+            let nearest = a
+                .end
+                .map_or(a.start, |end| at.clamp(a.start, end.max(a.start)));
+            nearest.0.abs_diff(at.0) <= edge
+        })
+    };
+    // どちらも端に近い順。端をまたいで同じ並びが 2 度続く、最も長い文字数を返す。
+    let repeated = |inside: &[&TranscriptChar], outside: &[&TranscriptChar], at| {
+        if !outside.first().is_some_and(|c| near(c, at)) {
+            return 0;
+        }
+        let close = inside.iter().take_while(|c| near(c, at)).count();
+        (1..=close.min(outside.len()))
+            .rev()
+            .find(|n| {
+                let turned = inside[..*n].iter().rev();
+                turned.zip(outside).all(|(a, b)| a.text == b.text)
+            })
+            .unwrap_or(0)
+    };
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    let after = document
+        .segments()
+        .iter()
+        .filter(|s| s.range().end() > range.end())
+        .min_by_key(|s| s.range().start());
+    if let (Some(after), Some(last)) = (after, results.last_mut()) {
+        let from = cut_places(after, range).1;
+        let outside: Vec<_> = after.chars()[from..]
+            .iter()
+            .filter(|c| is_word(c))
+            .collect();
+        let inside: Vec<_> = last.chars.iter().rev().filter(|c| is_word(c)).collect();
+        let mut drop = repeated(&inside, &outside, range.end());
+        while drop > 0 {
+            drop -= usize::from(last.chars.pop().is_some_and(|c| is_word(&c)));
+        }
+    }
+    let before = document
+        .segments()
+        .iter()
+        .rfind(|s| s.range().start() < range.start());
+    if let (Some(before), Some(first)) = (before, results.first_mut()) {
+        let to = cut_places(before, range).0;
+        let outside: Vec<_> = before.chars()[..to]
+            .iter()
+            .rev()
+            .filter(|c| is_word(c))
+            .collect();
+        let inside: Vec<_> = first.chars.iter().filter(|c| is_word(c)).collect();
+        let mut drop = repeated(&inside, &outside, range.start());
+        while drop > 0 {
+            drop -= usize::from(is_word(&first.chars.remove(0)));
+        }
+    }
+    results.retain(|r| r.chars.iter().any(is_word));
+    results
+}
+
 /// 本文から `range` の文字を抜く。`range` に掛かる発話は、前後に残る文字だけにする。
 fn cut_out(
     document: &TranscriptDocument,

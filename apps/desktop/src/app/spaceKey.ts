@@ -1,4 +1,4 @@
-import { comboFromEvent, type Bindings } from "./keyboardShortcuts.ts";
+import { comboFromEvent, isTab, type Bindings } from "./keyboardShortcuts.ts";
 
 /**
  * Space を押しながら別のキー（`Space+←` など）と、Space の単押しを見分ける。
@@ -67,7 +67,7 @@ export const isUnknownKey = (event: Pick<SpaceKeyEvent, "key" | "code">) =>
 /** Space を押しながら押したキーの表記（`Space+L` など）。読めないキーは null。 */
 export function spaceCombo(event: Pick<SpaceKeyEvent, "key" | "code">): string | null {
   const byCode = /^(?:Key([A-Z])|(?:Digit|Numpad)([0-9]))$/.exec(event.code)?.slice(1).find(Boolean) ?? BY_CODE[event.code];
-  const key = event.key === "Process" ? byCode : event.key.normalize("NFKC");
+  const key = event.key === "Process" || isTab(event) ? byCode : event.key.normalize("NFKC");
   if (!key) return null;
   const name = comboFromEvent({
     key,

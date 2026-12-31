@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isTab } from "../app/keyboardShortcuts.ts";
 import { IconButton, type IconButtonProps } from "./IconButton.tsx";
 import styles from "./PopoverButton.module.css";
 
@@ -112,7 +113,7 @@ export function PopoverButton({ children, side = "below", onOpen, ...button }: P
                 event.stopPropagation();
                 close();
               }
-              if (event.key === "Tab") setOpen(false);
+              if (isTab(event.nativeEvent)) setOpen(false);
             }}
           >
             {children(close)}

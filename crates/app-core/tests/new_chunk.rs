@@ -415,3 +415,22 @@ fn 範囲の文字だけを消し_1回で元に戻せる() {
     assert_eq!(clear(&mut core, 0.0, 20.0), CommandResult::Accepted);
     assert_eq!(texts(&core), [] as [&str; 0]);
 }
+
+#[test]
+fn 範囲の端で切れた音から出た隣の文字は重ねない() {
+    // 「い」は 0.5 秒、「え」は 1.5 秒から。範囲のすぐ外にある。
+    let mut core = core();
+    let heard = [spoken("い", 0.65), spoken("さえ", 0.9)];
+    recut(&mut core, 0.6, 1.45, &heard);
+    assert_eq!(texts(&core), ["あい", "さ", "え", "かきくけ"]);
+
+    // 文字の無い所から、次の発話の頭だけが出た (聞かせるのは 3.5 秒から)。
+    let before = core.document().clone();
+    let (job, _, _) = core
+        .create_chunk(core.revision(), at(5.0), at(10.0))
+        .unwrap();
+    hear(&mut core, spoken("か", 6.45));
+    let events = core.finish_job(job.id, None);
+    assert!(noticed(&events, "chunkNotHeard"));
+    assert_eq!(core.document().segments(), before.segments());
+}

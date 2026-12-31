@@ -16,7 +16,7 @@ import {
   type BoundaryKeyAction,
 } from "../app/timelineView.ts";
 import { emptyGaps, firstSpan, gapAt, movedEdge, nearestGap } from "../app/newChunk.ts";
-import { comboFromEvent, shortcutActionOf } from "../app/keyboardShortcuts.ts";
+import { comboFromEvent, isTab, shortcutActionOf } from "../app/keyboardShortcuts.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { keptSpan } from "../app/trim.ts";
 import { tr } from "../i18n.ts";
@@ -339,7 +339,7 @@ export function useNewChunkKeys(
   const repeats = useRef(0);
   return (event: KeyboardEvent<HTMLElement>, edge: Edge) => {
     // Tab では、つまみとボタンを順に移る（端の切り替えには使わない）。
-    if (event.key === "Tab") return;
+    if (isTab(event.nativeEvent)) return;
     const side = shortcutActionOf(comboFromEvent(event.nativeEvent), bindings, ["timeline"]);
     const action: BoundaryKeyAction | null =
       side === "timelinePrevChunk" || side === "timelineNextChunk"

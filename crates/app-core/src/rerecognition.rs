@@ -17,7 +17,7 @@ use contract::{
 };
 use domain::recognition::{
     ContextSlot, RecognitionPlan, RecognitionWindow, RecognizedSegment, apply_recognition,
-    clear_range, insert_chunk, plan_recognition, recut_chunk,
+    clear_range, insert_chunk, plan_recognition, recut_chunk, without_repeats,
 };
 use domain::{
     ChunkId, ErrorKind, SamplePosition, SampleRange, SegmentId, SpeakerId, TimePrecision,
@@ -430,6 +430,7 @@ impl Core {
             .collect();
         let heard = recognized(&done.finals, &speakers, &done.texts, rate, done.input);
         let results: Vec<_> = heard.into_iter().filter_map(|r| within(r, range)).collect();
+        let results = without_repeats(self.document(), range, results);
         if results.is_empty() {
             events.extend([
                 self.refresh_view(),

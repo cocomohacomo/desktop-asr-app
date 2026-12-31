@@ -763,9 +763,13 @@ const KEY_NAMES: Record<string, string> = {
   pagedown: "PageDown",
 };
 
+/** Tab を押した。Linux の WebKit では、Shift+Tab の key が "Unidentified" になる。 */
+export const isTab = (event: Pick<KeyEventLike, "key" | "code">) =>
+  event.key === "Tab" || (event.key === "Unidentified" && event.code === "Tab");
+
 /** キー操作の表記（`Ctrl+Shift+R` など）。修飾キーだけのときは `null`。Mac の ⌘ は Ctrl と同じ扱い。 */
 export function comboFromEvent(event: KeyEventLike): string | null {
-  const raw = event.key;
+  const raw = isTab(event) ? "Tab" : event.key;
   if (
     [
       "Control",

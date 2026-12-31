@@ -1,5 +1,6 @@
 import type { SpeakerView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
+import { isTab } from "../app/keyboardShortcuts.ts";
 import { halfWidthDigits, newSpeakerName, speakerCandidates } from "../app/speakerRename.ts";
 import styles from "./SpeakerNameEditor.module.css";
 import { tr } from "../i18n.ts";
@@ -97,7 +98,7 @@ export function SpeakerNameEditor({
         onBlur={() => cancel(false)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
-          const key = event.key;
+          const key = isTab(event.nativeEvent) ? "Tab" : event.key;
           if (key === "ArrowDown" || key === "ArrowUp") {
             event.preventDefault();
             event.stopPropagation();

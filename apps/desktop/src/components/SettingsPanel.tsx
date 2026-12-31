@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { nextTrapIndex } from "../app/focusTrap.ts";
+import { isTab } from "../app/keyboardShortcuts.ts";
 import styles from "./SettingsPanel.module.css";
 import { tr } from "../i18n.ts";
 
@@ -34,7 +35,7 @@ export function SettingsPanel({
       if (event.key === "Escape" && !event.defaultPrevented) {
         closeRef.current();
       }
-      if (event.key !== "Tab" || !ref.current) return;
+      if (!isTab(event) || !ref.current) return;
       const items = [
         ...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE),
       ].filter((el) => el.offsetParent !== null);

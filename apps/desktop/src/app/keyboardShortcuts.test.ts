@@ -106,6 +106,8 @@ describe("keyboardShortcuts", () => {
     expect(comboFromEvent(key("k", { metaKey: true }))).toBe("Ctrl+K");
     expect(comboFromEvent(key(" "))).toBe("Space");
     expect(comboFromEvent(key("Shift", { shiftKey: true }))).toBeNull();
+    // Linux の WebKit の Shift+Tab。
+    expect(comboFromEvent({ ...key("Unidentified", { shiftKey: true }), code: "Tab" })).toBe("Shift+Tab");
   });
 
   it("変更を重ね、既定と違う操作だけを保存する", () => {
