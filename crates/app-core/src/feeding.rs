@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn チャンネルを分ける認識器には多チャンネルのまま渡す() {
         assert_eq!(fed(true, 2), vec![(2, 3_200)]);
-        // mix の認識器・1 チャンネルの音声は今まで通り mono。
+        // 多チャンネルを扱えない認識器・1 チャンネルの音声は mono。
         assert_eq!(fed(false, 2), vec![(1, 1_600)]);
         assert_eq!(fed(true, 1), vec![(1, 1_600)]);
     }

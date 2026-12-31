@@ -196,6 +196,43 @@ fn short_range_uses_the_known_input_mode() {
     assert_eq!(run(0.8, None), "mix", "指定は 1 回だけ");
 }
 
+/// 左右が逆につながった入力を混ぜて認識しても、声が打ち消し合って消えない。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn opposite_phase_channels_keep_the_voice_when_mixed() {
+    use app_core::Recognizer as _;
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let mut options = EngineOptions::live(PathBuf::from(env("ASR_ROOT")));
+    options.extra.push(("input_mode".into(), "mix".into()));
+    let config = LiveConfig {
+        options,
+        ..LiveConfig::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let engine = LiveEngine::spawn(&library, config, move |delivery| {
+        if let asr_adapter::Delivery::Event(event) = delivery
+            && event.kind == asr_adapter::EventKind::Final
+        {
+            let _ = tx.send(());
+        }
+    })
+    .expect("エンジンのスレッド");
+    let mut reader = audio::open_source(&audio::AudioSource::file(env("ASR_AUDIO"))).expect("音声");
+    assert_eq!((reader.sample_rate(), reader.channels()), (16_000, 1));
+    let mut voice = Vec::new();
+    reader.read_at(0, 16_000 * 60, &mut voice).expect("音声");
+    let stereo: Vec<f32> = voice.iter().flat_map(|&v| [v, -v]).collect();
+    engine.new_session().unwrap();
+    assert!(engine.keeps_channels());
+    for piece in stereo.chunks(16_000) {
+        engine.feed_channels(piece.to_vec(), 2).unwrap();
+    }
+    engine.finish().unwrap();
+    assert_eq!(engine.input_mode_used().as_deref(), Some("mix"));
+    assert!(rx.try_iter().count() > 0, "声が消えて確定が出ない");
+}
+
 /// 音声ファイルを実時間の速さで返す音源（マイクの代わり）。
 struct Paced {
     samples: Vec<f32>,
@@ -486,10 +523,12 @@ fn settings_reach_the_real_engine() {
         CommandResult::Accepted
     );
     wait(&|s| s.engine == SettingsApply::Applying);
-    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    // 作り直した後もホットワードは反映し直される。エンジンとどちらが先に済むかは決まらない。
+    let settings = wait(&|s| {
+        s.engine != SettingsApply::Applying && s.hotwords_apply != SettingsApply::Applying
+    });
     assert_eq!(settings.engine, SettingsApply::Applied);
-    // 作り直した後もホットワードは反映し直される。
-    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied);
+    assert_eq!(settings.hotwords_apply, SettingsApply::Applied);
     assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
 
     // 作り直したエンジンで認識できる。
