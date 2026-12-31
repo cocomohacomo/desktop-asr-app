@@ -82,7 +82,7 @@ impl Actor {
             .emergency_dir
             .clone_from(&self.services.emergency_dir);
         let recognizer = self.recording_recognizer();
-        // 認識モードが mix 以外なら、多チャンネルを分けたまま認識へ渡す。
+        // 多チャンネルを分けたまま認識へ渡す（混ぜる認識モードでは、ライブラリが混ぜる）。
         // デバイスを失っても止めず、一時停止して開き直す（音を検出したら自動で再開）。
         config.survive_source_loss = true;
         config.keep_channels = recognizer.as_ref().is_some_and(|r| r.keeps_channels());

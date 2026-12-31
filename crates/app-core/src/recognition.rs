@@ -51,7 +51,7 @@ pub trait Recognizer: Send + Sync {
     fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.feed(mix_down(&interleaved, channels))
     }
-    /// 多チャンネルの音声を [`Self::feed_channels`] で分けたまま渡すべきか（認識モードが mix 以外）。
+    /// 多チャンネルの音声を [`Self::feed_channels`] で分けたまま渡すべきか。
     fn keeps_channels(&self) -> bool {
         false
     }
@@ -147,8 +147,10 @@ impl Recognizer for asr_adapter::LiveEngine {
         self.try_feed_owned(samples).map_err(|e| e.to_string())
     }
 
+    /// 混ぜて認識するとき（mix）も分けたまま渡す。先に平均すると、左右が逆につながった入力では声が
+    /// 打ち消し合って消える。ライブラリは逆のチャンネルを直してから混ぜる。
     fn keeps_channels(&self) -> bool {
-        asr_adapter::LiveEngine::keeps_channels(self)
+        true
     }
 
     fn input_mode_used(&self) -> Option<String> {
