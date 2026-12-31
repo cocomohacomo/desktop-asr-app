@@ -623,3 +623,127 @@ fn 戻った時刻の文字を残し_話の途中では音を切らない() {
     core.finish_job(job.id, None);
     assert_eq!(texts(&core), ["を始めます", "最初に先週", "新しい"]);
 }
+
+/// 文字ごとの時刻を決めた Final。
+fn timed(text: &str, speech: (f64, f64), times: &[f64], channel: i32) -> AsrEvent {
+    AsrEvent {
+        t0: speech.0,
+        speech_t0: speech.0,
+        t1: speech.1,
+        speech_t1: speech.1,
+        char_times: times.to_vec(),
+        channel,
+        ..spoken(text, speech.0)
+    }
+}
+
+/// `before` を文字起こしした後、`[from, to)` を認識し直して `heard`（文書の時刻）が出たときの本文。
+fn recut_heard(before: &[AsrEvent], from: f64, to: f64, heard: &[AsrEvent]) -> Vec<String> {
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    for event in before {
+        hear(&mut core, event.clone());
+    }
+    core.finish_job(job.id, None);
+    let (job, _, _) = core.recut_chunk(core.revision(), at(from), at(to)).unwrap();
+    let start = (from - 1.5).max(0.0);
+    for event in heard {
+        let mut event = event.clone();
+        for t in [
+            &mut event.t0,
+            &mut event.t1,
+            &mut event.speech_t0,
+            &mut event.speech_t1,
+        ] {
+            *t -= start;
+        }
+        for t in &mut event.char_times {
+            *t -= start;
+        }
+        hear(&mut core, event);
+    }
+    core.finish_job(job.id, None);
+    texts(&core).into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn もう一方のチャンネルの次の発話の頭を_範囲の中に重ねない() {
+    // 実機での値: 右の「先」は、元の発話の始まり (7.42 秒) より 1.3 秒早く出る。
+    let left = timed("最初に", (2.858, 7.082), &[2.9, 4.0, 6.0], 0);
+    let right = timed("先週は雨", (7.42, 9.0), &[7.3, 7.6, 7.9, 8.4], 1);
+    let again = timed("先週は雨", (6.478, 9.0), &[6.128, 6.868, 7.108, 8.4], 1);
+    let after = recut_heard(
+        &[left.clone(), right.clone()],
+        2.858,
+        7.082,
+        &[left.clone(), again.clone()],
+    );
+    assert_eq!(after, ["最初に", "先週は雨"]);
+    // 範囲の中で同じ言葉を別に言っていれば、残す。
+    let own = timed("先週は雨", (3.0, 5.0), &[3.0, 3.5, 4.0, 4.5], 0);
+    let after = recut_heard(&[own.clone(), right], 2.858, 7.082, &[own, again]);
+    assert_eq!(after, ["先週は雨", "先週は雨"]);
+}
+
+#[test]
+fn 端の文字の時刻が範囲の外へずれても_欠けも重なりもしない() {
+    // 実機での値: 発話は 11.76 秒で終わるが、「た」の時刻は範囲の終わり 12.106 秒より後に出る。
+    let own = timed(
+        "作りました",
+        (7.69, 11.76),
+        &[10.2, 10.6, 10.9, 11.2, 11.5],
+        0,
+    );
+    let other = timed("予算は", (12.2, 14.0), &[12.2, 12.6, 13.0], 1);
+    let again = timed(
+        "作りました",
+        (7.69, 12.3),
+        &[10.2, 10.6, 10.9, 11.53, 12.25],
+        0,
+    );
+    let after = recut_heard(&[own, other], 7.69, 12.106, &[again]);
+    assert_eq!(after, ["作りました", "予算は"]);
+
+    // 範囲の終わりが発話の途中。後ろに残る「の通りで」が、範囲の中の時刻でも出る。
+    let whole = timed(
+        "予算は計画の通りで",
+        (12.8, 17.0),
+        &[13.4, 14.5, 14.8, 15.3, 15.5, 15.95, 16.2, 16.4, 16.6],
+        0,
+    );
+    let again = timed(
+        "予算は計画の通りで",
+        (12.8, 17.0),
+        &[
+            13.376, 14.516, 14.756, 15.236, 15.396, 15.676, 15.8, 15.956, 16.116,
+        ],
+        0,
+    );
+    let after = recut_heard(&[whole], 12.106, 15.914, &[again]);
+    assert_eq!(after, ["予算は計画", "の通りで"]);
+
+    // 範囲の始まりが発話の途中。前に残った「先週」が、範囲の中の時刻でも出る。
+    let whole = timed("先週は雨", (6.59, 9.0), &[6.6, 6.9, 7.3, 8.4], 1);
+    let again = timed("先週は雨", (7.2, 9.0), &[7.2, 7.4, 7.6, 8.4], 1);
+    let after = recut_heard(&[whole], 7.114, 13.194, &[again]);
+    assert_eq!(after, ["先週", "は雨"]);
+}
+
+#[test]
+fn 認識し直して文字が変わっても_範囲の外の文字は変えない() {
+    // 合わない文字は、前後の合う文字と同じ側か、時刻のとおりに置く。
+    let whole = timed(
+        "予算は計画の通りで",
+        (4.0, 8.5),
+        &[4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0],
+        0,
+    );
+    let again = timed(
+        "予算が計画の通りで",
+        (4.0, 8.5),
+        &[4.0, 4.5, 4.9, 5.2, 5.6, 5.9, 6.2, 7.5, 8.0],
+        0,
+    );
+    let after = recut_heard(&[whole], 4.0, 6.4, &[again]);
+    assert_eq!(after, ["予算が計画", "の通りで"]);
+}

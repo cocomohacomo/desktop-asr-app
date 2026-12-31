@@ -305,6 +305,8 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
 
 /// 句読点を除いた文字と、その時刻。
 struct TimedWord<'a> {
+    /// 発話の何文字目か。
+    index: usize,
     text: &'a str,
     /// 認識の出した時刻。
     raw: SamplePosition,
@@ -318,7 +320,7 @@ struct TimedWord<'a> {
 fn timed_words(chars: &[TranscriptChar], own: SampleRange) -> Vec<TimedWord<'_>> {
     let mut last = (own.start(), own.start(), own.start());
     let mut words = Vec::new();
-    for c in chars {
+    for (index, c) in chars.iter().enumerate() {
         if let Some(a) = c.alignment {
             let start = a.start.max(own.start());
             last = (a.start, start, a.end.map_or(start, |end| end.max(start)));
@@ -326,6 +328,7 @@ fn timed_words(chars: &[TranscriptChar], own: SampleRange) -> Vec<TimedWord<'_>>
         if is_word(c) {
             let (raw, start, end) = last;
             words.push(TimedWord {
+                index,
                 text: &c.text,
                 raw,
                 start,
@@ -436,6 +439,216 @@ pub fn settle_head(
             end: None,
         });
     }
+}
+
+/// 範囲の前・中・後ろ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Side {
+    Before,
+    Inside,
+    After,
+}
+
+impl Side {
+    fn of(range: SampleRange, at: SamplePosition) -> Self {
+        if at < range.start() {
+            Self::Before
+        } else if at < range.end() {
+            Self::Inside
+        } else {
+            Self::After
+        }
+    }
+
+    /// `at` を、この側の時刻にする。
+    fn place(self, range: SampleRange, at: SamplePosition) -> SamplePosition {
+        let (start, end) = (range.start().0, range.end().0);
+        SamplePosition(match self {
+            Self::Before => at.0.min(start.saturating_sub(1)),
+            Self::Inside => at.0.clamp(start, end - 1),
+            Self::After => at.0.max(end),
+        })
+    }
+}
+
+/// 聞かせた前後の分も含む `results` の文字を、今の本文と同じ並びの所では、本文の文字と同じ側に置く。
+///
+/// 認識し直すと文字の時刻は 1〜2 秒ずれることがあり（チャンネルごとに認識するときに多い）、時刻だけで
+/// 分けると、本文に残る文字が範囲の中にもう一度出たり、抜いた文字が範囲の外とみなされて消えたりする。
+/// 本文の 1 文字は 1 か所だけに合わせ、合わない文字は、前後の合う文字と食い違わない限り時刻のまま。
+pub fn place_by_text(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    results: &mut [RecognizedSegment],
+) {
+    let second = u64::from(document.sample_rate().hertz());
+    let edges = [range.start(), range.end()];
+    let close = |w: &TimedWord, seconds: u64| {
+        let from = |at: SamplePosition| at.0.abs_diff(w.raw.0).min(at.0.abs_diff(w.start.0));
+        edges.iter().any(|at| from(*at) <= seconds * second)
+    };
+    let mut written: Vec<(TimedWord, Side)> = Vec::new();
+    for segment in document.segments() {
+        let own = segment.range();
+        let (before, after) = if own.end() <= range.start() {
+            (usize::MAX, usize::MAX)
+        } else if own.start() >= range.end() {
+            (0, 0)
+        } else {
+            let (before, after) = cut_places(segment, range);
+            // 音の範囲が残らない側の文字は抜かれる（`cut_out`）。
+            (
+                if own.start() < range.start() {
+                    before
+                } else {
+                    0
+                },
+                if own.end() > range.end() {
+                    after
+                } else {
+                    usize::MAX
+                },
+            )
+        };
+        let words = timed_words(segment.chars(), own).into_iter();
+        written.extend(words.filter(|w| close(w, 7)).map(|w| {
+            let side = match w.index {
+                i if i < before => Side::Before,
+                i if i < after => Side::Inside,
+                _ => Side::After,
+            };
+            (w, side)
+        }));
+    }
+    let mut runs: Vec<(usize, TextRun)> = Vec::new();
+    for (i, result) in results.iter().enumerate() {
+        if result.chars.iter().any(|c| c.alignment.is_some()) {
+            let mut heard = timed_words(&result.chars, result.range);
+            heard.retain(|w| close(w, 4));
+            runs.extend(
+                text_runs(&heard, &written, second)
+                    .into_iter()
+                    .map(|r| (i, r)),
+            );
+        }
+    }
+    runs.sort_by_key(|(_, r)| (std::cmp::Reverse(r.pairs.len()), r.apart));
+    let mut used = vec![false; written.len()];
+    let mut sides: Vec<Vec<Option<Side>>> =
+        results.iter().map(|r| vec![None; r.chars.len()]).collect();
+    for (i, run) in runs {
+        if run.pairs.iter().any(|(_, w)| used[*w]) {
+            continue;
+        }
+        for (index, w) in run.pairs {
+            used[w] = true;
+            sides[i][index] = Some(written[w].1);
+        }
+    }
+    for (result, sides) in results.iter_mut().zip(sides) {
+        move_to_sides(result, &sides, range);
+    }
+}
+
+/// `sides` の決まった文字と、それと食い違う文字の時刻を直す。
+fn move_to_sides(result: &mut RecognizedSegment, sides: &[Option<Side>], range: SampleRange) {
+    if sides.iter().all(Option::is_none) {
+        return;
+    }
+    // 後ろにある決まった文字のうち、いちばん前の側。
+    let mut ahead = vec![Side::After; sides.len()];
+    let mut limit = Side::After;
+    for (at, side) in ahead.iter_mut().zip(sides).rev() {
+        limit = side.map_or(limit, |s| s.min(limit));
+        *at = limit;
+    }
+    let mut behind = Side::Before;
+    let mut time = result.range.start();
+    let mut last = Side::of(range, time);
+    for ((c, side), ahead) in result.chars.iter_mut().zip(sides).zip(ahead) {
+        behind = side.map_or(behind, |s| s.max(behind));
+        time = c.alignment.map_or(time, |a| a.start);
+        let by_time = Side::of(range, time);
+        let wanted = if is_word(c) {
+            side.unwrap_or_else(|| by_time.max(behind).min(ahead.max(behind)))
+        } else {
+            last // 句読点は前の文字と同じ側。
+        };
+        if wanted != by_time {
+            time = wanted.place(range, time);
+            c.alignment = Some(crate::CharAlignment {
+                start: time,
+                end: None,
+            });
+        }
+        last = wanted;
+    }
+}
+
+/// 認識した文字（発話の何文字目か）と本文の文字（`written` の何番目か）が、続けて同じ所。
+struct TextRun {
+    pairs: Vec<(usize, usize)>,
+    /// 時刻のずれの平均。
+    apart: u64,
+}
+
+/// `heard` と `written` を並びの順に合わせ、3 文字以上（時刻が近ければ 2 文字以上）続けて同じ所を返す。
+fn text_runs(heard: &[TimedWord], written: &[(TimedWord, Side)], second: u64) -> Vec<TextRun> {
+    let apart = |a: &TimedWord, b: &TimedWord| {
+        let raw = a.raw.0.abs_diff(b.raw.0);
+        raw.min(a.start.0.abs_diff(b.start.0))
+            .min(a.raw.0.abs_diff(b.start.0))
+    };
+    let limit = second * 5 / 2;
+    let width = written.len() + 1;
+    // 続けて合うほど高い。同じなら時刻の近い方。`ends` はその組で終わる点、`best` はそこまでの最高点。
+    let mut best = vec![0_i64; (heard.len() + 1) * width];
+    let mut ends: Vec<Option<i64>> = vec![None; best.len()];
+    for (i, h) in heard.iter().enumerate() {
+        for (j, (w, _)) in written.iter().enumerate() {
+            let at = (i + 1) * width + j + 1;
+            let previous = i * width + j;
+            let gap = apart(h, w);
+            if h.text == w.text && gap <= limit {
+                let off = i64::try_from(gap * 100 / limit).unwrap_or(100);
+                let run = ends[previous].map_or(i64::MIN, |score| score + 300);
+                ends[at] = Some(run.max(best[previous]) - off);
+            }
+            let skipped = best[at - 1].max(best[at - width]);
+            best[at] = skipped.max(ends[at].unwrap_or(0));
+        }
+    }
+    let mut runs = Vec::new();
+    let (mut i, mut j) = (heard.len(), written.len());
+    while i > 0 && j > 0 {
+        let at = i * width + j;
+        if best[at] == best[at - 1] {
+            j -= 1;
+        } else if best[at] == best[at - width] {
+            i -= 1;
+        } else {
+            // ここで終わる続きを、頭までたどる。
+            let mut pairs = Vec::new();
+            let mut total = 0;
+            loop {
+                let (h, w) = (&heard[i - 1], &written[j - 1].0);
+                pairs.push((h.index, j - 1));
+                total += apart(h, w);
+                i -= 1;
+                j -= 1;
+                let previous = i * width + j;
+                match ends[previous] {
+                    Some(score) if score + 300 >= best[previous] => {}
+                    _ => break,
+                }
+            }
+            let apart = total / pairs.len() as u64;
+            if pairs.len() >= 3 || (pairs.len() == 2 && apart <= second * 3 / 5) {
+                runs.push(TextRun { pairs, apart });
+            }
+        }
+    }
+    runs
 }
 
 /// 範囲の端で音が切れたために、範囲のすぐ外の文字がもう一度出たものを `results` から除く。
