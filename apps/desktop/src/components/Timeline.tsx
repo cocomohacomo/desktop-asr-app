@@ -120,7 +120,7 @@ export interface TimelineProps {
   /** 範囲を 1 つのチャンクに切り出して認識する。拒否されたら理由を返す。 */
   onRecut: (span: SampleSpan) => Promise<string | null>;
   /** その時刻で、発話とチャンクを分ける。 */
-  onSplit: (at: number) => void;
+  onSplit: (at: number) => Promise<string | null>;
   /** 頼んだ範囲が本文に入った。 */
   onRegistered: (segmentId: string) => void;
   /** 範囲を認識に出せない理由（読み取り専用・録音中など。ほかの認識の間は順番を待つ）。 */

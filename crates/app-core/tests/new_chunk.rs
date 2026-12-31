@@ -472,3 +472,55 @@ fn 範囲の端で切れた音から出た隣の文字は重ねない() {
     let events = core.finish_job(job.id, None);
     assert!(noticed(&events, "chunkNotHeard"), "{:?}", texts(&core));
 }
+
+#[test]
+fn 発話の始まりに合わせた範囲で_時刻の早い頭の文字を落とさない() {
+    // 実機での値: 発話の始まりは 2.858 秒だが、頭の文字の時刻は 2.654 秒と 2.874 秒。
+    let first = AsrEvent {
+        char_times: vec![0.5, 0.8, 1.2, 1.8],
+        ..spoken("ですから", 0.5)
+    };
+    let second = |shift: f64, text: &str| AsrEvent {
+        t0: 2.6 - shift,
+        speech_t0: 2.858 - shift,
+        t1: 7.0 - shift,
+        speech_t1: 7.0 - shift,
+        char_times: [2.654, 2.84, 3.2, 3.6, 4.0].map(|t| t - shift).to_vec(),
+        ..spoken(text, 2.654 - shift)
+    };
+    // 前の発話とつながって 1 つの結果になることもある。聞かせるのは 1.358 秒から。
+    let joined = |text: &str| AsrEvent {
+        speech_t0: 0.1,
+        t0: 0.1,
+        t1: 5.6,
+        speech_t1: 5.6,
+        char_times: [1.8, 2.654, 2.84, 3.2, 3.6, 4.0]
+            .map(|t| t - 1.358)
+            .to_vec(),
+        ..spoken(text, 0.4)
+    };
+    for (heard, expected) in [
+        (second(1.358, "最初に先週"), "最初に先週"),
+        (joined("ら最初に先週"), "最初に先週"),
+        // 元の文字と違っても落とさない。前の発話の「ら」は入れない。
+        (joined("ら再度は次週"), "再度は次週"),
+    ] {
+        let mut core = empty();
+        let (job, _, _) = core.start_recognition().unwrap();
+        hear(&mut core, first.clone());
+        hear(&mut core, second(0.0, "最初に先週"));
+        core.finish_job(job.id, None);
+        assert_eq!(texts(&core), ["ですから", "最初に先週"]);
+        let range = core.document().segments()[1].range();
+        let (job, _, _) = core
+            .recut_chunk(
+                core.revision(),
+                SamplePos(range.start().0),
+                SamplePos(range.end().0),
+            )
+            .unwrap();
+        hear(&mut core, heard);
+        core.finish_job(job.id, None);
+        assert_eq!(texts(&core), ["ですから", expected]);
+    }
+}

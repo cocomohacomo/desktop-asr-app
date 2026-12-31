@@ -5,8 +5,11 @@ import { useEffect, useRef, useState } from "react";
 const RESULT_WAIT = 300;
 
 interface Sent extends SampleSpan {
+  id: number;
   /** 受け付けられた。 */
   accepted: boolean;
+  /** 認識が始まったのを見た（この後に止まっていれば、もう終わっている）。 */
+  started: boolean;
 }
 
 /**
@@ -39,6 +42,7 @@ export function useRangeQueue({
   const [sent, setSent] = useState<Sent | null>(null);
   // キーは描き直しより速く続くことがあるので、今の値は ref に持つ。
   const waitingRef = useRef(waiting);
+  const count = useRef(0);
   const change = (next: readonly SampleSpan[]) => {
     waitingRef.current = next;
     setWaiting(next);
@@ -60,13 +64,19 @@ export function useRangeQueue({
       return;
     }
     change(waitingRef.current.slice(1));
-    const own: Sent = { ...next, accepted: false };
+    count.current += 1;
+    const own: Sent = { id: count.current, ...next, accepted: false, started: false };
     setSent(own);
     void latest.current.onSend(next).then((problem) => {
       if (problem) latest.current.onProblem(problem);
-      setSent((now) => (now !== own ? now : problem ? null : { ...own, accepted: true }));
+      setSent((now) => (now?.id !== own.id ? now : problem ? null : { ...now, accepted: true }));
     });
   }, [sent, next, busy, blocked]);
+
+  const id = sent?.id;
+  useEffect(() => {
+    if (id !== undefined && busy) setSent((now) => now && { ...now, started: true });
+  }, [id, busy]);
 
   useEffect(() => {
     if (!sent?.accepted || busy) return;
@@ -96,6 +106,8 @@ export function useRangeQueue({
       }
       if (!sent) return null;
       setSent(null);
+      // もう本文に入っている。文書を元に戻してもらう。
+      if (sent.started && !busy) return null;
       return { span: sent, running: true };
     },
   };

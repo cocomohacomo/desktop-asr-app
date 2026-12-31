@@ -265,10 +265,13 @@ struct CutOut {
 /// 発話 `segment` の文字を、時刻で `range` の前・中・後ろに分ける位置（前の終わり、後ろの始まり）。
 ///
 /// 時刻の無い文字は、すぐ前の文字と同じ側とみなす。ひとつも時刻が無ければ、長さの割合で見積もる。
+/// 頭の文字の時刻は発話の始まりより早いことがあるので、発話の始まりより前にはしない。
 fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
     let own = segment.range();
     let chars = segment.chars();
-    let first = chars.iter().find_map(|c| c.alignment.map(|a| a.start));
+    let first = chars
+        .iter()
+        .find_map(|c| c.alignment.map(|a| a.start.max(own.start())));
     let count = chars.len() as u64;
     let mut last = first;
     let times: Vec<SamplePosition> = chars
@@ -276,7 +279,7 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
         .zip(0_u64..)
         .map(|(c, i)| match last {
             Some(at) => {
-                let at = c.alignment.map_or(at, |a| a.start);
+                let at = c.alignment.map_or(at, |a| a.start).max(own.start());
                 last = Some(at);
                 at
             }
@@ -312,7 +315,8 @@ fn timed_words(
     let mut words = Vec::new();
     for c in chars {
         if let Some(a) = c.alignment {
-            last = (a.start, a.end.map_or(a.start, |end| end.max(a.start)));
+            let start = a.start.max(own.start());
+            last = (start, a.end.map_or(start, |end| end.max(start)));
         }
         if is_word(c) {
             words.push((c.text.as_str(), last.0, last.1));
@@ -323,6 +327,100 @@ fn timed_words(
 
 fn is_word(c: &TranscriptChar) -> bool {
     c.text.chars().any(char::is_alphanumeric)
+}
+
+/// `range` の頭で、範囲の中のものなのに時刻が少し早い文字を、範囲の始まりの時刻にする。
+///
+/// 認識の文字の時刻は声より早めで、前後の音も聞かせるので、範囲を発話の始まりに合わせると頭の文字の
+/// 時刻が範囲の前になる。差し替える元の文字の頭と同じ並びになる所からを、範囲の中とみなす。元の文字と
+/// 違えば、発話の始まりに合わせた範囲に限り、前に残る文字の終わりより後ろを中とみなす。
+pub fn settle_head(
+    document: &TranscriptDocument,
+    range: SampleRange,
+    results: &mut [RecognizedSegment],
+) {
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    for result in results.iter_mut() {
+        let from = result.range.start();
+        for c in &mut result.chars {
+            if let Some(a) = c.alignment.as_mut() {
+                a.start = a.start.max(from);
+                a.end = a.end.map(|end| end.max(from));
+            }
+        }
+    }
+    let half = u64::from(document.sample_rate().hertz()) / 2;
+    let start = range.start().0;
+    // 範囲の少し前から始まる文字と、その後ろの文字。
+    let mut early: Vec<(usize, usize)> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    let mut follow = 0;
+    for (i, result) in results.iter().enumerate() {
+        let mut at = result.range.start().0;
+        for (j, c) in result.chars.iter().enumerate() {
+            at = c.alignment.map_or(at, |a| a.start.0);
+            if !is_word(c) || at + half < start {
+                continue;
+            }
+            if at < start && follow == 0 {
+                early.push((i, j));
+            } else {
+                follow += 1;
+            }
+            words.push(&c.text);
+        }
+    }
+    let mut own: Vec<&str> = Vec::new();
+    let mut kept: Option<&str> = None;
+    let mut begins = false;
+    for segment in document.segments() {
+        let (chars, at) = (segment.chars(), segment.range());
+        if !at.intersects(&range) {
+            if at.end() <= range.start() {
+                kept = chars.iter().rfind(|c| is_word(c)).map(|c| c.text.as_str());
+            }
+            continue;
+        }
+        let (mut from, to) = cut_places(segment, range);
+        if at.start() >= range.start() {
+            from = 0;
+        }
+        if let Some(c) = chars[..from].iter().rfind(|c| is_word(c)) {
+            kept = Some(c.text.as_str());
+        }
+        begins |= at.start().0.abs_diff(start) <= half / 2;
+        let inside = &chars[from..to.max(from)];
+        own.extend(
+            inside
+                .iter()
+                .filter(|c| is_word(c))
+                .map(|c| c.text.as_str()),
+        );
+    }
+    let count = early.len();
+    let agreed = |n: &usize| {
+        let same = words[count - n..].iter().zip(&own);
+        same.take_while(|(a, b)| a == b).count()
+    };
+    // いちばん長く合う所。同じなら、時刻のとおりに近い方。
+    let best = (0..=count)
+        .filter(|n| agreed(n) >= *n)
+        .max_by_key(|n| (agreed(n), std::cmp::Reverse(*n)))
+        .unwrap_or(0);
+    let taken = if agreed(&best) > 0 {
+        best
+    } else if begins {
+        let last = words[..count].iter().rposition(|w| Some(*w) == kept);
+        count - last.map_or(0, |i| i + 1)
+    } else {
+        0
+    };
+    for (i, j) in early.split_off(count - taken) {
+        results[i].chars[j].alignment = Some(crate::CharAlignment {
+            start: range.start(),
+            end: None,
+        });
+    }
 }
 
 /// 範囲の端で音が切れたために、範囲のすぐ外の文字がもう一度出たものを `results` から除く。

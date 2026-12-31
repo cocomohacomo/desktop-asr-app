@@ -1416,7 +1416,11 @@ export function MainEditor({
                 })
               }
               onRecut={recut}
-              onSplit={(at) => onTimelineText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) })}
+              onSplit={async (at) => {
+                if (locked) return tr("common.cannotEditNow");
+                const result = await runOnText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) });
+                return result.status === "rejected" ? result.message : null;
+              }}
               onRegistered={(segmentId) =>
                 window.document.getElementById(`segment-${segmentId}`)?.scrollIntoView({ block: "nearest" })
               }

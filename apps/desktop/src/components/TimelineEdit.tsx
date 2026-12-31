@@ -114,7 +114,7 @@ export interface TimelineEditOptions {
   /** 範囲を 1 つのチャンクに切り出し、認識して本文に入れる。始められたら true。 */
   onRecognize: (span: SampleSpan) => boolean;
   /** カーソルの所で、発話とチャンクを分ける。 */
-  onSplit: (at: number) => void;
+  onSplit: (at: number) => Promise<string | null>;
   /** カーソルのある、文字の無い所を認識する。 */
   onCreateAt: (at: number) => void;
   /** 見えている長さ。 */
@@ -360,7 +360,7 @@ export function useTimelineEdit(options: TimelineEditOptions) {
       return moveTo(moved(how, direction), extend);
     }
     const selection = selectionOf();
-    const { start, end, ranged, segmentIds, chunkIds } = selection;
+    const { start, end, ranged, chunkIds } = selection;
     switch (action) {
       case "timelinePrevGap":
       case "timelineNextGap": {
@@ -371,7 +371,12 @@ export function useTimelineEdit(options: TimelineEditOptions) {
       case "timelineOpen":
         onProblem(null);
         if (!ranged) {
-          return segmentIds.length > 0 ? options.onSplit(caretRef.current.at) : options.onCreateAt(start);
+          const { at } = caretRef.current;
+          const silent = !segments.some((s) => s.start <= at && at <= s.end);
+          // 発話の間の、文字起こしできる長さのある所。
+          if (silent && spanAt(gaps(), at)) return options.onCreateAt(at);
+          void options.onSplit(at).then((problem) => problem && onProblem(problem));
+          return;
         }
         // 本文で文字を打つと選択が置き換わるように、カーソルを範囲の終わりへ移し、次を選べるようにする。
         if (options.onRecognize({ start, end })) moveTo(end);
@@ -557,7 +562,9 @@ export function TimelineCursor({
           aria-hidden="true"
         />
       )}
+      {/* チャンクの端は、つかんでいるとき（Alt+B）だけ引ける。範囲を引き始めたつもりで動かさないように。 */}
       {sized &&
+        (ranged || grip) &&
         (["start", "end"] as const).map((edge) => (
           <div
             key={edge}
