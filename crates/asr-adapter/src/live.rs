@@ -541,8 +541,8 @@ pub struct LiveEngine {
     session_epoch: AtomicU64,
     stopped: Arc<AtomicBool>,
     max_queued: u64,
-    /// オプション `input_mode` が mix 以外（auto・separate）: チャンネルを分けて渡す意味がある。
-    keeps_channels: bool,
+    /// オプション `input_mode` が mix 以外（auto・separate）: チャンネルごとの認識がありうる。
+    separates_channels: bool,
     input_mode: Arc<Mutex<InputMode>>,
 }
 
@@ -619,7 +619,7 @@ impl LiveEngine {
             .iter()
             .rfind(|(key, _)| key == "input_mode")
             .map_or_else(|| "mix".to_owned(), |(_, value)| value.clone());
-        let keeps_channels = configured != "mix";
+        let separates_channels = configured != "mix";
         let input_mode = Arc::new(Mutex::new(InputMode {
             applied: configured.clone(),
             configured,
@@ -686,14 +686,9 @@ impl LiveEngine {
             session_epoch: AtomicU64::new(0),
             stopped,
             max_queued: config.feed.max_queued_samples.max(1) as u64,
-            keeps_channels,
+            separates_channels,
             input_mode,
         })
-    }
-
-    /// 多チャンネルを分けたまま渡す設定か（`input_mode` が auto・separate）。
-    pub fn keeps_channels(&self) -> bool {
-        self.keeps_channels
     }
 
     /// 16 kHz mono の PCM を渡す。待たずに戻る。
@@ -947,9 +942,9 @@ impl LiveEngine {
     /// `input_mode_used` の値）にする。その次からは作成時の設定に戻る。
     ///
     /// `auto` は話し声が約 1 秒に満たないと判定できず mix になるので、短い範囲の再認識では
-    /// 前に決まった扱いを指定する。分けずに渡す設定（mix）では何もしない。
+    /// 前に決まった扱いを指定する。混ぜて認識する設定（mix）では何もしない。
     pub fn set_next_input_mode(&self, mode: &str) {
-        if !self.keeps_channels || mode.is_empty() {
+        if !self.separates_channels || mode.is_empty() {
             return;
         }
         self.input_mode
@@ -962,9 +957,9 @@ impl LiveEngine {
     /// 認識する。チャンネルごとに認識し、マイクの発話の話者は常に [`MICROPHONE_SPEAKER`] にする。
     ///
     /// 渡す音は回り込みを除いておく（`audio::EchoRemover`）。ライブラリの除去も続けると、わずかな残りから
-    /// 学んでマイクの声を PC の音の側へ混ぜることがあるので止める。分けずに渡す設定（mix）では何もしない。
+    /// 学んでマイクの声を PC の音の側へ混ぜることがあるので止める。混ぜて認識する設定（mix）では何もしない。
     pub fn set_next_meeting(&self) {
-        if !self.keeps_channels {
+        if !self.separates_channels {
             return;
         }
         let mut mode = self
@@ -1376,7 +1371,7 @@ mod tests {
             session_epoch: AtomicU64::new(0),
             stopped: Arc::new(AtomicBool::new(false)),
             max_queued,
-            keeps_channels: false,
+            separates_channels: false,
             input_mode: Arc::new(Mutex::new(InputMode {
                 configured: "mix".into(),
                 applied: "mix".into(),
