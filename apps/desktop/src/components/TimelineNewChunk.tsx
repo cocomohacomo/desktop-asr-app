@@ -123,17 +123,16 @@ export function useNewChunk({
       setDraft({ gap, span: next, typing: false });
       return next;
     },
-    /** `at` の空いた所を、範囲を直さずに認識する。 */
-    recognizeAt: (at: number) => {
-      if (blocked) return onProblem(blocked);
+    /** `at` の空いた所のうち、文字起こしする範囲。無ければ理由を出す。 */
+    spanAt: (at: number): SampleSpan | null => {
       const gap = gapAt(gaps(), at);
-      if (!gap) return onProblem(tr("timelineNewChunk.notEmpty"));
-      void send({ gap, span: firstSpan(gap, at, rate), typing: false }, null);
+      if (!gap) onProblem(tr("timelineNewChunk.notEmpty"));
+      return gap && firstSpan(gap, at, rate);
     },
-    /** 選んだ範囲（文字の無い所の中）を認識する。 */
-    recognizeSpan: (span: SampleSpan) => {
-      if (blocked) return onProblem(blocked);
-      void send({ gap: gapAt(gaps(), span.start) ?? span, span, typing: false }, null);
+    /** 文字の出なかった範囲に、手で打てるようにする。 */
+    typeIn: (span: SampleSpan) => {
+      const gap = gapAt(gaps(), span.start);
+      if (gap && !blocked) setDraft({ gap, span, typing: true });
     },
     move: (edge: Edge, to: (now: number) => number) =>
       setDraft((d) =>

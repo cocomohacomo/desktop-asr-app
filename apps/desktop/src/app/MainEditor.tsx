@@ -5,6 +5,7 @@ import type {
   LeftoverView,
   RecordingState,
   RecoveryView,
+  RecognitionLock,
 } from "@desktop-asr/contract";
 import { Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -150,6 +151,8 @@ const SOURCE_TEXT = {
   loopback: tr("mainEditor.sourceTextLoopback"),
 } as const;
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
+
+const NO_LOCKS: RecognitionLock[] = [];
 
 /**
  * APP-01〜07 Main Editor（v5.1: クイックメニュー（タイトルバーを兼ねる）・縦タイムライン・引出線・段落の本文・再生ツールバー・サイドメニュー・ステータスバー）。
@@ -334,6 +337,13 @@ export function MainEditor({
   const runHistory = (direction: HistoryDirection) => {
     // タイムライン編集では、本文へカーソルを移さない。
     if (editModeRef.current === "timeline") {
+      // 頼んだばかりの文字起こしがあれば、先にそれを取り消す。
+      const back = direction === "undo" ? timelineApi.current?.takeBack() : null;
+      if (back === "running") {
+        const jobId = session.recognitionLocks.at(-1)?.jobId;
+        if (jobId) void session.run({ type: "CancelJob", jobId });
+      }
+      if (back) return;
       void session.run({ type: direction === "undo" ? "Undo" : "Redo" });
     } else textApi.current?.history(direction);
   };
@@ -659,10 +669,9 @@ export function MainEditor({
     });
     return result.status === "rejected" ? result.message : null;
   };
-  const recognizeChunks = async (selection: TimelineSelection) => {
-    if (selection.segmentIds.length === 0) return timelineApi.current?.openNewChunk();
-    const problem = await recut(selection);
-    if (problem) session.notify(problem);
+  const recognizeChunks = (selection: TimelineSelection) => {
+    if (selection.segmentIds.length === 0 && !selection.ranged) return timelineApi.current?.openNewChunk();
+    timelineApi.current?.recognize(selection);
   };
   /** 鳴らしている間に別の区間を選んだら、少し待ってそこへ移る。 */
   const following = useRef(0);
@@ -692,7 +701,7 @@ export function MainEditor({
 
   const reRecognizeSelection = (mode: SelectionRecognition) => {
     const inTimeline = timelineApi.current?.selection();
-    if (inTimeline) return void recognizeChunks(inTimeline);
+    if (inTimeline) return recognizeChunks(inTimeline);
     if (!textApi.current?.reRecognizeSelection(mode)) {
       session.notify(tr("mainEditor.reRecognizeSelectionNotify"));
     }
@@ -814,6 +823,15 @@ export function MainEditor({
       case "timelineOpen":
       case "timelineMerge":
       case "timelineClear":
+      case "timelineJoinPrev":
+      case "timelineSegmentStart":
+      case "timelineSegmentEnd":
+      case "timelinePrevPage":
+      case "timelineNextPage":
+      case "timelineExtendSegmentStart":
+      case "timelineExtendSegmentEnd":
+      case "timelineExtendPrevPage":
+      case "timelineExtendNextPage":
       case "boundaryEarlier":
       case "boundaryLater":
       case "boundaryEarlierFine":
@@ -1297,7 +1315,8 @@ export function MainEditor({
           onGoHome={onGoHome}
         />
         <AsrJobsBar
-          locks={session.recognitionLocks}
+          // タイムライン編集では、出入りするたびに画面の高さが変わらないように、案内と再生バーにだけ出す。
+          locks={editMode === "timeline" ? NO_LOCKS : session.recognitionLocks}
           candidates={session.asrRecoveryCandidates}
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
@@ -1372,7 +1391,7 @@ export function MainEditor({
               }}
               createBlocked={trimBlocked}
               recognizeBlocked={engineUnavailable ? engineUnavailableReason : null}
-              recognizing={asrRunning}
+              recognizing={asrRunning || saving}
               trimBlocked={trimBlocked}
               onTrim={(keep) => void trimTo(keep)}
               mode={editMode}
@@ -1397,6 +1416,19 @@ export function MainEditor({
                 })
               }
               onRecut={recut}
+              onSplit={(at) => onTimelineText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) })}
+              onRegistered={(segmentId) =>
+                window.document.getElementById(`segment-${segmentId}`)?.scrollIntoView({ block: "nearest" })
+              }
+              rangeBlocked={
+                readOnly
+                  ? tr("common.isReadOnly")
+                  : recording
+                    ? tr("timelineEdit.recording")
+                    : hasAudio
+                      ? null
+                      : tr("common.noAudio")
+              }
               onCopySelection={({ segmentIds }) => void exporting.copySegments(segmentIds)}
               onEnterBoundary={leaveText}
               onExitBoundary={() => {

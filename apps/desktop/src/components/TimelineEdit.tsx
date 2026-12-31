@@ -56,8 +56,8 @@ export interface TimelineSelection extends SampleSpan {
 }
 
 type Direction = -1 | 1;
-/** 動かし方: 秒数、発話・チャンクの境目、チャンク 1 つ分、音声の端。 */
-type Move = "step" | "fine" | "segment" | "chunk" | "whole" | "end";
+/** 動かし方: 秒数、発話・チャンクの境目、チャンク 1 つ分、音声の端、カーソルのある発話の端、1 画面分。 */
+type Move = "step" | "fine" | "segment" | "chunk" | "whole" | "end" | "line" | "page";
 
 const MOVES: Partial<Record<TimelineAction, readonly [Move, Direction, boolean]>> = {
   timelinePrev: ["step", -1, false],
@@ -82,6 +82,14 @@ const MOVES: Partial<Record<TimelineAction, readonly [Move, Direction, boolean]>
   timelineExtendNextWhole: ["whole", 1, true],
   timelineExtendFirst: ["end", -1, true],
   timelineExtendLast: ["end", 1, true],
+  timelineSegmentStart: ["line", -1, false],
+  timelineSegmentEnd: ["line", 1, false],
+  timelinePrevPage: ["page", -1, false],
+  timelineNextPage: ["page", 1, false],
+  timelineExtendSegmentStart: ["line", -1, true],
+  timelineExtendSegmentEnd: ["line", 1, true],
+  timelineExtendPrevPage: ["page", -1, true],
+  timelineExtendNextPage: ["page", 1, true],
 };
 
 export interface TimelineEditOptions {
@@ -103,12 +111,16 @@ export interface TimelineEditOptions {
   onMerge: (selection: TimelineSelection) => void;
   onClear: (span: SampleSpan) => void;
   onCopy: (selection: TimelineSelection) => void;
-  /** 文字のある所に掛かる範囲を、1 つのチャンクに切り出して認識する。 */
-  onRecut: (span: SampleSpan) => void;
-  /** 文字の無い範囲を認識して、チャンクを作る。 */
-  onCreate: (span: SampleSpan) => void;
+  /** 範囲を 1 つのチャンクに切り出し、認識して本文に入れる。始められたら true。 */
+  onRecognize: (span: SampleSpan) => boolean;
+  /** カーソルの所で、発話とチャンクを分ける。 */
+  onSplit: (at: number) => void;
   /** カーソルのある、文字の無い所を認識する。 */
   onCreateAt: (at: number) => void;
+  /** 見えている長さ。 */
+  page: () => number;
+  /** 鳴らしている位置。止まっていれば null。 */
+  playhead: () => number | null;
   onProblem: (message: string | null) => void;
 }
 
@@ -330,11 +342,23 @@ export function useTimelineEdit(options: TimelineEditOptions) {
         return nextPoint(written.map((c) => (direction < 0 ? c.start : c.end)), at, direction, span);
       case "end":
         return direction < 0 ? from : until;
+      case "page":
+        return at + direction * options.page();
+      case "line": {
+        const own = spanAt(segments, at) ?? spanAt(gaps(), at);
+        return own ? (direction < 0 ? own.start : own.end) : at;
+      }
     }
   };
   const run = (action: TimelineAction) => {
     const move = MOVES[action];
-    if (move) return moveTo(moved(move[0], move[1]), move[2]);
+    if (move) {
+      const [how, direction, extend] = move;
+      const heard = extend && caretRef.current.anchor === null ? options.playhead() : null;
+      // 聞きながら選ぶ: 1 回目は、カーソルから今鳴っている所まで。
+      if (heard !== null && inside(heard) !== caretRef.current.at && (how === "step" || how === "fine")) return moveTo(heard, true);
+      return moveTo(moved(how, direction), extend);
+    }
     const selection = selectionOf();
     const { start, end, ranged, segmentIds, chunkIds } = selection;
     switch (action) {
@@ -346,13 +370,30 @@ export function useTimelineEdit(options: TimelineEditOptions) {
       }
       case "timelineOpen":
         onProblem(null);
-        if (!ranged) return segmentIds.length > 0 ? exit() : options.onCreateAt(start);
-        return segmentIds.length > 0 ? options.onRecut({ start, end }) : options.onCreate({ start, end });
+        if (!ranged) {
+          return segmentIds.length > 0 ? options.onSplit(caretRef.current.at) : options.onCreateAt(start);
+        }
+        // 本文で文字を打つと選択が置き換わるように、カーソルを範囲の終わりへ移し、次を選べるようにする。
+        if (options.onRecognize({ start, end })) moveTo(end);
+        return;
       case "timelineMerge":
         if (chunkIds.length < 2) return onProblem(tr("timelineEdit.mergeNeedsTwo"));
         return options.onMerge(selection);
       case "timelineClear":
-        return ranged ? options.onClear({ start, end }) : onProblem(tr("timelineEdit.needsRange"));
+      case "timelineJoinPrev": {
+        if (ranged) return options.onClear({ start, end });
+        const index = written.findIndex((c) => c.id === spanAt(written, caretRef.current.at)?.id);
+        const pair = action === "timelineClear" ? [written[index], written[index + 1]] : [written[index - 1], written[index]];
+        const [before, after] = pair;
+        if (index < 0 || !before || !after) return onProblem(tr("timelineEdit.joinNone"));
+        const span = { start: before.start, end: after.end };
+        return options.onMerge({
+          ...span,
+          ranged: false,
+          segmentIds: over(segments, span),
+          chunkIds: [before.id, after.id],
+        });
+      }
     }
   };
 
@@ -574,7 +615,18 @@ export function GuideKeys({ actions, text }: { actions: readonly ShortcutAction[
 }
 
 /** 選んでいる所と、使えるキー。 */
-export function TimelineEditGuide({ control, rate }: { control: TimelineEditControl; rate: number }) {
+export function TimelineEditGuide({
+  control,
+  rate,
+  playing,
+  queue,
+}: {
+  control: TimelineEditControl;
+  rate: number;
+  playing: boolean;
+  /** 頼んだ文字起こし。 */
+  queue: { running: boolean; waiting: number };
+}) {
   const { active, grip, selection, at } = control;
   if (!active || !selection) return null;
   const { start, end, ranged, segmentIds, chunkIds } = selection;
@@ -601,7 +653,16 @@ export function TimelineEditGuide({ control, rate }: { control: TimelineEditCont
         )}
         {grip && grip.moved !== 0 && <span className={styles.delta}>{formatDelta(grip.moved, rate)}</span>}
       </p>
+      {(queue.running || queue.waiting > 0) && (
+        <p className={styles.queue}>
+          {tr("timelineEdit.queueRunning")}
+          {queue.waiting > 0 && ` · ${tr("timelineEdit.queued", { count: queue.waiting })}`}
+        </p>
+      )}
       <dl className={styles.keys}>
+        {(queue.running || queue.waiting > 0) && (
+          <GuideKeys actions={["undo"]} text={tr("timelineEdit.queueUndo")} />
+        )}
         {grip ? (
           <>
             <GuideKeys actions={["boundaryEarlier", "boundaryLater"]} text={tr("timelineEdit.moveEdge")} />
@@ -646,13 +707,14 @@ export function TimelineEditGuide({ control, rate }: { control: TimelineEditCont
             />
             <GuideKeys
               actions={["timelineExtendPrev", "timelineExtendNext"]}
-              text={tr("shortcutContext.timelineExtend")}
+              text={playing ? tr("timelineEdit.selectPlayed") : tr("shortcutContext.timelineExtend")}
             />
             <GuideKeys actions={["timelineNextGap"]} text={tr("shortcutContext.timelineGap")} />
             <GuideKeys
               actions={["timelineOpen"]}
-              text={written ? tr("timelineEdit.open") : tr("timelineEdit.recognizeGap")}
+              text={written ? tr("timelineEdit.split") : tr("timelineEdit.recognizeGap")}
             />
+            {written && <GuideKeys actions={["timelineJoinPrev", "timelineClear"]} text={tr("timelineEdit.join")} />}
             <dt>Esc</dt>
             <dd>{tr("shortcutContext.timelineEsc")}</dd>
           </>

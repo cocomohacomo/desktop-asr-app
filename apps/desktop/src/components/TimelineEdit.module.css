@@ -9,6 +9,22 @@
   pointer-events: none;
 }
 
+.queue {
+  margin: 0 0 4px;
+  color: var(--accent);
+}
+
+/* 文字起こしの順番を待っている範囲。 */
+.waiting {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border: 1px solid var(--accent);
+  background: repeating-linear-gradient(135deg, var(--accent) 0 1px, transparent 1px 6px);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 /* カーソルのあるチャンク（範囲は選んでいない）。 */
 .own {
   position: absolute;

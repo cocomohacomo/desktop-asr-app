@@ -163,11 +163,20 @@ export type TimelineAction =
   | "timelineExtendNextWhole"
   | "timelineExtendFirst"
   | "timelineExtendLast"
+  | "timelineSegmentStart"
+  | "timelineSegmentEnd"
+  | "timelinePrevPage"
+  | "timelineNextPage"
+  | "timelineExtendSegmentStart"
+  | "timelineExtendSegmentEnd"
+  | "timelineExtendPrevPage"
+  | "timelineExtendNextPage"
   | "timelinePrevGap"
   | "timelineNextGap"
   | "timelineOpen"
   | "timelineMerge"
-  | "timelineClear";
+  | "timelineClear"
+  | "timelineJoinPrev";
 
 /** 端をつかんでいるときだけの操作。 */
 export type BoundaryAction =
@@ -561,11 +570,20 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
       ["timelineExtendNextWhole", tr("keyboardShortcuts.timelineExtendNextWholeLabel"), ["Ctrl+Shift+→"]],
       ["timelineExtendFirst", tr("keyboardShortcuts.timelineExtendFirstLabel"), ["Ctrl+Shift+Home"]],
       ["timelineExtendLast", tr("keyboardShortcuts.timelineExtendLastLabel"), ["Ctrl+Shift+End"]],
+      ["timelineSegmentStart", tr("keyboardShortcuts.timelineSegmentStartLabel"), ["Home"]],
+      ["timelineSegmentEnd", tr("keyboardShortcuts.timelineSegmentEndLabel"), ["End"]],
+      ["timelinePrevPage", tr("keyboardShortcuts.timelinePrevPageLabel"), ["PageUp"]],
+      ["timelineNextPage", tr("keyboardShortcuts.timelineNextPageLabel"), ["PageDown"]],
+      ["timelineExtendSegmentStart", tr("keyboardShortcuts.timelineExtendSegmentStartLabel"), ["Shift+Home"]],
+      ["timelineExtendSegmentEnd", tr("keyboardShortcuts.timelineExtendSegmentEndLabel"), ["Shift+End"]],
+      ["timelineExtendPrevPage", tr("keyboardShortcuts.timelineExtendPrevPageLabel"), ["Shift+PageUp"]],
+      ["timelineExtendNextPage", tr("keyboardShortcuts.timelineExtendNextPageLabel"), ["Shift+PageDown"]],
       ["timelinePrevGap", tr("keyboardShortcuts.timelinePrevGapLabel"), ["Shift+Tab"]],
       ["timelineNextGap", tr("keyboardShortcuts.timelineNextGapLabel"), ["Tab"]],
       ["timelineOpen", tr("keyboardShortcuts.timelineOpenLabel"), ["Enter"]],
       ["timelineMerge", tr("keyboardShortcuts.timelineMergeLabel"), ["Shift+Enter"]],
-      ["timelineClear", tr("keyboardShortcuts.timelineClearLabel"), ["Delete", "Backspace"]],
+      ["timelineClear", tr("keyboardShortcuts.timelineClearLabel"), ["Delete"]],
+      ["timelineJoinPrev", tr("keyboardShortcuts.timelineJoinPrevLabel"), ["Backspace"]],
     ] as const
   ).map(
     ([action, label, defaults]): ShortcutDefinition => ({
