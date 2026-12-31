@@ -15,6 +15,7 @@ import {
   TIMELINE_PAD,
   leaderPath,
   followScroll,
+  followTarget,
   startedIndex,
   samplesAtY,
   segmentAtTime,
@@ -353,6 +354,20 @@ describe("再生中のタイムラインの位置", () => {
   it("音声の端では、それより先へ動かさない", () => {
     expect(at(18, 60)).toBe(0);
     expect(at(1000, 1100, 1000, 800)).toBe(800);
+  });
+  it("無音で再生位置が外へ出るときは、行き過ぎずに次のセグメントへ移る", () => {
+    // 実機での値（128px/秒、高さ 628px）。
+    const list = [{ start: 13.53, end: 17.74 }, { start: 18.43, end: 20.11 }, { start: 60, end: 62 }];
+    const go = (t: number) => followTarget(list, t, 1, 128, 628, 20_000);
+    const first = go(14);
+    const second = go(18.5);
+    const tops = [];
+    for (let t = 13.6; t < 20; t += 0.05) tops.push(go(t).top);
+    expect(new Set(tops)).toEqual(new Set([first.top, second.top]));
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    // 長い無音では再生位置を追い、次が見える所まで来たら次へ。
+    expect(go(40).top).toBeCloseTo(timelineY(40, 1, 128) - 24);
+    expect(go(59.5)).toEqual(go(60.5));
   });
   it("鳴っているのは、その時刻までに始まった最後のセグメント", () => {
     const list = [{ start: 10 }, { start: 20 }, { start: 40 }];

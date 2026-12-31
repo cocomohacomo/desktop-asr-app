@@ -242,6 +242,38 @@ export function followScroll({
   return Math.min(max, Math.max(0, visible ? wanted : playhead - margin));
 }
 
+/**
+ * 再生位置 `at` で見せるセグメント（始まりの時刻、無ければ -1）と、その scrollTop。
+ * セグメントの後の無音で再生位置が外へ出るなら、先に次のセグメントを見せる（行き過ぎて戻らないように）。
+ */
+export function followTarget(
+  segments: readonly Pick<SegmentView, "start" | "end">[],
+  at: number,
+  rate: number,
+  pps: number,
+  height: number,
+  scrollHeight: number,
+): { key: number; top: number } {
+  const playhead = timelineY(at, rate, pps);
+  const max = Math.max(0, scrollHeight - height);
+  const put = (segment: Pick<SegmentView, "start" | "end"> | undefined) => {
+    const top = segment ? timelineY(segment.start, rate, pps) : playhead;
+    const bottom = segment ? timelineY(segment.end, rate, pps) : playhead;
+    const wanted = followScroll({ top, bottom, playhead, height, max });
+    // 再生位置に関係なく置ける所と同じなら、このセグメントを見せたまま再生位置も見える。
+    const fits = wanted === followScroll({ top, bottom, playhead: top, height, max });
+    return { key: segment?.start ?? -1, top: wanted, fits };
+  };
+  const index = startedIndex(segments, at);
+  const current = put(segments[index]);
+  const next = segments[index + 1];
+  if (next && !(index >= 0 && (current.fits || at <= segments[index]!.end))) {
+    const ahead = put(next);
+    if (ahead.fits) return ahead;
+  }
+  return current;
+}
+
 /** 引出線の形（ガターの左端の y1 から右端の y2 へ、直線で）。 */
 export function leaderPath(y1: number, y2: number, width: number): string {
   return `M0 ${y1.toFixed(1)}L${width} ${y2.toFixed(1)}`;

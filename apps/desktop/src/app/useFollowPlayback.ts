@@ -1,6 +1,6 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { followScroll, startedIndex, timelineY } from "./timelineView.ts";
+import { followTarget, timelineY } from "./timelineView.ts";
 import type { StreamStore } from "./useStreamVisuals.ts";
 
 /** 目で追えるように、これだけの時間をかけて動かす（ミリ秒）。 */
@@ -66,26 +66,22 @@ export function useFollowPlayback(options: {
       if (!started && at === stale) return;
       started = true;
       if (held()) return stop();
-      const index = startedIndex(segments, at);
-      const segment = segments[index];
-      const key = segment?.start ?? -1;
+      const { key, top } = followTarget(segments, at, rate, pps, el.clientHeight, el.scrollHeight);
       const y = timelineY(at, rate, pps);
       const visible = y >= el.scrollTop && y <= el.scrollTop + el.clientHeight;
       const changed = key !== shown;
       if (away) {
-        if (!changed || !visible || performance.now() - scrolledAt < SCROLLING_MS) return;
+        if (!changed) return;
+        // 離している間に進んだ分は数えない。戻した後、次のセグメントへ移ったところで合わせる。
+        if (!visible || performance.now() - scrolledAt < SCROLLING_MS) {
+          shown = key;
+          return;
+        }
         away = false;
       }
       // 動かしている途中は、次のセグメントへ移るまでそのまま。
       if (!changed && !force && (visible || frame)) return;
       shown = key;
-      const top = followScroll({
-        top: segment ? timelineY(segment.start, rate, pps) : y,
-        bottom: segment ? timelineY(segment.end, rate, pps) : y,
-        playhead: y,
-        height: el.clientHeight,
-        max: Math.max(0, el.scrollHeight - el.clientHeight),
-      });
       if (Math.abs(top - el.scrollTop) < 1) return stop();
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       if (glide && !still) glideTo(top);
