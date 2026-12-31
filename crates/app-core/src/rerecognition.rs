@@ -36,6 +36,8 @@ use crate::text_stage::{clean, key, moved_starts, rewritten};
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
 /// 新しく作る Chunk のいちばん短い長さ（ミリ秒）。
 const MIN_NEW_CHUNK_MS: u64 = 500;
+/// 発話の終わりまで聞かせるために、範囲の後ろへ足す長さの上限（秒）。
+const MAX_TAIL_SECONDS: u64 = 10;
 
 /// 再認識の結果の入れ方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +300,19 @@ impl Core {
         let audio = self.recognition.audio.as_ref().expect("範囲を確かめた後");
         // 短い範囲でも文字が欠けないよう、前後の音も聞かせる（使うのは範囲の中の文字だけ）。
         let input = audio.with_context(range).unwrap_or(range);
+        // 話の途中で音が切れると、範囲の中の文字まで変わる。本文にある発話の途中なら、その終わりまで聞かせる。
+        let second = u64::from(audio.sample_rate);
+        let end = self
+            .document()
+            .segments()
+            .iter()
+            .map(|s| s.range())
+            .filter(|s| s.start() < input.end() && input.end() < s.end())
+            .map(|s| s.end().0 + second / 2)
+            .filter(|end| *end <= range.end().0 + MAX_TAIL_SECONDS * second)
+            .fold(input.end().0, u64::max)
+            .min(audio.frames);
+        let input = SampleRange::new(input.start().0, end).unwrap_or(input);
         let window = RecognitionWindow::new(ContextSlot::Null, range, ContextSlot::Null)
             .expect("前後が無い");
         let plan = RecognitionPlan {

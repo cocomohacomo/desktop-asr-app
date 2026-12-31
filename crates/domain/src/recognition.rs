@@ -303,23 +303,34 @@ fn cut_places(segment: &Segment, range: SampleRange) -> (usize, usize) {
     (before, after)
 }
 
-/// 句読点を除いた文字と、その時刻（始まり・終わり）。
-///
+/// 句読点を除いた文字と、その時刻。
+struct TimedWord<'a> {
+    text: &'a str,
+    /// 認識の出した時刻。
+    raw: SamplePosition,
+    /// 始まりと終わり。発話の始まりより前にはしない。
+    start: SamplePosition,
+    end: SamplePosition,
+}
+
 /// 1 つのまとまりで認識された文字は、頭の文字だけが時刻を持つ。時刻の無い文字は直前の文字と、頭から
 /// 無ければ発話の始まりと同じとみなす。
-fn timed_words(
-    chars: &[TranscriptChar],
-    own: SampleRange,
-) -> Vec<(&str, SamplePosition, SamplePosition)> {
-    let mut last = (own.start(), own.start());
+fn timed_words(chars: &[TranscriptChar], own: SampleRange) -> Vec<TimedWord<'_>> {
+    let mut last = (own.start(), own.start(), own.start());
     let mut words = Vec::new();
     for c in chars {
         if let Some(a) = c.alignment {
             let start = a.start.max(own.start());
-            last = (start, a.end.map_or(start, |end| end.max(start)));
+            last = (a.start, start, a.end.map_or(start, |end| end.max(start)));
         }
         if is_word(c) {
-            words.push((c.text.as_str(), last.0, last.1));
+            let (raw, start, end) = last;
+            words.push(TimedWord {
+                text: &c.text,
+                raw,
+                start,
+                end,
+            });
         }
     }
     words
@@ -341,29 +352,33 @@ pub fn settle_head(
 ) {
     results.sort_by_key(|r| (r.range.start(), r.range.end()));
     for result in results.iter_mut() {
-        let from = result.range.start();
+        // 前の文字より戻った時刻（聞かせた音の先頭になることがある）は、前の文字と同じとみなす。
+        let mut from = result.range.start();
         for c in &mut result.chars {
             if let Some(a) = c.alignment.as_mut() {
                 a.start = a.start.max(from);
-                a.end = a.end.map(|end| end.max(from));
+                a.end = a.end.map(|end| end.max(a.start));
+                from = a.start;
             }
         }
     }
     let half = u64::from(document.sample_rate().hertz()) / 2;
     let start = range.start().0;
-    // 範囲の少し前から始まる文字と、その後ろの文字。
+    // 範囲より前に始まる文字（聞かせた前の音の分）と、その後ろの文字。
     let mut early: Vec<(usize, usize)> = Vec::new();
+    let mut near = 0;
     let mut words: Vec<&str> = Vec::new();
     let mut follow = 0;
     for (i, result) in results.iter().enumerate() {
         let mut at = result.range.start().0;
         for (j, c) in result.chars.iter().enumerate() {
             at = c.alignment.map_or(at, |a| a.start.0);
-            if !is_word(c) || at + half < start {
+            if !is_word(c) {
                 continue;
             }
             if at < start && follow == 0 {
                 early.push((i, j));
+                near += usize::from(at + half >= start);
             } else {
                 follow += 1;
             }
@@ -411,7 +426,7 @@ pub fn settle_head(
         best
     } else if begins {
         let last = words[..count].iter().rposition(|w| Some(*w) == kept);
-        count - last.map_or(0, |i| i + 1)
+        (count - last.map_or(0, |i| i + 1)).min(near)
     } else {
         0
     };
@@ -432,10 +447,10 @@ pub fn without_repeats(
     range: SampleRange,
     mut results: Vec<RecognizedSegment>,
 ) -> Vec<RecognizedSegment> {
-    type Word<'a> = (&'a str, SamplePosition, SamplePosition);
+    type Word<'a> = TimedWord<'a>;
     let edge = u64::from(document.sample_rate().hertz()) / 5;
     let close_to = |a: SamplePosition, b: SamplePosition| a.0.abs_diff(b.0) <= edge;
-    let near = |&(_, start, end): &Word, at: SamplePosition| close_to(at.clamp(start, end), at);
+    let near = |w: &Word, at: SamplePosition| close_to(at.clamp(w.start, w.end), at);
     // どちらも端に近い順。端をまたいで同じ並びが 2 度続く、最も長い文字数を返す。
     // `touches`: 外の発話そのものが端に接している（頭の文字の時刻は、発話の始まりより遅いことがある）。
     let repeated = |inside: &[Word], outside: &[Word], at, touches: bool| {
@@ -443,8 +458,9 @@ pub fn without_repeats(
             return 0;
         }
         let same = |inside: &Word, outside: &Word| {
-            let apart = inside.1.0.abs_diff(outside.1.0);
-            inside.0 == outside.0 && (near(inside, at) || apart <= 2 * edge)
+            let apart = (inside.raw.0.abs_diff(outside.raw.0))
+                .min(inside.start.0.abs_diff(outside.start.0));
+            inside.text == outside.text && (near(inside, at) || apart <= 2 * edge)
         };
         (1..=inside.len().min(outside.len()))
             .rev()

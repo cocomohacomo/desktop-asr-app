@@ -524,3 +524,102 @@ fn 発話の始まりに合わせた範囲で_時刻の早い頭の文字を落�
         assert_eq!(texts(&core), ["ですから", expected]);
     }
 }
+
+#[test]
+fn 頭の文字の時刻がさらに早くても_末尾に次の頭が出ても_正しく切り出す() {
+    // 実機での値を 10 秒ずらしたもの。次の「今月」の時刻は発話の始まりより 0.35 秒早い。
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    let first = AsrEvent {
+        t0: 8.0,
+        speech_t0: 8.09,
+        t1: 10.458,
+        speech_t1: 10.4,
+        char_times: vec![8.078, 8.3, 9.0, 9.782],
+        ..spoken("予算通で", 8.0)
+    };
+    let second = AsrEvent {
+        t0: 10.458,
+        speech_t0: 10.636,
+        t1: 13.0,
+        speech_t1: 13.0,
+        char_times: vec![10.286, 10.386, 10.9, 11.2, 11.6],
+        ..spoken("今月の残り", 10.286)
+    };
+    hear(&mut core, first);
+    hear(&mut core, second);
+    core.finish_job(job.id, None);
+    let (job, _, _) = core
+        .recut_chunk(core.revision(), at(8.09), at(10.458))
+        .unwrap();
+    // 聞かせるのは 6.59 秒から。頭の「予」は 7.4 秒 (0.69 秒早い)。
+    let again = AsrEvent {
+        t0: 0.1,
+        speech_t0: 0.1,
+        t1: 5.3,
+        speech_t1: 5.3,
+        char_times: [7.4, 8.05, 9.0, 9.782, 10.062, 10.262]
+            .map(|t| t - 6.59)
+            .to_vec(),
+        ..spoken("予算通で今月", 0.8)
+    };
+    hear(&mut core, again);
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["予算通で", "今月の残り"]);
+}
+
+#[test]
+fn 戻った時刻の文字を残し_話の途中では音を切らない() {
+    // 実機での値。2 つの発話がつながった結果で、範囲の頭の「最」だけ時刻が聞かせた音の先頭になる。
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    let first = AsrEvent {
+        t0: 0.0,
+        speech_t0: 0.2,
+        t1: 2.7,
+        speech_t1: 2.6,
+        char_times: vec![1.6, 1.8, 2.0, 2.4, 2.5],
+        ..spoken("を始めます", 1.6)
+    };
+    let second = AsrEvent {
+        t0: 2.858,
+        speech_t0: 2.858,
+        t1: 7.082,
+        speech_t1: 7.082,
+        char_times: vec![2.654, 2.874, 3.114, 3.5, 3.7],
+        ..spoken("最初に先週", 2.654)
+    };
+    let third = AsrEvent {
+        speech_t1: 12.0,
+        t1: 12.0,
+        ..spoken("新しい", 7.5)
+    };
+    for event in [first, second, third] {
+        hear(&mut core, event);
+    }
+    core.finish_job(job.id, None);
+    let (job, input, _) = core
+        .recut_chunk(core.revision(), at(2.858), at(7.082))
+        .unwrap();
+    // 1.358 秒から、次の発話の終わり (12 秒) の 0.5 秒後まで。
+    let expected = usize::try_from(at(12.5).0 - at(1.358).0).unwrap();
+    assert!(
+        matches!(&input, RecognitionInput::Samples(s) if s.len().abs_diff(expected) < 4),
+        "{input:?}"
+    );
+    let again = AsrEvent {
+        t0: 0.0,
+        speech_t0: 0.188,
+        t1: 5.738,
+        speech_t1: 5.358,
+        char_times: [
+            1.578, 1.738, 1.978, 2.378, 2.458, 1.358, 2.738, 3.058, 3.538, 3.738,
+        ]
+        .map(|t| t - 1.358)
+        .to_vec(),
+        ..spoken("を始めます最初に先週", 0.22)
+    };
+    hear(&mut core, again);
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["を始めます", "最初に先週", "新しい"]);
+}
