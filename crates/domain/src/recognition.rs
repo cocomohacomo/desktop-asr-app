@@ -327,7 +327,8 @@ fn is_word(c: &TranscriptChar) -> bool {
 
 /// 範囲の端で音が切れたために、範囲のすぐ外の文字がもう一度出たものを `results` から除く。
 ///
-/// 端から 0.2 秒の内にあり、外の文字の続きと同じ文字だけを除く。
+/// 外の文字の続きと同じ並びで、どの文字も端から 0.2 秒の内か、外の同じ文字と 0.4 秒の内にあるもの
+/// だけを除く。
 pub fn without_repeats(
     document: &TranscriptDocument,
     range: SampleRange,
@@ -343,12 +344,15 @@ pub fn without_repeats(
         if !touches && !outside.first().is_some_and(|c| near(c, at)) {
             return 0;
         }
-        let close = inside.iter().take_while(|c| near(c, at)).count();
-        (1..=close.min(outside.len()))
+        let same = |inside: &Word, outside: &Word| {
+            let apart = inside.1.0.abs_diff(outside.1.0);
+            inside.0 == outside.0 && (near(inside, at) || apart <= 2 * edge)
+        };
+        (1..=inside.len().min(outside.len()))
             .rev()
             .find(|n| {
                 let turned = inside[..*n].iter().rev();
-                turned.zip(outside).all(|(a, b)| a.0 == b.0)
+                turned.zip(outside).all(|(a, b)| same(a, b))
             })
             .unwrap_or(0)
     };
@@ -359,7 +363,12 @@ pub fn without_repeats(
         .filter(|s| s.range().end() > range.end())
         .min_by_key(|s| s.range().start());
     if let (Some(after), Some(last)) = (after, results.last_mut()) {
-        let from = cut_places(after, range).1;
+        // 範囲に掛からない発話は、頭の文字の時刻が範囲の中でも、全部が外の文字。
+        let from = if after.range().intersects(&range) {
+            cut_places(after, range).1
+        } else {
+            0
+        };
         let outside = timed_words(&after.chars()[from..], after.range());
         let mut inside = timed_words(&last.chars, last.range);
         inside.reverse();
@@ -374,7 +383,11 @@ pub fn without_repeats(
         .iter()
         .rfind(|s| s.range().start() < range.start());
     if let (Some(before), Some(first)) = (before, results.first_mut()) {
-        let to = cut_places(before, range).0;
+        let to = if before.range().intersects(&range) {
+            cut_places(before, range).0
+        } else {
+            before.chars().len()
+        };
         let mut outside = timed_words(&before.chars()[..to], before.range());
         outside.reverse();
         let inside = timed_words(&first.chars, first.range);

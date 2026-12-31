@@ -450,4 +450,25 @@ fn 範囲の端で切れた音から出た隣の文字は重ねない() {
     hear(&mut core, joined);
     let events = core.finish_job(job.id, None);
     assert!(noticed(&events, "chunkNotHeard"), "{:?}", texts(&core));
+
+    // 実機での値: 次の発話 (9.96 秒から) の頭の文字の時刻が、発話の始まりより前で、選んだ範囲の中にある。
+    let mut core = empty();
+    let (job, _, _) = core.start_recognition().unwrap();
+    let mut early = spoken("本日の会議", 9.96);
+    early.t0 = 8.8;
+    early.char_times = vec![8.8, 9.38, 9.78, 10.18, 10.4];
+    hear(&mut core, early);
+    core.finish_job(job.id, None);
+    assert_eq!(core.document().segments()[0].range().start().0, at(9.96).0);
+    let (job, _, _) = core
+        .create_chunk(core.revision(), at(4.466), at(9.96))
+        .unwrap();
+    // 聞かせるのは 2.966 秒から。
+    let mut again = spoken("本日", 5.8);
+    again.char_times = vec![5.8, 6.7];
+    (again.speech_t0, again.speech_t1) = (6.98, 7.5);
+    (again.t0, again.t1) = (5.8, 7.5);
+    hear(&mut core, again);
+    let events = core.finish_job(job.id, None);
+    assert!(noticed(&events, "chunkNotHeard"), "{:?}", texts(&core));
 }
