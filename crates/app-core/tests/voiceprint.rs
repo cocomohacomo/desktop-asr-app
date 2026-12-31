@@ -43,7 +43,7 @@ fn write_wav_with(path: &Path, frames: u32, channels: u16, pauses: bool) {
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
     for i in 0..frames {
-        // 声: 左 0.5・右 -0.25 → mono は 0.125。2 秒ごとに最後の 0.25 秒は小さな音（間）にし、
+        // 声: 左 0.5・右 -0.25（逆につながった右）→ 右を返して足すので mono は 0.375。2 秒ごとに最後の 0.25 秒は小さな音（間）にし、
         // 登録の品質検査（声の長さ・雑音との差）が声として数えられるようにする。
         let pause = pauses && (i / (RATE / 4)) % 8 == 7;
         let (left, right) = if pause {
@@ -370,12 +370,12 @@ fn enroll_a_range_of_the_document_audio() {
         notice(&s.events),
         (NoticeLevel::Info, "voiceprintEnrolled".into())
     );
-    // 元のサンプルレートのまま、選んだ範囲を mono にして渡す。
+    // 元のサンプルレートのまま、選んだ範囲を mono にして渡す（逆の右は打ち消し合わない）。
     let enrolled = s.store.state.lock().unwrap().enrolled.clone();
     assert_eq!(enrolled.len(), 1);
     assert_eq!(enrolled[0].0, 4 * RATE as usize);
     assert_eq!(enrolled[0].1, RATE);
-    assert!((enrolled[0].2 - 0.125).abs() < 1e-3, "{}", enrolled[0].2);
+    assert!((enrolled[0].2 - 0.375).abs() < 1e-3, "{}", enrolled[0].2);
     assert_eq!(
         s.reloads.0.load(Ordering::Acquire),
         1,
