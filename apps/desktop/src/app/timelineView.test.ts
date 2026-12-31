@@ -14,6 +14,8 @@ import {
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD,
   leaderPath,
+  followScroll,
+  startedIndex,
   samplesAtY,
   segmentAtTime,
   timelineScrollFor,
@@ -329,5 +331,31 @@ describe("録音時刻と帯の列", () => {
     const list = [["a", 0, 1000], ["b", 100, 200], ["c", 300, 400]] as const;
     const lanes = bandLanes(list.map(([id, start, end]) => ({ id, start, end })), 100);
     expect(Object.fromEntries(lanes)).toEqual({ a: 0, b: 1, c: 1 });
+  });
+});
+
+describe("再生中のタイムラインの位置", () => {
+  const at = (top: number, bottom: number, playhead = top, max = 5000) =>
+    followScroll({ top, bottom, playhead, height: 400, max });
+
+  it("収まるセグメントは中央に、収まらなければ先頭を上端に余白を空けて置く", () => {
+    expect(at(1000, 1100)).toBe(850);
+    expect(at(1000, 1352)).toBe(976);
+    expect(at(1000, 1353)).toBe(976);
+    expect(at(1000, 1800)).toBe(976);
+  });
+  it("長いセグメントで再生位置が見えなくなるなら、再生位置を上端に置く", () => {
+    expect(at(1000, 1800, 1300)).toBe(976);
+    expect(at(1000, 1800, 1400)).toBe(1376);
+    // 話の無い長い間も同じ。
+    expect(at(1000, 1100, 2000)).toBe(1976);
+  });
+  it("音声の端では、それより先へ動かさない", () => {
+    expect(at(18, 60)).toBe(0);
+    expect(at(1000, 1100, 1000, 800)).toBe(800);
+  });
+  it("鳴っているのは、その時刻までに始まった最後のセグメント", () => {
+    const list = [{ start: 10 }, { start: 20 }, { start: 40 }];
+    expect([5, 10, 30, 99].map((x) => startedIndex(list, x))).toEqual([-1, 0, 1, 2]);
   });
 });

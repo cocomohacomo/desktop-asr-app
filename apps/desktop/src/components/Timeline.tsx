@@ -59,6 +59,7 @@ import { TimelineTrim } from "./TimelineTrim.tsx";
 import { useRangeQueue } from "../app/useRangeQueue.ts";
 import { shortestChunk } from "../app/newChunk.ts";
 import editStyles from "./TimelineEdit.module.css";
+import { useFollowPlayback } from "../app/useFollowPlayback.ts";
 import styles from "./Timeline.module.css";
 import { CHUNK_EDGE_MS } from "../app/limits.ts";
 import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
@@ -110,6 +111,8 @@ export interface TimelineProps {
   onModeChange: (mode: EditMode) => void;
   /** 再生している。 */
   playing: boolean;
+  /** 鳴らす対象のセグメント。 */
+  playingSegmentId: string | null;
   /** タイムライン編集で選んだ区間が変わった。 */
   onSelectUnit: (selection: TimelineSelection) => void;
   /** タイムライン編集から本文へ戻る。`segmentId` があれば、その先頭へ。 */
@@ -210,6 +213,7 @@ export function Timeline({
   mode,
   onModeChange,
   playing,
+  playingSegmentId,
   onSelectUnit,
   onExitTimeline,
   onMergeSelection,
@@ -516,6 +520,31 @@ export function Timeline({
       dragMoved.current = false;
     }, 0);
   };
+
+  // 再生中に選び始めた・選び直した範囲は、選び終わる（認識に出す・外す）まで見える所に置いておく。
+  const ranged = edit.selection?.ranged ? `${edit.selection.start}-${edit.selection.end}` : null;
+  const rangeAtPlay = useRef<string | null>(null);
+  const wasPlaying = useRef(false);
+  if (playing !== wasPlaying.current) {
+    wasPlaying.current = playing;
+    rangeAtPlay.current = ranged;
+  }
+  useFollowPlayback({
+    scrollRef,
+    store,
+    segments,
+    rate,
+    pps,
+    playing,
+    target: playingSegmentId,
+    held: () =>
+      drag.current !== null ||
+      edgeRef.current !== null ||
+      edit.grip !== null ||
+      newChunk.draft !== null ||
+      menu !== null ||
+      (ranged !== null && ranged !== rangeAtPlay.current),
+  });
 
   /** 画面の y（px）の時刻。 */
   const sampleAt = (clientY: number) => {
@@ -1009,7 +1038,7 @@ function CaretLine({
   );
 }
 
-/** 再生位置の横線。画面は動かさない（見たい所は利用者が動かす）。 */
+/** 再生位置の横線。 */
 function Playhead({
   store,
   toY,

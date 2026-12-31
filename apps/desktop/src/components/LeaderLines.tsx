@@ -25,6 +25,8 @@ export interface LeaderLinesProps {
   zoom: number;
   /** タイムラインのスクロール要素。 */
   timelineRef: RefObject<HTMLDivElement | null>;
+  /** 本文とタイムラインのスクロールを連動させる。再生中はタイムラインだけが再生に合わせて動くので切る。 */
+  linked: boolean;
   activeSegmentId: string | null;
   selectedSegments: ReadonlySet<string>;
 }
@@ -102,6 +104,7 @@ export function LeaderLines({
   document,
   zoom,
   timelineRef,
+  linked,
   activeSegmentId,
   selectedSegments,
 }: LeaderLinesProps) {
@@ -118,6 +121,7 @@ export function LeaderLines({
   );
 
   const state = useRef({
+    linked,
     segments,
     indexOf,
     rate,
@@ -126,7 +130,7 @@ export function LeaderLines({
     activeSegmentId,
     selectedSegments,
   });
-  state.current = { segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments };
+  state.current = { linked, segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments };
   /** こちらで動かしたスクロール位置（その scroll イベントは連動させない）。 */
   const expected = useRef(new Map<HTMLElement, number>());
   const frame = useRef(0);
@@ -193,7 +197,8 @@ export function LeaderLines({
      * 行と次の行のあいだは、行の先頭の発話どうしの帯の位置を割合で補って滑らかにつなぐ。
      */
     const syncFromText = () => {
-      const { segments, indexOf, rate, pps } = state.current;
+      const { linked, segments, indexOf, rate, pps } = state.current;
+      if (!linked) return;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
@@ -224,7 +229,8 @@ export function LeaderLines({
 
     /** タイムラインの中央の高さにある帯から本文の行を中央へ動かす（syncFromText の逆）。 */
     const syncFromTimeline = () => {
-      const { segments, rate, pps } = state.current;
+      const { linked, segments, rate, pps } = state.current;
+      if (!linked) return;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;

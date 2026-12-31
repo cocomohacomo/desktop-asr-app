@@ -203,6 +203,45 @@ export function timelineScrollFor(
   return Math.max(0, timelineY(samples, rate, pps) - anchorOffset);
 }
 
+/** 再生中のセグメントを端に置くときの、上（下）の余白（px）。 */
+export const FOLLOW_MARGIN = 24;
+
+/** `samples` までに始まったセグメントのうち、最後のものの添字（無ければ -1）。 */
+export function startedIndex(segments: readonly Pick<SegmentView, "start">[], samples: number): number {
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid]!.start <= samples) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/**
+ * 再生中のタイムラインの scrollTop。セグメントが収まれば中央に、収まらなければ先頭を上端（余白を空けて）に置く。
+ * それで再生位置が見えなくなるなら、再生位置を上端に置く。どれも px（トラックの上端から）。
+ */
+export function followScroll({
+  top,
+  bottom,
+  playhead,
+  height,
+  max,
+}: {
+  top: number;
+  bottom: number;
+  playhead: number;
+  height: number;
+  max: number;
+}): number {
+  const margin = Math.min(FOLLOW_MARGIN, height / 4);
+  const fits = bottom - top <= height - margin * 2;
+  const wanted = fits ? (top + bottom - height) / 2 : top - margin;
+  const visible = playhead >= wanted && playhead <= wanted + height - margin;
+  return Math.min(max, Math.max(0, visible ? wanted : playhead - margin));
+}
+
 /** 引出線の形（ガターの左端の y1 から右端の y2 へ、直線で）。 */
 export function leaderPath(y1: number, y2: number, width: number): string {
   return `M0 ${y1.toFixed(1)}L${width} ${y2.toFixed(1)}`;

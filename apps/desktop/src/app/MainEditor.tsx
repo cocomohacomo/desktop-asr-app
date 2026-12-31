@@ -1397,6 +1397,7 @@ export function MainEditor({
               mode={editMode}
               onModeChange={changeEditMode}
               playing={playing}
+              playingSegmentId={session.playback?.segmentId ?? null}
               onSelectUnit={onSelectUnit}
               onExitTimeline={(segmentId) => {
                 changeEditMode("segment");
@@ -1443,6 +1444,7 @@ export function MainEditor({
               document={session.document}
               zoom={timelineZoom}
               timelineRef={timelineScrollRef}
+              linked={!playing}
               activeSegmentId={activeSegmentId}
               selectedSegments={selectedSegments}
             />
