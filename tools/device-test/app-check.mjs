@@ -62,6 +62,9 @@ const seg = (id) => `document.querySelector('[data-segment="${id}"] [contentedit
 // 発話の n 文字目 (負なら終わりから) にカーソルを置く
 const caret = async (id, n) => { await jsel(seg(id)); await sleep(250); await ev(`(()=>{const e=${seg(id)};e.focus();const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT,{acceptNode:(t)=>t.parentElement.closest('[data-nontext]')?2:1});const T=[];while(w.nextNode())T.push(w.currentNode);let n=${n};const L=T.reduce((a,t)=>a+t.length,0);if(n<0)n=L+n+1;for(const t of T){if(n<=t.length){getSelection().collapse(t,n);return}n-=t.length}})()`); await sleep(250); };
 const tests = {
+  async OLDMAKE() { // 前の版のアプリと ASR で回すと、OLDVP に渡す声紋 (made-old.oed) ができる
+    await launch(join(WD, "made-old.oed"), "data-make"); await run({ type: "ImportAudio", path: WAV }); await until(async () => (await doc()).audio, 60000, "取り込み"); const sr = (await doc()).audio.sampleRate; await run({ type: "EnrollVoiceprint", profileId: null, displayName: "前の人", from: Math.round(0.4 * sr), to: Math.round(6.4 * sr) }); await until(async () => { const v = (await st("VoiceprintsChanged"))?.voiceprints; return v && !v.working && v.profiles.length; }, 60000, "登録"); ok(existsSync(join(WD, "made-old.oed")), "前のモデルの声紋ができる"); await quit();
+  },
   async OLDVP() { // 前の話者モデルの声紋: 案内が出て、足せず、全員を消すと登録できる
     if (OLDVP === "-") return console.log("    省く"); const store = join(WD, "old.oed"); copyFileSync(OLDVP, store); await launch(store, "data-old"); await run({ type: "SetAsrSettings", english: null, normalize: null, speakers: true, suggestTerms: null }); await sleep(3000); await until(async () => (await status()).engines.live === "ready", 60000, "準備");
     const n = await notice("voiceprintOtherModel", 60000); ok(/登録し直す/.test(n.message), "起動時の案内", n.message); ok(!(await notices()).some((x) => /speaker model|enroll/.test(x.message)), "英語の警告が出ない"); await shot("oldvp");
@@ -132,6 +135,6 @@ const tests = {
     const e = await doc(), sr = e.audio.sampleRate; await run({ type: "TrimAudio", keep: { start: 0, end: 10 * sr } }); await sleep(900); ok((await doc()).segments.length < e.segments.length || !!(await doc()).trim, "切り取り"); await run({ type: "Undo" }); await sleep(700); ok(full(await doc()) === b, "切り取りを元に戻す"); for (const f of ["mp3", "flac"]) { const o = join(WD, "x." + f); await run({ type: "ExportAudio", path: o, format: f }); await until(() => existsSync(o), 60000, "書き出し " + f); } ok(true, "MP3・FLAC の書き出し");
   },
 };
-const list = ONLY ? ONLY.split(",") : Object.keys(tests);
-for (const t of list) { console.log("==", t); try { if (t !== "OLDVP" && t !== "HOME") { if (gone) await launch(); base ??= join(WD, "base.vdoc"); } await tests[t](); res[t] = "PASS"; } catch (e) { res[t] = e.message; console.log("    " + e.message); await shot("NG-" + t); try { console.log("    知らせ", S((await notices()).slice(-4))); await key("Escape"); await key("Escape"); } catch {} } }
+const list = ONLY ? ONLY.split(",") : Object.keys(tests).filter((t) => t !== "OLDMAKE");
+for (const t of list) { console.log("==", t); try { if (!["OLDMAKE", "OLDVP", "HOME"].includes(t)) { if (gone) await launch(); base ??= join(WD, "base.vdoc"); } await tests[t](); res[t] = "PASS"; } catch (e) { res[t] = e.message; console.log("    " + e.message); await shot("NG-" + t); try { console.log("    知らせ", S((await notices()).slice(-4))); await key("Escape"); await key("Escape"); } catch {} } }
 console.log("結果", S(res, null, 1)); try { await quit(); } catch {} process.exit(0);
