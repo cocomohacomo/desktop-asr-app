@@ -79,9 +79,11 @@ describe("MockBackend APP-04 split/merge/assign", () => {
       speakerId: null,
     });
     const joined = await latest();
-    expect(joined.segments[0]!.text).toBe(first.text);
-    expect(joined.segments[0]!.chunkIds).toHaveLength(1);
-    expect(joined.segments[0]!.speakerSpans[0]!.speakerId).toBeNull();
+    // 段落と話者だけが変わり、発話とチャンクは分かれたまま。
+    expect(joined.segments[0]!.text + joined.segments[1]!.text).toBe(first.text);
+    expect(joined.segments[1]!.paragraph).toBeFalsy();
+    expect(joined.segments[1]!.speakerSpans[0]!.speakerId).toBeNull();
+    expect(joined.segments[1]!.chunkIds).not.toEqual(joined.segments[0]!.chunkIds);
     await backend.invoke({ type: "Undo" });
     expect((await latest()).segments[1]!.paragraph).toBe(true);
     await backend.invoke({ type: "Undo" });

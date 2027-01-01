@@ -6,7 +6,8 @@
 //! - 途中の Partial・Final は文書へ反映しない。正常に終わったときだけ一括で置き換え、
 //!   1 つの Undo 単位にする。本文は、全体の文字起こしと同じく正文化・採用された補正の後の文にする。失敗・取り消しでは開始前の本文・Chunk・話者・時刻をそのまま残す。
 //! - 認識器は 1 つ（ライブ用）を共有するので、録音中・ほかの認識中は始めない。
-//!   新しいセッションで認識するため、話者は既存の話者へ対応づけず未割り当てにする（ADR-0002 I-13）。
+//!   新しいセッションの話者番号は既存の話者へ対応づけず、置き換える本文の話者を同じ文字・時刻の所へ
+//!   引き継ぐ（ADR-0002 I-13）。引き継ぐ話者が無い発話は、後で声から判定する。
 
 use messages::tr;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use domain::recognition::{
     without_repeats,
 };
 use domain::{
-    ChunkId, ErrorKind, SamplePosition, SampleRange, SegmentId, SpeakerId, TimePrecision,
+    ChunkId, ErrorKind, SamplePosition, SampleRange, Segment, SegmentId, SpeakerId, TimePrecision,
     TranscriptChar, TranscriptDocument, text,
 };
 use editing::DocumentChange;
@@ -484,6 +485,7 @@ impl Core {
         };
         let segment_ids: Vec<Id16> = created.iter().map(|s| Id16(s.to_string())).collect();
         let change = DocumentChange::compute(&current, &next);
+        self.recognition.text.speaker.carry_chosen(&change);
         events.extend(self.commit_recorded(done.label, change, next));
         events.extend(self.suggest_for_rerecognized(&done.finals, &done.texts, &segment_ids));
         self.queue_new_speaker_checks(&created, speaker);
@@ -516,7 +518,16 @@ impl Core {
         // 話者の決まらなかった発話は元の話者のままにし、後で声から判定する（マイクの話者は、
         // チャンネルで決まるので引き継がない）。
         let speaker = recut.speaker.filter(|s| Some(*s) != microphone);
+        // 何人かの文字を差し替えたときは、同じ文字・時刻の所の話者を引き継ぐ。
+        let replaced = current.segments().iter();
+        let replaced = replaced.filter(|s| s.range().intersects(&range));
+        let old = self.spoken_chars(replaced, |at| range.contains(at));
         let segments = recut.document.segments().iter().map(|s| {
+            if speaker.is_none() && recut.created.contains(&s.id()) {
+                let mut chars = s.chars().to_vec();
+                carry_speakers(&old, std::iter::once((s.range(), &mut chars)));
+                return s.with_chars(chars).map(Arc::new);
+            }
             let unknown = s.chars().iter().all(|c| c.speaker.is_none());
             if speaker.is_none() || !unknown || !recut.created.contains(&s.id()) {
                 return Ok(Arc::clone(s));
@@ -684,6 +695,10 @@ impl Core {
         let mut results = recognized(&finals, &speakers, &texts, rate, plan.window.input_range());
         let current = self.document().clone();
         carry_paragraphs(&current, &plan, &mut results);
+        let replaced = current.segments().iter();
+        let replaced = replaced.filter(|s| plan.segments.contains(&s.id()));
+        let old = self.spoken_chars(replaced, |_| true);
+        carry_speakers(&old, results.iter_mut().map(|r| (r.range, &mut r.chars)));
         let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
             Ok(next) => next,
             Err(e) => {
@@ -704,6 +719,8 @@ impl Core {
             }
         };
         let change = DocumentChange::compute(&current, &next);
+        let created: Vec<SegmentId> = change.segments_after().collect();
+        self.recognition.text.speaker.carry_chosen(&change);
         let segment_ids: Vec<Id16> = change
             .segments_after()
             .map(|s| Id16(s.to_string()))
@@ -712,6 +729,7 @@ impl Core {
         let mut events = vec![self.status_event(), self.lock_event()];
         events.extend(self.commit_recorded(label, change, next));
         events.extend(self.suggest_for_rerecognized(&finals, &texts, &segment_ids));
+        self.queue_new_speaker_checks(&created, None);
         events.push(CoreEvent::FinalCommitted {
             doc_revision: self.revision(),
             segment_ids,
@@ -734,6 +752,33 @@ impl Core {
             label if label.starts_with("ch_") => self.recognition.speaker_of(label),
             _ => None,
         }
+    }
+
+    /// 差し替える発話 `segments` のうち、始まりが `inside` の文字と話者。
+    /// Web会議のマイクの話者はチャンネルで決まるので除く（ADR-0002 I-23）。
+    fn spoken_chars<'a>(
+        &self,
+        segments: impl Iterator<Item = &'a Arc<Segment>>,
+        inside: impl Fn(SamplePosition) -> bool,
+    ) -> Vec<SpokenChar<'a>> {
+        let meeting = self.recognizes_audio_as_meeting();
+        let microphone = meeting.then(|| self.microphone_speaker()).flatten();
+        let mut old = Vec::new();
+        for segment in segments {
+            let mut at = segment.range().start();
+            for c in segment.chars() {
+                at = c.alignment.map_or(at, |a| a.start);
+                if inside(at) && (microphone.is_none() || c.speaker != microphone) {
+                    old.push(SpokenChar {
+                        text: &c.text,
+                        speaker: c.speaker,
+                        range: segment.range(),
+                        at,
+                    });
+                }
+            }
+        }
+        old
     }
 
     /// 再認識でできた発話（`ids`）に、同音語・補正の提案を付ける。
@@ -857,6 +902,76 @@ fn place_paragraphs(before: &[&str], starts: Vec<usize>, results: &mut [Recogniz
     for at in moved {
         if let Some(c) = chars.get_mut(at) {
             c.paragraph = true;
+        }
+    }
+}
+
+/// 差し替える前の文字と、その話者・発話の範囲・時刻（無ければ直前の文字の時刻）。
+struct SpokenChar<'a> {
+    text: &'a str,
+    speaker: Option<SpeakerId>,
+    range: SampleRange,
+    at: SamplePosition,
+}
+
+/// 話者の無い結果 `results`（範囲と文字）に、差し替える前の文字 `old` の話者を引き継ぐ。
+///
+/// 同じ文字が続く所はその話者に、間の変わった文字は直前の話者にする。同じ文字の無い結果は、時刻のいちばん
+/// 近い文字の話者にする。もともと話者の無かった所は、無いままにする。
+fn carry_speakers<'a>(
+    old: &[SpokenChar],
+    results: impl Iterator<Item = (SampleRange, &'a mut Vec<TranscriptChar>)>,
+) {
+    /// たまたま 1 文字だけ同じだった所で話者を変えないための、続きの長さ。
+    const MIN_RUN: usize = 2;
+    let is_word = |text: &str| text.chars().any(char::is_alphanumeric);
+    let old: Vec<&SpokenChar> = old.iter().filter(|c| is_word(c.text)).collect();
+    if old.is_empty() {
+        return;
+    }
+    let mut results: Vec<_> = results
+        .filter(|(_, chars)| chars.iter().all(|c| c.speaker.is_none()))
+        .collect();
+    let new: Vec<&str> = results
+        .iter()
+        .flat_map(|(_, chars)| chars.iter().map(|c| c.text.as_str()))
+        .filter(|text| is_word(text))
+        .collect();
+    let same = unchanged(&old, &new, |a, b| a.text == *b);
+    let mut matched = same.into_iter();
+    for (range, chars) in &mut results {
+        // 同じ話者が続く所: （始まりの文字の位置、話者、同じ文字の数）。
+        let mut runs: Vec<(usize, Option<SpeakerId>, usize)> = Vec::new();
+        for (i, c) in chars.iter().enumerate() {
+            if !is_word(&c.text) {
+                continue;
+            }
+            let Some(speaker) = matched.next().flatten().map(|at| old[at].speaker) else {
+                continue;
+            };
+            match runs.last_mut() {
+                Some((_, last, count)) if *last == speaker => *count += 1,
+                _ => runs.push((i, speaker, 1)),
+            }
+        }
+        if runs.iter().any(|(_, _, count)| *count >= MIN_RUN) {
+            runs.retain(|(_, _, count)| *count >= MIN_RUN);
+            // 話者の分かる所があれば、無かった所もその話者にする。
+            if runs.iter().any(|(_, speaker, _)| speaker.is_some()) {
+                runs.retain(|(_, speaker, _)| speaker.is_some());
+            }
+        } else {
+            let middle = range.start().0.midpoint(range.end().0);
+            let near = old.iter().min_by_key(|c| {
+                let outside = c.range.start().0.saturating_sub(middle);
+                let outside = outside.max(middle.saturating_sub(c.range.end().0));
+                (outside, c.at.0.abs_diff(middle))
+            });
+            runs = near.map(|c| (0, c.speaker, 0)).into_iter().collect();
+        }
+        for (i, c) in chars.iter_mut().enumerate() {
+            let run = runs.iter().rfind(|(start, ..)| *start <= i);
+            c.speaker = run.or(runs.first()).and_then(|(_, speaker, _)| *speaker);
         }
     }
 }

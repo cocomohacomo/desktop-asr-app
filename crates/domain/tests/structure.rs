@@ -592,18 +592,15 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
     let (marked, target) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
     assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", at(2, 0)));
     assert!(marked.segments()[1].marks().paragraph);
-    // つなげる: 発話と一緒に分けた Chunk も 1 つに戻し、話者は前の段落にそろえる。
-    let (joined, merged) = join_paragraph(&marked, &[s(2)], Some(sp('a')), &mut ids).unwrap();
-    assert_eq!(texts(&joined), "abcdefgh");
-    assert_eq!(chunk_ranges(&joined), chunk_ranges(&d));
-    let segment = &joined.segments()[0];
-    assert_eq!(merged, Some(segment.id()));
+    // つなげる: 段落の印を外し、話者を前の段落にそろえる。発話と Chunk は変えない。
+    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a'))).unwrap();
+    assert_eq!(texts(&joined), "abcd|efgh");
+    assert_eq!(chunk_ranges(&joined), chunk_ranges(&marked));
+    let segment = &joined.segments()[1];
+    assert_eq!(segment.id(), s(2));
     assert!(segment.marks().is_empty());
     assert_eq!(segment.speaker_spans().len(), 1);
     assert_eq!(segment.speaker_spans()[0].speaker, Some(sp('a')));
-    // もともと同じ Chunk の中なら、発話は 1 つにしない。
-    let (joined, merged) = join_paragraph(&d, &[s(2)], Some(sp('a')), &mut ids).unwrap();
-    assert_eq!((texts(&joined).as_str(), merged), ("abcd|efgh", None));
 }
 
 #[test]
@@ -680,7 +677,7 @@ fn chunk_ranges(document: &domain::TranscriptDocument) -> Vec<(u64, u64)> {
 }
 
 #[test]
-fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻る() {
+fn 改段落で発話と一緒にchunkも分かれ_発話の結合で両方が戻る() {
     let d = doc(
         vec![chunk(1, 0, 4000), chunk(2, 4000, 8000)],
         vec![
@@ -694,21 +691,13 @@ fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻�
         chunk_ranges(&split),
         [(0, 2000), (2000, 4000), (4000, 8000)]
     );
-    // 右側をもう一度分けても、作った境目だけを順に戻せる。
-    let (twice, last) =
+    // 右側をもう一度分けても、結合すると作った境目だけが戻る。
+    let (twice, _) =
         break_paragraph(&split, TextPosition::new(right.segment, 1), &mut ids).unwrap();
     assert_eq!(
         chunk_ranges(&twice),
         [(0, 2000), (2000, 3000), (3000, 4000), (4000, 8000)]
     );
-    let (once, _) = join_paragraph(&twice, &[last.segment], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&once), chunk_ranges(&split));
-    assert_eq!(texts(&once), "あい|うえ|かきくけ");
-    // 残った最初の境目も、つなげ直した発話から戻せる。
-    let joined = once.segments()[1].id();
-    let (none, _) = join_paragraph(&once, &[joined], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&none), chunk_ranges(&d));
-    assert_eq!(texts(&none), texts(&d));
     let all: Vec<_> = twice.segments().iter().map(|s| s.id()).collect();
     let merged = merge_segments(&twice, &all, &mut ids).unwrap().document;
     // 認識が作った境界（4000）は残す。
@@ -717,7 +706,7 @@ fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻�
 }
 
 #[test]
-fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげるとchunkも1つに戻る() {
+fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげてもchunkは分かれたまま() {
     let d = doc(
         vec![chunk(1, 0, 8000)],
         vec![
@@ -729,10 +718,9 @@ fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげ�
     let (marked, caret) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
     assert_eq!(caret, at(2, 0));
     assert_eq!(chunk_ranges(&marked), [(0, 4000), (4000, 8000)]);
-    let (joined, merged) = join_paragraph(&marked, &[s(2)], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&joined), [(0, 8000)]);
-    assert_eq!(texts(&joined), "あいうかきくけ");
-    assert_eq!(merged, Some(joined.segments()[0].id()));
+    let joined = join_paragraph(&marked, &[s(2)], None).unwrap();
+    assert_eq!(chunk_ranges(&joined), chunk_ranges(&marked));
+    assert!(!joined.segments()[1].marks().paragraph);
 }
 
 /// 0〜16000 と 24000〜40000 のChunk（間は無音）。文字の間隔は 4000。
@@ -744,34 +732,6 @@ fn with_gap() -> domain::TranscriptDocument {
             aligned(2, 24_000, 40_000, "efgh", Some(sp('b'))),
         ],
     )
-}
-
-#[test]
-fn 別のchunkの段落をつなげると無音ごと1つのchunkになり話者は前の段落になる() {
-    let d = with_gap();
-    let mut ids = SequentialIdSource::default();
-    let (joined, merged) = join_paragraph(&d, &[s(2)], Some(sp('a')), &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&joined), [(0, 40_000)]);
-    assert_eq!(texts(&joined), "abcdefgh");
-    assert_eq!(merged, Some(joined.segments()[0].id()));
-    let spans = joined.segments()[0].speaker_spans();
-    assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].speaker, Some(sp('a')));
-}
-
-#[test]
-fn 同時に話した段落はつなげても発話を1つにしない() {
-    let d = doc(
-        vec![chunk(1, 0, 16_000), chunk(2, 16_000, 32_000)],
-        vec![
-            aligned(1, 0, 20_000, "abcd", Some(sp('a'))),
-            aligned(2, 12_000, 32_000, "efgh", Some(sp('b'))),
-        ],
-    );
-    let mut ids = SequentialIdSource::default();
-    let (joined, merged) = join_paragraph(&d, &[s(2)], Some(sp('a')), &mut ids).unwrap();
-    assert_eq!((texts(&joined).as_str(), merged), ("abcd|efgh", None));
-    assert_eq!(chunk_ranges(&joined), chunk_ranges(&d));
 }
 
 #[test]

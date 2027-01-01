@@ -533,7 +533,7 @@ export function useTimelineEdit(options: TimelineEditOptions) {
 
 export type TimelineEditControl = ReturnType<typeof useTimelineEdit>;
 
-/** 選んだ範囲（無ければ、カーソルのあるチャンク）と、編集する位置を示すカーソル。 */
+/** 選んだ範囲と、編集する位置を示すカーソル。カーソルのあるチャンクは、帯の強調だけで示す。 */
 export function TimelineCursor({
   control,
   rate,
@@ -554,11 +554,11 @@ export function TimelineCursor({
   const sized = selection.end > selection.start;
   return (
     <>
-      {sized && (
+      {sized && ranged && (
         <div
-          className={ranged ? styles.range : styles.own}
+          className={styles.range}
           style={{ top, height: Math.max(2, toY(selection.end) - top) }}
-          data-timeline-selection={ranged ? "range" : "chunk"}
+          data-timeline-selection="range"
           aria-hidden="true"
         />
       )}
@@ -592,7 +592,7 @@ export function TimelineCursor({
         aria-valuetext={formatPrecise(at, rate)}
         onKeyDown={control.onKeyDown}
       >
-        {/* 位置が変わるたびに点滅を始めから（本文のカーソルと同じく、動かした直後は点いている）。 */}
+        {/* 位置が変わるたびに点滅を始めから（動かした直後は「▶」が点いている）。 */}
         <span key={Math.round(at)} className={styles.line} />
         <span className={styles.time}>
           {formatPrecise(at, rate)}

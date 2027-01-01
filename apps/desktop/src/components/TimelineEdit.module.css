@@ -1,4 +1,4 @@
-/* タイムライン編集モード: 選んだ区間と、編集する位置を示すカーソル（本文のカーソルと同じく点滅する）。 */
+/* タイムライン編集モード: 選んだ区間と、編集する位置を示すカーソル。 */
 .range {
   position: absolute;
   right: 0;
@@ -22,16 +22,6 @@
   border: 1px solid var(--accent);
   background: repeating-linear-gradient(135deg, var(--accent) 0 1px, transparent 1px 6px);
   opacity: 0.5;
-  pointer-events: none;
-}
-
-/* カーソルのあるチャンク（範囲は選んでいない）。 */
-.own {
-  position: absolute;
-  right: 0;
-  left: 0;
-  border: 1px dashed var(--accent);
-  opacity: 0.45;
   pointer-events: none;
 }
 
@@ -67,53 +57,54 @@
   z-index: 4;
 }
 
+/* 高さの無い要素なので、フォーカスの枠は上下 2 本の線に見える。フォーカスは「▶」の点滅で示す。 */
+.cursor:focus-visible {
+  outline: none;
+}
+
 .held {
   --cursor-color: var(--state-warning);
 }
 
+/* 「▶」と細い線 1 本。点滅するのは「▶」だけで、線は点いたまま位置を示す。 */
 .line {
   position: absolute;
-  top: -1px;
+  top: 0;
   right: 0;
   left: 0;
-  height: 2px;
+  height: 1px;
   background: var(--cursor-color);
 }
 
 .line::before {
   position: absolute;
-  top: -4px;
+  top: -6px;
   left: 0;
-  border: 5px solid transparent;
-  border-left: 7px solid var(--cursor-color);
+  border: 6px solid transparent;
+  border-right-width: 0;
+  border-left: 10px solid var(--cursor-color);
   content: "";
 }
 
-/* 端をつかんでいる間は太くする。 */
-.held .line {
-  top: -2px;
-  height: 4px;
-}
-
-.cursor:focus .line {
+.cursor:focus .line::before {
   animation: blink 1.06s step-end infinite;
 }
 
 @keyframes blink {
   50% {
-    opacity: 0.15;
+    opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor:focus .line {
+  .cursor:focus .line::before {
     animation: none;
   }
 }
 
 .time {
   position: absolute;
-  top: 4px;
+  top: 8px;
   left: 1px;
   padding: 0 3px;
   border-radius: 3px;

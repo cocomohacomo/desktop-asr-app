@@ -621,7 +621,7 @@ fn 再認識しても段落の始まりは同じ文字に残る() {
     assert!(segments.iter().all(|s| !s.marks().paragraph));
 }
 
-/// マイクの話者はセッションが替わっても同じ人。声で決めた話者の番号は対応づけない（ADR-0002 I-13・I-23）。
+/// マイクの話者はセッションが替わっても同じ人。元の話者が無ければ、声の番号からは決めない（ADR-0002 I-13・I-23）。
 #[test]
 fn 再認識してもweb_会議のマイクの話者は残る() {
     let mut core = recognized_core();
@@ -649,4 +649,114 @@ fn 再認識してもweb_会議のマイクの話者は残る() {
             .any(|s| s.name == "マイク" && Some(&s.id.0) == microphone.as_ref())
     );
     assert_eq!(speakers[1], None);
+}
+
+/// 話者 2 人（A・A・B・B）の 4 つの発話がある Core と、その話者。
+fn two_speakers() -> (Core, [Id16; 2]) {
+    let mut core = recognized_core();
+    let words = ["あいうえお", "かきくけこ", "さしすせそ", "たちつてと"];
+    core = {
+        let ids: Vec<Id16> = core.view().segments.iter().map(|s| s.id.clone()).collect();
+        for (segment_id, word) in ids.iter().zip(words) {
+            let at = TextPos {
+                segment_id: segment_id.clone(),
+                offset: 2,
+            };
+            let command = Command::CommitSegmentEdit {
+                base_doc_revision: core.revision(),
+                ops: vec![contract::TextOp::Insert {
+                    at,
+                    text: word.into(),
+                }],
+            };
+            assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+        }
+        core
+    };
+    let ids: Vec<Id16> = core.view().segments.iter().map(|s| s.id.clone()).collect();
+    let speakers = ["甲", "乙"].map(|name| {
+        let command = Command::CreateSpeaker { name: name.into() };
+        assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+        core.view().speakers.last().unwrap().id.clone()
+    });
+    for (pair, speaker) in ids.chunks(2).zip(&speakers) {
+        let command = Command::AssignSpeaker {
+            base_doc_revision: core.revision(),
+            target: contract::AssignSpeakerTarget::Segments {
+                segment_ids: pair.to_vec(),
+            },
+            speaker_id: Some(speaker.clone()),
+        };
+        assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    }
+    (core, speakers)
+}
+
+/// 発話ごとの話者（続く所をまとめたもの）と、その文字数。
+fn spans(core: &Core) -> Vec<Vec<(Option<String>, usize)>> {
+    let segments = core.document().segments().iter();
+    segments
+        .map(|s| {
+            let mut found: Vec<(Option<String>, usize)> = Vec::new();
+            for c in s.chars() {
+                let speaker = c.speaker.map(|id| id.to_string());
+                match found.last_mut() {
+                    Some((last, count)) if *last == speaker => *count += 1,
+                    _ => found.push((speaker, 1)),
+                }
+            }
+            found
+        })
+        .collect()
+}
+
+#[test]
+fn 再認識しても話者は同じ文字と時刻の所に残る() {
+    let (mut core, [a, b]) = two_speakers();
+    let [a, b] = [Some(a.0), Some(b.0)];
+    // 0〜6 秒（甲・甲・乙）を、区切りも文字も違う 4 つの発話にする。
+    let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    for (text, t) in [
+        // 文字が変わった所も、前後と同じ話者。
+        ("ええと、あいうえか", (0.0, 1.5)),
+        // 同じ文字が無い: 時刻の近い発話の話者。
+        ("ん", (2.2, 3.0)),
+        // 2 人にまたがる。
+        ("かきくけこ。さしす", (3.0, 5.0)),
+        ("別の話", (5.0, 6.0)),
+    ] {
+        let event = AsrEvent {
+            speaker: Some("spk_7".into()),
+            ..final_event(text, t)
+        };
+        core.apply_delivery(Delivery::Event(event));
+    }
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core).len(), 5);
+    assert_eq!(
+        spans(&core)[..4],
+        [
+            vec![(a.clone(), 9)],
+            vec![(a.clone(), 1)],
+            vec![(a, 6), (b.clone(), 3)],
+            vec![(b, 3)],
+        ]
+    );
+}
+
+#[test]
+fn 何人かにまたがる範囲を切り出しても話者は残る() {
+    let (mut core, [a, b]) = two_speakers();
+    let (job, ..) = core
+        .recut_chunk(core.revision(), SamplePos(2 * SEC), SamplePos(6 * SEC))
+        .unwrap();
+    // 前後 1.5 秒も聞かせるので、セッションの 0 秒は 0.5 秒。
+    for (text, t) in [("かきくけこ", (1.6, 3.4)), ("さしすせそ", (3.6, 5.4))] {
+        core.apply_delivery(Delivery::Event(final_event(text, t)));
+    }
+    core.finish_job(job.id, None);
+    let found = spans(&core);
+    assert!(found.contains(&vec![(Some(a.0), 5)]), "{found:?}");
+    assert!(found.contains(&vec![(Some(b.0), 5)]), "{found:?}");
+    assert!(found.iter().flatten().all(|(speaker, _)| speaker.is_some()));
 }

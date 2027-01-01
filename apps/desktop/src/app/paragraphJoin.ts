@@ -34,9 +34,9 @@ export function paragraphJoin({
 }: BodyEditContext) {
   /**
    * 発話を 1 つに結合し、最初の発話の終わりだった所へキャレットを置く。
-   * 残るチャンクの境目もコアがつなげる（1 回の「元に戻す」で戻る）。
+   * `joinChunks` なら、残るチャンクの境目もコアがつなげる（1 回の「元に戻す」で戻る）。
    */
-  const mergeSegments = async (doc: DocumentView, chosen: readonly SegmentView[]) => {
+  const mergeSegments = async (doc: DocumentView, chosen: readonly SegmentView[], joinChunks = true) => {
     const first = chosen[0];
     if (!first) return null;
     const ids = chosen.map((s) => s.id);
@@ -45,7 +45,7 @@ export function paragraphJoin({
       type: "MergeSegments",
       baseDocRevision: doc.docRevision,
       segmentIds: ids,
-      joinChunks: true,
+      joinChunks,
     });
     if (merged.status === "rejected") return null;
     const after = await waitChanged(doc, ids);
@@ -57,7 +57,8 @@ export function paragraphJoin({
    * 発話か段落の先頭の Backspace（-1）・末尾の Delete（1）。
    * 発話の途中の段落の境目なら、その印だけを外す。
    * 同じ段落の中なら境目の向こうの文字を消す（1 行に続いて見える文なので）。
-   * 段落の境目なら、後ろの段落を前の段落へつなげる（話者は前側。元に戻すで戻せる）。
+   * 段落の境目なら、後ろの段落を前の段落へつなげる（話者は前側。チャンクと文字は変えない。
+   * 元に戻すで戻せる）。
    */
   const joinAt = (host: HTMLElement, direction: -1 | 1, word: boolean) => {
     if (readOnly || holding.current) return;
@@ -117,7 +118,8 @@ export function paragraphJoin({
       const last = front?.segments.at(-1);
       const first = back?.segments[0];
       if (!front || !back || !last || !first) return null;
-      if (front.speakerId === "mixed") return mergeSegments(doc, [last, first]);
+      // 話者の混ざった発話は 1 つで 1 段落なので、発話を結合する（チャンクはつなげず、再認識もしない）。
+      if (front.speakerId === "mixed") return mergeSegments(doc, [last, first], false);
       // 見出しで分かれている同じ話者の段落は、見出しを消すまでつながらない。
       if (front.speakerId === back.speakerId && !first.paragraph) return null;
       const result = await send({
@@ -127,12 +129,7 @@ export function paragraphJoin({
         speakerId: front.speakerId,
       });
       if (result.status === "rejected") return null;
-      const after = await waitChanged(doc, back.segments.map((s) => s.id));
-      if (after && !after.segments.some((s) => s.id === first.id)) {
-        // Enter で分けた発話が 1 つに戻った: つなぎ目だった所へ。
-        const joined = after.segments[doc.segments.indexOf(last)];
-        return joined ? { segmentId: joined.id, codeUnit: last.text.length } : null;
-      }
+      await waitChanged(doc, back.segments.map((s) => s.id));
       return direction < 0
         ? { segmentId: first.id, codeUnit: 0 }
         : { segmentId: last.id, codeUnit: last.text.length };

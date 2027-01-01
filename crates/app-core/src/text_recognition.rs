@@ -541,93 +541,33 @@ impl Core {
         outcome
     }
 
-    /// 段落を前の段落へつなげる。つなぎ目の Chunk も 1 つになったら、再認識の順番に並べる
-    /// （ADR-0002 I-24）。片側だけを手で直して（確かめて）いれば、もう片側の文字だけを認識し直す。
-    /// マイクと PC の音をまたぐ段落の文字は残す（片方の側だけを認識し直すと、もう片方の文が消える）。
+    /// 段落を前の段落へつなげる。文字の段落だけをつなげ、Chunk の結合も再認識もしない
+    /// （ADR-0002 I-24）。
     pub(crate) fn join_paragraph(
         &mut self,
         base: u64,
         segments: &[Id16],
         speaker: Option<&Id16>,
     ) -> Outcome {
-        let microphone = self
-            .recognizes_audio_as_meeting()
-            .then(|| self.microphone_speaker())
-            .flatten();
-        let mut sides: Option<[Arc<Segment>; 2]> = None;
-        let mut merged = None;
-        let mut outcome = self.edit(base, tr!("appTextRecognition.joinParagraph"), |doc, ids| {
+        let mut seam = Vec::new();
+        let outcome = self.edit(base, tr!("appTextRecognition.joinParagraph"), |doc, _| {
             let targets = segments
                 .iter()
                 .map(segment_id)
                 .collect::<DomainResult<Vec<_>>>()?;
             let speaker = speaker.map(speaker_id).transpose()?;
-            if let Some(first) = targets
+            let before = targets
                 .first()
-                .and_then(|id| doc.index_of(*id))
-                .filter(|i| *i > 0)
-            {
-                sides = Some([
-                    Arc::clone(&doc.segments()[first - 1]),
-                    Arc::clone(&doc.segments()[first]),
-                ]);
-            }
-            let (document, joined) = structure::join_paragraph(doc, &targets, speaker, ids)?;
-            merged = joined;
-            Ok(document)
+                .and_then(|id| doc.index_of(*id)?.checked_sub(1));
+            seam.extend(before.map(|i| doc.segments()[i].id()));
+            seam.extend(&targets);
+            structure::join_paragraph(doc, &targets, speaker)
         });
-        let (Some(id), Some([before, after])) = (merged, sides) else {
-            return outcome;
-        };
-        if outcome.0 != CommandResult::Accepted {
-            return outcome;
-        }
-        let cut = before.len();
-        let whole = 0..cut + after.len();
-        let chars = match (is_checked(&before), is_checked(&after)) {
-            (false, false) => Some(whole),
-            (true, false) => Some(cut..whole.end),
-            (false, true) => Some(0..cut),
-            (true, true) => None,
-        };
-        if chars.as_ref() != Some(&(0..cut + after.len())) {
-            self.join_originals(id, [&before, &after]);
-        }
-        if !self.engine_usable() {
-            return outcome;
-        }
-        let own = |s: &Segment| s.chars().iter().any(|c| c.speaker == microphone);
-        let both_sides = microphone.is_some() && own(&before) != own(&after);
-        let document = self.document();
-        let segment = document
-            .index_of(id)
-            .map(|i| Arc::clone(&document.segments()[i]));
-        if is_checked(&before) || is_checked(&after) {
-            outcome.1.extend(self.kept_notice());
-        }
-        if let (Some(segment), Some(chars), false) = (segment, chars, both_sides) {
-            self.recognition.text.waiting.push_back(Waiting {
-                segment,
-                chars: Some(chars),
-                asked: true,
-                extracted: None,
-            });
+        if outcome.0 == CommandResult::Accepted {
+            // 改段落のときに頼んだ話者の判定が後から届いて、段落がまた分かれないようにする。
+            self.recognition.text.speaker.forget(&seam);
         }
         outcome
-    }
-
-    /// つなげた発話 `id` の、直す前の文字。どこを直したか分からない側は、全部を直したことにする。
-    fn join_originals(&mut self, id: SegmentId, sides: [&Segment; 2]) {
-        let originals = &mut self.recognition.text.originals;
-        let joined = sides
-            .into_iter()
-            .flat_map(|side| match originals.get(&side.id()) {
-                _ if !side.is_edited() => char_texts(side),
-                Some(original) => original.clone(),
-                None => vec![String::new(); side.len()],
-            })
-            .collect();
-        originals.insert(id, joined);
     }
 
     /// 発話の一部だけを認識し直した: 直す前の文字も同じところを差し替える。

@@ -110,6 +110,19 @@ impl SpeakerChecks {
         self.chosen.clear();
     }
 
+    /// `segments` の判定をやめる（待っているものは外し、動いているものの結果は使わない）。
+    pub(crate) fn forget(&mut self, segments: &[SegmentId]) {
+        let ours = |side: &Side| segments.contains(&side.id);
+        self.waiting.retain(|check| !check.sides.iter().any(ours));
+        if let Some(running) = &mut self.running
+            && running.check.sides.iter().any(ours)
+        {
+            for side in &mut running.check.sides {
+                side.speaker = None;
+            }
+        }
+    }
+
     /// 利用者が話者を決めた。
     pub(crate) fn choose(&mut self, segments: impl IntoIterator<Item = SegmentId>) {
         self.chosen.extend(segments);

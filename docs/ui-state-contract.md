@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.66.0: 段落の連結でChunkをつなげない（ADR-0002 I-24 の改訂。v0.62.0 を取り消す）。`JoinParagraph` は段落の印と話者だけを変え、発話のID・Chunk・文字は変えず、再認識もしない。`RequestReRecognition`・`MergeChunks`・`RecutChunk` の結果は、置き換える本文の話者を引き継ぐ（I-13）。形の変更はない。
+
 契約 v0.65.0: 範囲の切り出しと、範囲の文字の消去。`RecutChunk { baseDocRevision, from, to }` は `[from, to)`（0.5 秒以上）をちょうど1つのChunkに切り出し、その音を認識して中の文字を差し替える（ADR-0002 I-28）。発話の無い所も既存のChunkに掛かる所も含められる。`RecognitionLockChanged`・`CancelJob` は再認識と同じ。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`ClearRange { baseDocRevision, from, to }` は、時刻がその中の文字だけを消す（音声は残す）。消す文字が無ければ拒否する。どちらも元に戻すのは1回。
 
 契約 v0.64.0: 時刻で分ける。`SplitAt { baseDocRevision, at }` は、その時刻にいちばん近い文字の間で、発話とChunkを2つに分ける（ADR-0002 I-27）。結果と元に戻し方は `SplitSegment` と同じ。分けられる文字が無ければ `SplitAtEdge` で断る。

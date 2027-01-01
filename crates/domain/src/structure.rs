@@ -1326,17 +1326,14 @@ pub fn set_paragraph_starts(
 }
 
 /// 段落 `targets`（文書順）を前の段落へつなげる: 先頭の発話の段落の印を外し、全体の話者を `speaker` にする。
-///
-/// つなぎ目の両側の発話が別のChunkなら、発話もChunkも間の無音ごと1つにし、できた発話のIDを返す
-/// （ADR-0002 I-24）。同じChunkの中か、同時に話していて時間が重なるなら、発話は結合しない。
+/// 発話・Chunk・文字・時刻は変えない（ADR-0002 I-24）。
 pub fn join_paragraph(
     document: &TranscriptDocument,
     targets: &[SegmentId],
     speaker: Option<SpeakerId>,
-    ids: &mut dyn IdSource,
-) -> DomainResult<(TranscriptDocument, Option<SegmentId>)> {
+) -> DomainResult<TranscriptDocument> {
     let Some(&first) = targets.first() else {
-        return Ok((document.clone(), None));
+        return Ok(document.clone());
     };
     let changed: Vec<SegmentId> = targets
         .iter()
@@ -1351,21 +1348,7 @@ pub fn join_paragraph(
         })
         .collect();
     let joined = set_paragraph(document, first, false)?;
-    let joined = assign_speaker(&joined, &changed, speaker)?.document;
-    let sides = joined
-        .index_of(first)
-        .and_then(|i| i.checked_sub(1))
-        .map(|i| (i, &joined.segments()[i], &joined.segments()[i + 1]))
-        .filter(|(_, before, after)| {
-            before.range().end() <= after.range().start()
-                && chunks_in(&joined, before.range().hull(&after.range())).len() > 1
-        });
-    let Some((index, before, after)) = sides else {
-        return Ok((joined, None));
-    };
-    let (merged, _) = merge_with_chunks(&joined, &[before.id(), after.id()], ids)?;
-    let id = merged.segments()[index].id();
-    Ok((merged, Some(id)))
+    Ok(assign_speaker(&joined, &changed, speaker)?.document)
 }
 
 /// 発話の確認済みの印をまとめて変える（本文・時刻・話者は変えない）。変わらない発話はそのまま。
