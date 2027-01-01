@@ -277,6 +277,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
       data-paragraph={paragraph.id}
     >
       {paragraph.heading && (
+        <div className={styles.headingRow}>
         <button
           type="button"
           className={styles.heading}
@@ -290,6 +291,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
             <span className={styles.headingNote}>:{compact(paragraph.segments[0]!.note)}</span>
           )}
         </button>
+        </div>
       )}
       {showSpeakers && editingName && (
         <span className={styles.speakerLabel} {...{ [NON_TEXT_ATTR]: "" }}>
