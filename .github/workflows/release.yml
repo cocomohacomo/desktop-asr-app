@@ -80,7 +80,7 @@ jobs:
           Set-Location $src
           # 製品の既定の CAM++ 分割モデル（asr-performance-plan §12.5）。元モデルとの一致を --check で確かめる
           python -m pip install --disable-pip-version-check -q onnx numpy onnxruntime
-          python scripts\split_campplus_trunk.py --model models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx --out-dir models\campplus_split --check
+          python scripts\split_campplus_trunk.py --model models\campplus_ja_k2.onnx --out-dir models\campplus_split --check
           if ($LASTEXITCODE -ne 0) { throw "split_campplus_trunk.py failed" }
           # 正文化の かな漢字表（Mozc 由来、git に無い）。Windows の fetch_models / pack_distro は作らないので
           # ここで作る。無いと製品で「正文化を使えません（seibunka_unavailable）」になる

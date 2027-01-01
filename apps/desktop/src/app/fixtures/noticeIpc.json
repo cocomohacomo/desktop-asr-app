@@ -585,26 +585,32 @@
       "type": "Notice"
     },
     {
-      "code": "voiceprintQualityLow",
+      "code": "voiceprintOtherModel",
       "level": "error",
+      "message": "voiceprintOtherModel の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "voiceprintQualityLow",
+      "level": "info",
       "message": "voiceprintQualityLow の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintReadFailed",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintReadFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintRestored",
-      "level": "warning",
+      "level": "error",
       "message": "voiceprintRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintTooShort",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintTooShort の詳細",
       "type": "Notice"
     }

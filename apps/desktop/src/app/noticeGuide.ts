@@ -203,6 +203,11 @@ const GUIDES: Record<string, NoticeGuide> = {
     preserved: tr("noticeGuide.voiceprintAccessDeniedPreserved"),
     next: tr("noticeGuide.voiceprintAccessDeniedNext"),
   },
+  voiceprintOtherModel: {
+    impact: tr("noticeGuide.voiceprintOtherModelImpact"),
+    preserved: tr("noticeGuide.voiceprintAccessDeniedPreserved"),
+    next: tr("noticeGuide.voiceprintOtherModelNext"),
+  },
   voiceprintFailed: {
     impact: tr("noticeGuide.voiceprintFailedImpact"),
     preserved: tr("noticeGuide.voiceprintAccessDeniedPreserved"),

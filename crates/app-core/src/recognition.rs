@@ -942,13 +942,21 @@ impl Core {
             Delivery::Ready(info) => {
                 self.recognition.engine = EngineAvailability::Ready;
                 let mut events = vec![self.status_event()];
-                if !info.init_warnings.is_empty() {
+                let mut warnings = info.init_warnings;
+                if crate::voiceprint::take_other_model(&mut warnings) {
+                    events.push(CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "voiceprintOtherModel".into(),
+                        message: tr!("appRecognition.voiceprintOtherModel").into(),
+                    });
+                }
+                if !warnings.is_empty() {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrInitWarnings".into(),
                         message: tr!(
                             "appRecognition.applyDeliveryInner",
-                            join = info.init_warnings.join("; ")
+                            join = warnings.join("; ")
                         ),
                     });
                 }

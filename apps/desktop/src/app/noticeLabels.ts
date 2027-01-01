@@ -105,6 +105,7 @@ const NOTICE_TITLES: Record<string, string> = {
   voiceprintFailed: tr("noticeLabels.noticeTitlesVoiceprintFailed"),
   voiceprintModelMissing: tr("noticeLabels.noticeTitlesVoiceprintModelMissing"),
   voiceprintNotFound: tr("noticeLabels.noticeTitlesVoiceprintNotFound"),
+  voiceprintOtherModel: tr("noticeLabels.noticeTitlesVoiceprintOtherModel"),
   voiceprintReadFailed: tr("noticeLabels.noticeTitlesVoiceprintReadFailed"),
   voiceprintRestored: tr("noticeLabels.noticeTitlesVoiceprintRestored"),
   voiceprintTooShort: tr("noticeLabels.noticeTitlesVoiceprintTooShort"),

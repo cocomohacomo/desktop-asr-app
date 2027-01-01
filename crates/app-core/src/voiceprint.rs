@@ -38,6 +38,8 @@ pub enum VoiceprintErrorKind {
     Busy,
     /// ストアを開けない（上書きしない）。
     AccessDenied,
+    /// 登録済みの声紋が別の話者モデルで作られている（比べられないので、足せない）。
+    OtherModel,
     /// その人が居ない。
     NotFound,
     /// 登録に使う話者モデルが無い。
@@ -88,10 +90,31 @@ pub trait Voiceprints: Send {
     }
 }
 
+/// ライブラリの説明が「別の話者モデルで作った声紋」を指すか（ライブラリの `VOICEPRINT_DB.md` §7。
+/// 専用の番号は無く、開けないストアと同じ番号で返る）。
+pub(crate) fn made_with_another_model(message: &str) -> bool {
+    message.contains("another speaker model")
+}
+
+/// 準備の警告から、別の話者モデルの声紋についてのものを抜く。あったら真。
+/// 説明は「;」を含み、2 つの警告に分かれて届く。
+pub(crate) fn take_other_model(warnings: &mut Vec<String>) -> bool {
+    let before = warnings.len();
+    warnings.retain(|w| !made_with_another_model(w));
+    let found = warnings.len() < before;
+    if found {
+        warnings.retain(|w| !w.starts_with("enroll again with this one"));
+    }
+    found
+}
+
 fn adapter_error(error: &asr_adapter::AsrError) -> VoiceprintError {
     use asr_adapter::sys;
     let kind = match error.code() {
         Some(sys::ERR_BUSY) => VoiceprintErrorKind::Busy,
+        Some(sys::ERR_ACCESS_DENIED) if made_with_another_model(&error.to_string()) => {
+            VoiceprintErrorKind::OtherModel
+        }
         Some(sys::ERR_ACCESS_DENIED | sys::ERR_PASSPHRASE_REQUIRED) => {
             VoiceprintErrorKind::AccessDenied
         }
@@ -887,6 +910,11 @@ fn failure_notice(op: &VoiceprintOp, error: &VoiceprintError) -> CoreEvent {
             NoticeLevel::Error,
             "voiceprintAccessDenied",
             tr!("appVoiceprint.failureNotice9", what = what),
+        ),
+        VoiceprintErrorKind::OtherModel => notice(
+            NoticeLevel::Error,
+            "voiceprintOtherModel",
+            tr!("appVoiceprint.failureNotice13", what = what),
         ),
         VoiceprintErrorKind::NotFound => notice(
             NoticeLevel::Warning,

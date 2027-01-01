@@ -195,6 +195,7 @@ impl Recognizer for FakeRecognizer {
 struct FakeFactory {
     created: Mutex<Vec<EngineConfig>>,
     fail_english: bool,
+    warnings: Vec<String>,
     hotwords: Arc<Mutex<Vec<Vec<String>>>>,
     partials: Arc<Mutex<Vec<bool>>>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
@@ -231,7 +232,7 @@ impl EngineFactory for FakeFactory {
         } else {
             sink(Delivery::Ready(EngineInfo {
                 create_time: Duration::ZERO,
-                init_warnings: Vec::new(),
+                init_warnings: self.warnings.clone(),
                 effective_options: serde_json::Value::Null,
             }));
         }
@@ -1584,4 +1585,35 @@ fn カテゴリの登録_語の移動とコピー_csvの取り込み() {
     let (terms, categories) = terms_of(&events);
     assert_eq!(categories, ["氏名"]);
     assert_eq!(terms[1].category.as_deref(), Some("氏名"));
+}
+
+/// 前の話者モデルで登録した声紋は、英語の警告ではなく、登録し直しの案内にする。
+#[test]
+fn voiceprints_of_the_old_speaker_model_ask_for_enrolling_again() {
+    let dir = dir("other-speaker-model");
+    let factory = Arc::new(FakeFactory {
+        // ライブラリの 1 つの説明が「;」で 2 つに分かれて届く。
+        warnings: vec![
+            "voiceprint_store: the voiceprints were made with another speaker model and cannot be compared".into(),
+            "enroll again with this one (a new store, or after deleting them)".into(),
+            "seibunka_unavailable".into(),
+        ],
+        ..FakeFactory::default()
+    });
+    let (_handle, rx) = start(&factory, &dir.join("data"));
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "voiceprintOtherModel"),
+    );
+    let CoreEvent::Notice { message, .. } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInitWarnings"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.contains("seibunka_unavailable"));
+    assert!(
+        !message.contains("enroll") && !message.contains("speaker model"),
+        "{message}"
+    );
 }
