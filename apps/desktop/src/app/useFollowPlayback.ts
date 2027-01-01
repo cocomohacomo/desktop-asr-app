@@ -1,10 +1,9 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { glide as glideScroll } from "./glide.ts";
 import { followTarget, timelineY } from "./timelineView.ts";
 import type { StreamStore } from "./useStreamVisuals.ts";
 
-/** 目で追えるように、これだけの時間をかけて動かす（ミリ秒）。 */
-const GLIDE_MS = 220;
 /** 利用者がスクロールしている途中とみなす時間（ミリ秒）。 */
 const SCROLLING_MS = 1500;
 
@@ -40,10 +39,11 @@ export function useFollowPlayback(options: {
     let expected = el.scrollTop;
     let height = el.clientHeight;
     let shown: number | null = null;
-    let frame = 0;
+    /** 動かしている途中なら、それを止める関数。 */
+    let gliding: (() => void) | null = null;
     const stop = () => {
-      cancelAnimationFrame(frame);
-      frame = 0;
+      gliding?.();
+      gliding = null;
     };
     const put = (top: number) => {
       el.scrollTop = top;
@@ -51,14 +51,12 @@ export function useFollowPlayback(options: {
     };
     const glideTo = (top: number) => {
       stop();
-      const from = el.scrollTop;
-      const begin = performance.now();
-      const tick = () => {
-        const t = Math.min(1, (performance.now() - begin) / GLIDE_MS);
-        put(from + (top - from) * (1 - (1 - t) ** 3));
-        frame = t < 1 ? requestAnimationFrame(tick) : 0;
-      };
-      tick();
+      let ended = false;
+      const cancel = glideScroll(el.scrollTop, top, put, () => {
+        ended = true;
+        gliding = null;
+      });
+      if (!ended) gliding = cancel;
     };
     const follow = (glide: boolean, force = false) => {
       const { segments, rate, pps, held } = latest.current;
@@ -80,11 +78,10 @@ export function useFollowPlayback(options: {
         away = false;
       }
       // 動かしている途中は、次のセグメントへ移るまでそのまま。
-      if (!changed && !force && (visible || frame)) return;
+      if (!changed && !force && (visible || gliding)) return;
       shown = key;
       if (Math.abs(top - el.scrollTop) < 1) return stop();
-      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      if (glide && !still) glideTo(top);
+      if (glide) glideTo(top);
       else {
         stop();
         put(top);

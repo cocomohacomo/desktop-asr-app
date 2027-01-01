@@ -32,7 +32,7 @@ import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
-import { LeaderLines } from "../components/LeaderLines.tsx";
+import { LeaderLines, type LeaderLinesApi } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
 import type { TimelineSelection } from "../components/TimelineEdit.tsx";
 import { StopRecordingDialog } from "../components/StopRecordingDialog.tsx";
@@ -295,6 +295,7 @@ export function MainEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey]);
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const leaderApi = useRef<LeaderLinesApi>(null);
   /** 本文のその発話へ移る（同じ発話へ続けて移るときも scrollIntoView させる）。 */
   const jumpToSegment = (segmentId: string) => {
     setFocusSegmentId(null);
@@ -540,6 +541,7 @@ export function MainEditor({
     latestDocument,
     activeSegmentId,
     textApi,
+    onShow: (segmentId) => leaderApi.current?.center(segmentId),
     replaceBlocked: readOnly ? tr("common.isReadOnly") : saving ? tr("mainEditor.recognitionDisabledReason3") : null,
   });
   const exporting = exportCommands({
@@ -1452,6 +1454,8 @@ export function MainEditor({
               zoom={timelineZoom}
               timelineRef={timelineScrollRef}
               linked={!playing}
+              centering={editMode === "segment"}
+              apiRef={leaderApi}
               activeSegmentId={activeSegmentId}
               selectedSegments={selectedSegments}
             />

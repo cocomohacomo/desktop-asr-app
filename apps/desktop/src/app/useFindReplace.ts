@@ -19,6 +19,7 @@ export function useFindReplace({
   latestDocument,
   activeSegmentId,
   textApi,
+  onShow,
   replaceBlocked,
 }: {
   session: DocumentSession;
@@ -28,6 +29,8 @@ export function useFindReplace({
   latestDocument: RefObject<DocumentView | null>;
   activeSegmentId: string | null;
   textApi: RefObject<TranscriptApi | null>;
+  /** 一致を見せた（タイムラインも合わせる）。 */
+  onShow: (segmentId: string) => void;
   /** 置換できない理由。 */
   replaceBlocked: string | null;
 }) {
@@ -82,6 +85,7 @@ export function useFindReplace({
   };
   /** 一致が見えていなければ、本文の中央へ送る。 */
   const revealMatch = (match: TextMatch) => {
+    onShow(match.segmentId);
     const body = window.document.querySelector("[data-transcript-body]")?.getBoundingClientRect();
     const rect = matchRange(match)?.getBoundingClientRect();
     if (body && rect && rect.top >= body.top && rect.bottom <= body.bottom) return;

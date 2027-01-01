@@ -242,6 +242,19 @@ export function followScroll({
   return Math.min(max, Math.max(0, visible ? wanted : playhead - margin));
 }
 
+/** 本文で選んだセグメントを見せる scrollTop（再生中と同じ規則で、中央か、収まらなければ先頭を上端に）。 */
+export function segmentScroll(
+  segment: Pick<SegmentView, "start" | "end">,
+  rate: number,
+  pps: number,
+  height: number,
+  scrollHeight: number,
+): number {
+  const top = timelineY(segment.start, rate, pps);
+  const bottom = timelineY(segment.end, rate, pps);
+  return followScroll({ top, bottom, playhead: top, height, max: Math.max(0, scrollHeight - height) });
+}
+
 /**
  * 再生位置 `at` で見せるセグメント（始まりの時刻、無ければ -1）と、その scrollTop。
  * セグメントの後の無音で再生位置が外へ出るなら、先に次のセグメントを見せる（行き過ぎて戻らないように）。

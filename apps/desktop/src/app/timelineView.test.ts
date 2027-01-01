@@ -14,7 +14,9 @@ import {
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD,
   leaderPath,
+  FOLLOW_MARGIN,
   followScroll,
+  segmentScroll,
   followTarget,
   startedIndex,
   samplesAtY,
@@ -372,5 +374,18 @@ describe("再生中のタイムラインの位置", () => {
   it("鳴っているのは、その時刻までに始まった最後のセグメント", () => {
     const list = [{ start: 10 }, { start: 20 }, { start: 40 }];
     expect([5, 10, 30, 99].map((x) => startedIndex(list, x))).toEqual([-1, 0, 1, 2]);
+  });
+});
+
+describe("segmentScroll", () => {
+  const rate = 16_000;
+  const at = (start: number, end: number) => ({ start: start * rate, end: end * rate });
+
+  it("収まるセグメントは中央に、収まらなければ先頭を上端の近くに置く", () => {
+    const y = (s: number) => timelineY(s * rate, rate, 10);
+    expect(segmentScroll(at(100, 110), rate, 10, 400, 5000)).toBeCloseTo((y(100) + y(110)) / 2 - 200);
+    expect(segmentScroll(at(100, 200), rate, 10, 400, 5000)).toBeCloseTo(y(100) - FOLLOW_MARGIN);
+    expect(segmentScroll(at(0, 5), rate, 10, 400, 5000)).toBe(0);
+    expect(segmentScroll(at(490, 495), rate, 10, 400, 5000)).toBe(4600);
   });
 });
