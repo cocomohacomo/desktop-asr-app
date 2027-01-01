@@ -1,7 +1,11 @@
 .cards {
   display: grid;
   flex: 0 0 auto;
-  grid-template-columns: repeat(auto-fit, minmax(calc(118px + var(--icon-grow)), 1fr));
+  /* いつも 2 列（窓が狭くて名前が入らないときだけ 1 列）。パネルの最小の幅は sideWidth で決める。 */
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(calc(150px + var(--icon-grow) * 0.625), calc((100% - 8px) / 2)), 1fr)
+  );
   gap: 8px;
   margin: 0 0 18px;
 }
@@ -22,6 +26,7 @@
   font-size: var(--type-ui-size);
   line-height: 1.25;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 

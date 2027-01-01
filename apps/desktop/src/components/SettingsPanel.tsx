@@ -49,7 +49,7 @@ export function SettingsPanel({
       items[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
-    ref.current?.focus();
+    (ref.current?.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current)?.focus();
     return () => {
       window.removeEventListener("keydown", onKey);
       opener?.focus?.();

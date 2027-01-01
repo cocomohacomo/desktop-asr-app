@@ -376,7 +376,12 @@
     "backupMinutesDesc": "{min}〜{max} 分の {step} 分単位で指定します。",
     "levelLabel": "設定の表示",
     "levelBasic": "基本設定",
-    "levelDetail": "詳細設定"
+    "levelDetail": "詳細設定",
+    "assistSeekLabel": "「戻る」「進む」で動く秒数",
+    "assistSeekDesc": "「戻る」「進む」のキー{keys}か、再生バーのボタンを押したときに動く長さです。",
+    "searchLabel": "設定を検索",
+    "searchClear": "検索をやめる",
+    "searchNone": "「{query}」に当てはまる設定はありません。別の言葉でも探せます。"
   },
   "batchScreen": {
     "queuedStateLabel": "待機",
@@ -464,7 +469,7 @@
     "copyEdit": "コピー copy",
     "pasteEdit": "貼り付け ペースト paste",
     "selectAllEdit": "すべて選択 全選択 select all",
-    "breakEdit": "ここで改段落（話者はそのまま）",
+    "breakEdit": "ここで改段落",
     "breakEdit2": "改段落 分割 チャンク 区切る 段落",
     "splitEdit": "ここで分けて別の話者にする",
     "splitEdit2": "分割 改段落 チャンク 区切る 話者",
@@ -533,9 +538,12 @@
     "text4": "当てはまる操作がありません",
     "text5": "↑↓ 選ぶ · → 開く · ← 戻る · Enter 実行 · Esc 閉じる",
     "playLoopLabel": "ここから再生（{loop}をくり返し）",
-    "moreRecognize": "再認識と結合",
-    "moreReview": "校正・メモ・履歴",
-    "moreOutput": "コピーとエクスポート"
+    "moreOutput": "コピーとエクスポート",
+    "recognizeSection": "再認識",
+    "moreSpeakers": "ほかの話者",
+    "moreSpeaker": "話者の名前・管理・声紋",
+    "moreSplit": "改段落と分割",
+    "moreAgain": "セグメント全体の再認識"
   },
   "dialogWindow": {
     "label": "閉じる（Esc）"
@@ -2509,8 +2517,8 @@
     "playFromCaret": "カーソルの所の音から、くり返さずに先へ再生します。",
     "togglePlayback": "一時停止した所の少し前から、続きを再生します。",
     "cyclePlaybackMode": "入れると、選んだ範囲があれば A-B を、無ければセグメントをくり返します。",
-    "seekBack": "聞き逃したときに、少し前から聞き直します。",
-    "seekForward": "少し先へ飛ばします。",
+    "seekBack": "聞き逃したときに、少し前から聞き直します。秒数は 設定 › 詳細設定 の「編集と再生」で変えられます。",
+    "seekForward": "少し先へ飛ばします。秒数は 設定 › 詳細設定 の「編集と再生」で変えられます。",
     "setLoopA": "今の再生の位置を、くり返す範囲の始まりにします。",
     "setLoopB": "今の再生の位置を、くり返す範囲の終わりにします。",
     "prevSegmentPlay": "1 つ前のセグメントにカーソルを移し、その始めから再生します。",

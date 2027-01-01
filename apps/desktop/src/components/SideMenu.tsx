@@ -36,7 +36,7 @@ import { useShortcutHint } from "../app/shortcutHints.tsx";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import { formatTalkTime, speakerTalkTime, speakerUsage } from "../app/speakerUsage.ts";
 import { bandColor, speakerColorIndex } from "../app/timelineView.ts";
-import { DEFAULT_UI_PREFS, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, useUiPrefs } from "../app/uiPrefs.ts";
+import { DEFAULT_UI_PREFS, SIDE_WIDTH_MAX, sideWidth, useUiPrefs } from "../app/uiPrefs.ts";
 import { useAutoHide, type SidePanel } from "../app/useSidePanel.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import { SideAdd } from "./AddCommand.tsx";
@@ -75,14 +75,15 @@ export interface SideMenuProps {
 }
 
 /** パネルの左の端。ドラッグか ←→ で幅を変え、ダブルクリックで元の幅に戻す。 */
-function WidthHandle({ width, onDrag, onDone }: {
+function WidthHandle({ width, min, onDrag, onDone }: {
   width: number;
+  min: number;
   /** 動かしている途中の幅（null で終わり）。 */
   onDrag: (width: number | null) => void;
   onDone: (width: number) => void;
 }) {
   const drag = useRef<{ x: number; from: number; to: number } | null>(null);
-  const clamp = (value: number) => Math.min(SIDE_WIDTH_MAX, Math.max(SIDE_WIDTH_MIN, Math.round(value)));
+  const clamp = (value: number) => Math.min(SIDE_WIDTH_MAX, Math.max(min, Math.round(value)));
   const end = (event: PointerEvent<HTMLDivElement>) => {
     const moved = drag.current;
     if (!moved) return;
@@ -97,7 +98,7 @@ function WidthHandle({ width, onDrag, onDone }: {
       role="separator"
       aria-orientation="vertical"
       aria-label={tr("sideMenu.widthHandleLabel")}
-      aria-valuemin={SIDE_WIDTH_MIN}
+      aria-valuemin={min}
       aria-valuemax={SIDE_WIDTH_MAX}
       aria-valuenow={width}
       title={tr("sideMenu.widthHandleTitle")}
@@ -139,6 +140,7 @@ export function SideMenu(props: SideMenuProps) {
   const { open, overlay, tab, show: onShow, close: onClose } = panel;
   const { side, buttonSize } = useUiPrefs();
   const toggleHint = useShortcutHint(tr("sideMenu.toggleHintUseShortcutHint"), "togglePanel");
+  const width = sideWidth(panel.width, buttonSize);
   const ref = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<number | null>(null);
   useAutoHide(ref, panel, open || side.length > 0);
@@ -152,9 +154,9 @@ export function SideMenu(props: SideMenuProps) {
           className={`${styles.panel} ${overlay ? styles.overlay : ""}`}
           aria-label={current.text}
           id="side-panel"
-          style={{ width: dragged ?? panel.width }}
+          style={{ width: dragged ?? width }}
         >
-          <WidthHandle width={panel.width} onDrag={setDragged} onDone={panel.setWidth} />
+          <WidthHandle width={width} min={sideWidth(0, buttonSize)} onDrag={setDragged} onDone={panel.setWidth} />
           <div className={styles.head}>
             <h2 className={styles.title}>{current.text}</h2>
             <span className={styles.headButtons}>

@@ -15,7 +15,7 @@ import {
 import { useContext, type ReactNode } from "react";
 import { commandShown, type EditorCommandId } from "../app/editorCommands.ts";
 import { formatClock, formatShort } from "../app/format.ts";
-import type { ShortcutAction } from "../app/keyboardShortcuts.ts";
+import { seekLabel, type ShortcutAction } from "../app/keyboardShortcuts.ts";
 import { hasLoopPoints, LOOP_LABEL } from "../app/playbackMode.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { useUiPrefs } from "../app/uiPrefs.ts";
@@ -24,7 +24,7 @@ import { IconButton } from "./IconButton.tsx";
 import { commandLabel } from "./menuCommands.ts";
 import { MenuItems, PopoverButton, type MenuItem } from "./PopoverButton.tsx";
 import styles from "./PlayerBar.module.css";
-import { RATE_MAX, RATE_MIN, RATE_STEP, SEEK_SECONDS } from "../app/limits.ts";
+import { RATE_MAX, RATE_MIN, RATE_STEP } from "../app/limits.ts";
 import { tr } from "../i18n.ts";
 
 const RATES = Array.from({ length: Math.round((RATE_MAX - RATE_MIN) / RATE_STEP) + 1 }, (_, index) =>
@@ -115,7 +115,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekBack") && (
           <IconButton
             icon={RotateCcw}
-            label={commandLabel(tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS }), key("seekBack"))}
+            label={commandLabel(seekLabel("seekBack"), key("seekBack"))}
             tip={tr("playerBar.tip")}
             disabled={disabled}
             onClick={() => onAction("seekBack")}
@@ -139,7 +139,7 @@ export function PlayerBar(props: PlayerBarProps) {
         {shows("seekForward") && (
           <IconButton
             icon={RotateCw}
-            label={commandLabel(tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS }), key("seekForward"))}
+            label={commandLabel(seekLabel("seekForward"), key("seekForward"))}
             tip={tr("playerBar.tip4")}
             disabled={disabled}
             onClick={() => onAction("seekForward")}

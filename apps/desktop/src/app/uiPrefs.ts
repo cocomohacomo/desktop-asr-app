@@ -47,6 +47,8 @@ export interface AssistPrefs {
   rewindSec: number;
   /** 聞き直しの速さ（速さの切り替えキーで 1.0× と行き来する）。 */
   slowRate: number;
+  /** 「戻る」「進む」（Space+←→ など）で動く秒数。 */
+  seekSec: number;
 }
 
 export interface SubtitlePrefs {
@@ -107,7 +109,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   bodySize: 17,
   buttonSize: "medium",
   copy: { speaker: true, time: "none", joinSpeaker: true, paragraphGap: false, notes: true },
-  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
+  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75, seekSec: 1 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
   exportInfo: false,
   quick: DEFAULT_QUICK,
@@ -123,6 +125,12 @@ export const SIDE_WIDTH_MIN = 240;
 export const SIDE_WIDTH_MAX = 640;
 export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
+/** ボタンの大きさごとの、コマンドのカードを 2 列に並べても名前が折り返さない最小の幅（px）。 */
+const SIDE_TWO_COLUMNS: Record<IconSize, number> = { small: 352, medium: 372, large: 392 };
+/** サイドメニューのパネルの幅。覚えた幅が狭くても、2 列が入る幅までは広げて出す。 */
+export function sideWidth(width: number, buttonSize: IconSize): number {
+  return Math.min(SIDE_WIDTH_MAX, Math.max(SIDE_TWO_COLUMNS[buttonSize], Math.round(width)));
+}
 /** アイコンの大きさ。`scale` は「小」に対する倍率。 */
 export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
   { id: "small", label: tr("uiPrefs.smallLabel"), scale: 1 },
@@ -130,6 +138,7 @@ export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
   { id: "large", label: tr("uiPrefs.largeLabel"), scale: 2 },
 ];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
+export const SEEK_CHOICES = [0.5, 1, 2, 3, 5, 10] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
 
 /** テーマのカタログ（おすすめの 6 つ）。 */
@@ -203,6 +212,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       pauseOnTyping: bool(a.pauseOnTyping, d.assist.pauseOnTyping),
       rewindSec: num(a.rewindSec, 0, 10, d.assist.rewindSec),
       slowRate: num(a.slowRate, 0.25, 1, d.assist.slowRate),
+      seekSec: num(a.seekSec, 0.1, 60, d.assist.seekSec),
     },
     subtitle: {
       maxChars: Math.round(num(s.maxChars, 0, 80, d.subtitle.maxChars)),

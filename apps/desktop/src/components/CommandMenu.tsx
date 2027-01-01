@@ -67,8 +67,6 @@ export interface CommandMenuProps {
   onEdit?: (action: BodyEditAction) => void;
   /** 文字を選んで開いた。 */
   ranged?: boolean;
-  /** 右クリックで開いた（編集の項目を先頭に出す）。 */
-  pointer?: boolean;
   onReRecognize: () => void;
   /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
   onReRecognizeChunks: () => void;
@@ -161,18 +159,12 @@ function bestMatch(items: readonly Item[], query: string): number {
 
 /** 絞り込んでいないときに「▶」の中へまとめる項目（それ以外は最初の一覧にそのまま出す）。 */
 const GROUP_OF: Record<string, string> = {
-  rename: tr("common.speaker"),
-  manage: tr("common.speaker"),
-  show: tr("common.speaker"),
-  voiceprint: tr("common.speaker"),
-  merge: tr("commandMenu.moreRecognize"),
-  rerecognize: tr("commandMenu.moreRecognize"),
-  "rerecognize-chunks": tr("commandMenu.moreRecognize"),
-  "cancel-rerecognize": tr("commandMenu.moreRecognize"),
-  proofread: tr("commandMenu.moreReview"),
-  note: tr("commandMenu.moreReview"),
-  history: tr("commandMenu.moreReview"),
-  "history-all": tr("commandMenu.moreReview"),
+  rename: tr("commandMenu.moreSpeaker"),
+  manage: tr("commandMenu.moreSpeaker"),
+  show: tr("commandMenu.moreSpeaker"),
+  voiceprint: tr("commandMenu.moreSpeaker"),
+  history: tr("common.changeHistory"),
+  "history-all": tr("common.changeHistory"),
   trimBefore: tr("commandMenu.trimSection"),
   trimAfter: tr("commandMenu.trimSection"),
   cancelTrim: tr("commandMenu.trimSection"),
@@ -180,6 +172,37 @@ const GROUP_OF: Record<string, string> = {
   "copy-all": tr("commandMenu.moreOutput"),
   export: tr("commandMenu.moreOutput"),
 };
+
+/**
+ * 並べる順（文字起こしの操作を先に）。文字を選んでいればその再認識、提案、話者、再認識、
+ * セグメントの操作の順で、ほかは後ろ。切り取り・コピー・貼り付けは、いちばん下の 1 行に置く。
+ */
+const ORDER = [
+  "recognize-as-chunk",
+  "join-chunks",
+  "rerecognize-selection",
+  "sg-",
+  "sp-",
+  "cancel-rerecognize",
+  "rerecognize",
+  "rerecognize-chunks",
+  "merge",
+  "play",
+  "edit-break",
+  "edit-split",
+  "proofread",
+  "note",
+];
+function orderOf(key: string): number {
+  const at = ORDER.findIndex((k) => (k.endsWith("-") ? key.startsWith(k) : key === k));
+  return at < 0 ? ORDER.length : at;
+}
+
+/** 下の 1 行に小さく並べる、どのアプリにもある編集。 */
+const PLAIN_EDITS = new Set(["edit-cut", "edit-copy", "edit-paste", "edit-selectAll"]);
+
+/** 最初の一覧に札で並べる話者の数（多ければ、残りを「▶」の中へ）。 */
+const INLINE_SPEAKERS = 6;
 
 /** 最初の一覧にそのまま並べる提案の数（多ければ「▶」の中へ）。 */
 const INLINE_SUGGESTIONS = 3;
@@ -192,7 +215,8 @@ const MAX_SUGGESTIONS = 6;
 
 /**
  * コマンドメニュー（Ctrl+Space, v3.0 §5）。キャレットの位置に出す。
- * 提案・編集・再生はそのまま並べ、ほかは種類ごとにまとめて「▶」で横に開く（スクロールさせない）。
+ * 文字起こしの操作（話者の札・再認識・再生・分ける・校正）を先に並べ、ほかは種類ごとにまとめて「▶」で
+ * 横に開く（スクロールさせない）。切り取り・コピー・貼り付けは、いちばん下の 1 行に小さく置く。
  * 打つと、中にしまったものも含めて 1 つの一覧に絞り込む。↑↓ で選び、→ で開き、Enter で実行する。
  * 一覧に無い名前を打つと、新しい話者にして割り当てる。
  */
@@ -230,7 +254,7 @@ export function CommandMenu(props: CommandMenuProps) {
     ) =>
       edits.push({
         key: `edit-${action}`,
-        section: tr("common.edit"),
+        section: PLAIN_EDITS.has(`edit-${action}`) ? tr("common.edit") : tr("common.segment"),
         label,
         text,
         ...(hint ? { hint } : {}),
@@ -258,7 +282,7 @@ export function CommandMenu(props: CommandMenuProps) {
       lockedBlock || (props.ranged ? tr("commandMenu.splitEdit3") : false),
     );
   }
-  if (props.pointer) items.push(...edits);
+  items.push(...edits);
   if (onReRecognizeSelection) {
     const blocked = editBlock || noAudio || (locked ? tr("commandMenu.lockedBlock") : false);
     const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
@@ -403,7 +427,7 @@ export function CommandMenu(props: CommandMenuProps) {
     },
     {
       key: "rerecognize",
-      section: tr("common.segment"),
+      section: tr("commandMenu.recognizeSection"),
       label: count > 1 ? tr("commandMenu.rerecognizeLabel", { count }) : tr("commandMenu.rerecognizeLabel2"),
       text: tr("commandMenu.rerecognizeText"),
       hint: props.keys.reRecognizeSegments,
@@ -412,7 +436,7 @@ export function CommandMenu(props: CommandMenuProps) {
     },
     {
       key: "rerecognize-chunks",
-      section: tr("common.segment"),
+      section: tr("commandMenu.recognizeSection"),
       label: tr("commandMenu.rerecognizeChunksLabel"),
       text: tr("commandMenu.rerecognizeChunksText"),
       hint: props.keys.reRecognizeChunks,
@@ -514,15 +538,13 @@ export function CommandMenu(props: CommandMenuProps) {
   if (locked && props.onCancelReRecognition) {
     items.push({
       key: "cancel-rerecognize",
-      section: tr("common.segment"),
+      section: tr("commandMenu.recognizeSection"),
       label: tr("commandMenu.cancelRerecognizeLabel"),
       text: tr("commandMenu.cancelRerecognizeText"),
       hint: props.keys.cancel,
       run: props.onCancelReRecognition,
     });
   }
-
-  if (!props.pointer) items.push(...edits);
 
   // 結合は範囲を選んだときだけ出す（1 件なら先頭・末尾の Backspace / Delete）。
   if (count >= 2) {
@@ -538,15 +560,27 @@ export function CommandMenu(props: CommandMenuProps) {
       run: props.onMerge,
     });
   }
+  items.sort((a, b) => orderOf(a.key) - orderOf(b.key));
   const shown = items.filter(
     (item) => query === "" || item.text.toLowerCase().includes(query) || item.key === "sp-create",
   );
   const suggestions = items.filter((item) => item.key.startsWith("sg-")).length;
+  // 今の話者はいつも並べる。
+  const moreSpeakers = new Set(
+    items
+      .filter((item) => item.swatch !== undefined)
+      .filter((item, index) => index >= INLINE_SPEAKERS && !item.current)
+      .map((item) => item.key),
+  );
   const groupOf = (item: Item): string | null => {
     if (query !== "") return null;
     if (item.key.startsWith("sg-")) return suggestions > INLINE_SUGGESTIONS ? item.section : null;
-    if (item.key.startsWith("sp-")) return item.section;
-    if (item.key.startsWith("edit-")) return props.pointer ? null : item.section;
+    if (moreSpeakers.has(item.key)) return tr("commandMenu.moreSpeakers");
+    // 文字を選んでいれば、その再認識を並べる。セグメント全体の再認識は「▶」の中へ。
+    if (onReRecognizeSelection && (item.key === "rerecognize" || item.key === "rerecognize-chunks")) {
+      return tr("commandMenu.moreAgain");
+    }
+    if (props.ranged && (item.key === "edit-break" || item.key === "edit-split")) return tr("commandMenu.moreSplit");
     return GROUP_OF[item.key] ?? null;
   };
   // 最初の一覧: そのまま出すものの後に、「▶」を項目の並びの順に置く。
@@ -555,14 +589,28 @@ export function CommandMenu(props: CommandMenuProps) {
     const group = groupOf(item);
     if (group) groups.set(group, [...(groups.get(group) ?? []), item]);
   }
+  const isPlainEdit = (item: Item) => query === "" && PLAIN_EDITS.has(item.key);
+  const inline = shown.filter((item) => !groupOf(item));
   const top: Row[] = [
-    ...shown.filter((item) => !groupOf(item)).map((item): Row => ({ key: item.key, item })),
+    ...inline.filter((item) => !isPlainEdit(item)).map((item): Row => ({ key: item.key, item })),
     ...[...groups].map(([name, children]): Row => ({ key: `group-${name}`, group: name, children })),
+    ...inline.filter(isPlainEdit).map((item): Row => ({ key: item.key, item })),
   ];
+  /** 札にして横に並べる行（話者と、どのアプリにもある編集）。 */
+  const isChip = (row: Row | undefined) =>
+    query === "" && row?.item !== undefined && (row.item.key.startsWith("sp-") || PLAIN_EDITS.has(row.item.key));
   const selectable = top.filter((row) => row.group !== undefined || !row.item.disabled);
   // 絞り込み中は、打った語にいちばん合う項目を最初に選ぶ（見出しの並びは変えない）。
+  // 開いてすぐの Enter で話者が替わらないように、話者から始まるときは今の話者か再生を選んでおく。
+  const first = selectable[0]?.item?.key.startsWith("sp-")
+    ? Math.max(
+        0,
+        selectable.findIndex((row) => row.item?.key.startsWith("sp-") && row.item.current),
+        props.currentSpeaker === "mixed" ? selectable.findIndex((row) => row.key === "play") : 0,
+      )
+    : 0;
   const best =
-    query === "" ? 0 : bestMatch(selectable.flatMap((row) => (row.item ? [row.item] : [])), query);
+    query === "" ? first : bestMatch(selectable.flatMap((row) => (row.item ? [row.item] : [])), query);
   const activeRow = selectable[Math.min(active ?? best, Math.max(0, selectable.length - 1))];
   const openItems = (openGroup !== null && groups.get(openGroup)) || null;
   const innerItems = openItems?.filter((item) => !item.disabled) ?? [];
@@ -580,6 +628,22 @@ export function CommandMenu(props: CommandMenuProps) {
     setOpenGroup(null);
     const at = activeRow ? selectable.indexOf(activeRow) : 0;
     setActive((at + delta + selectable.length) % selectable.length);
+  };
+  /** ↑↓: 札の並びは 1 行として扱い、次の行へ移る。 */
+  const leap = (delta: 1 | -1) => {
+    if (innerItem || !activeRow) return step(delta);
+    const line = (row: Row) => (isChip(row) ? row.item!.section : row.key);
+    const total = selectable.length;
+    let to = selectable.indexOf(activeRow);
+    for (let n = 0; n < total && line(selectable[to]!) === line(activeRow); n += 1) to = (to + delta + total) % total;
+    // 上へ移ったときも、札の並びは先頭（今の話者があればそれ）から。
+    const row = selectable[to]!;
+    if (isChip(row)) {
+      const same = selectable.filter((other) => isChip(other) && line(other) === line(row));
+      to = selectable.indexOf(same.find((other) => other.item!.current) ?? same[0]!);
+    }
+    setOpenGroup(null);
+    setActive(to);
   };
   const close = () => {
     setOpenGroup(null);
@@ -629,9 +693,12 @@ export function CommandMenu(props: CommandMenuProps) {
           } else if (activeRow?.group !== undefined && !innerItem && atEnd && event.key === "ArrowRight") {
             event.preventDefault();
             enter(activeRow.group);
+          } else if (isChip(activeRow) && !innerItem && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+            event.preventDefault();
+            step(event.key === "ArrowRight" ? 1 : -1);
           } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            step(event.key === "ArrowDown" ? 1 : -1);
+            leap(event.key === "ArrowDown" ? 1 : -1);
           } else if (event.key === "Enter") {
             event.preventDefault();
             if (activeItem) activeItem.run();
@@ -682,6 +749,30 @@ export function CommandMenu(props: CommandMenuProps) {
             );
           }
           const { item } = row;
+          if (isChip(row)) {
+            // 続く札をまとめて 1 つの並びにする（2 枚目からは、先頭で描いてある）。
+            const inLine = (other: Row | undefined) => isChip(other) && other!.item!.section === item.section;
+            if (inLine(top[index - 1])) return null;
+            const chips = top.filter(inLine);
+            const speakers = item.key.startsWith("sp-");
+            lastSection = item.section;
+            return (
+              <div key={`chips-${item.section}`} role="presentation" className={speakers ? undefined : styles.groupStart}>
+                {speakers && <div className={styles.sectionTitle}>{item.section}</div>}
+                <div className={styles.chips} role="group" aria-label={item.section}>
+                  {chips.map((chip) => (
+                    <ItemButton
+                      key={chip.key}
+                      item={chip.item!}
+                      chip
+                      active={chip === activeRow && !innerItem}
+                      onHover={() => hover(chip)}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          }
           const head = item.section !== lastSection ? item.section : null;
           lastSection = item.section;
           return (
@@ -726,7 +817,18 @@ type Row =
   | { key: string; item: Item; group?: undefined }
   | { key: string; group: string; children: Item[]; item?: undefined };
 
-function ItemButton({ item, active, onHover }: { item: Item; active: boolean; onHover: () => void }) {
+function ItemButton({
+  item,
+  active,
+  chip = false,
+  onHover,
+}: {
+  item: Item;
+  active: boolean;
+  /** 横に並べる小さな札。キーは説明に出す。 */
+  chip?: boolean;
+  onHover: () => void;
+}) {
   return (
     <button
       type="button"
@@ -734,9 +836,11 @@ function ItemButton({ item, active, onHover }: { item: Item; active: boolean; on
       aria-selected={active}
       aria-disabled={Boolean(item.disabled)}
       data-active={active}
-      className={styles.item}
+      className={chip ? styles.chip : styles.item}
+      data-current={item.current || undefined}
+      aria-current={(chip && item.current) || undefined}
       disabled={Boolean(item.disabled)}
-      title={item.disabled || NOTES[item.key]}
+      title={item.disabled || (chip ? [item.label, item.current && tr("commandMenu.text3"), item.hint].filter(Boolean).join(" · ") : NOTES[item.key])}
       onMouseEnter={onHover}
       onClick={item.run}
     >
@@ -747,11 +851,11 @@ function ItemButton({ item, active, onHover }: { item: Item; active: boolean; on
           aria-hidden="true"
         />
       ) : (
-        <span className={styles.swatchSpace} aria-hidden="true" />
+        !chip && <span className={styles.swatchSpace} aria-hidden="true" />
       )}
       <span className={styles.name}>{item.label}</span>
-      {item.current && <span className={styles.current}>{tr("commandMenu.text3")}</span>}
-      {item.hint && <kbd className={styles.hint}>{item.hint}</kbd>}
+      {item.current && !chip && <span className={styles.current}>{tr("commandMenu.text3")}</span>}
+      {item.hint && !chip && <kbd className={styles.hint}>{item.hint}</kbd>}
     </button>
   );
 }

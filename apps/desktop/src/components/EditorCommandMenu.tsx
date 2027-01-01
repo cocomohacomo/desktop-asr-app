@@ -51,7 +51,7 @@ export function EditorCommandMenu({
 }: {
   document: DocumentView;
   /** 出す位置と、対象の発話。 */
-  at: { x: number; y: number; segmentIds: string[]; ranged: boolean; pointer: boolean };
+  at: { x: number; y: number; segmentIds: string[]; ranged: boolean };
   session: Pick<DocumentSession, "run" | "recognitionLocks">;
   bindings: Bindings;
   paragraphs: readonly Paragraph[];
@@ -210,7 +210,6 @@ export function EditorCommandMenu({
           onMerge([...ids]);
         }}
         ranged={at.ranged}
-        pointer={at.pointer}
         onEdit={onEdit}
         {...(at.ranged ? { onReRecognizeSelection } : {})}
         onReRecognize={() => {

@@ -1,5 +1,6 @@
 import type { KeyBinding } from "@desktop-asr/contract";
-import { BOUNDARY_FINE_MS, CURSOR_FINE_MS, CURSOR_STEP_MS, RATE_STEP, SEEK_SECONDS, VOLUME_STEP_PERCENT } from "./limits.ts";
+import { BOUNDARY_FINE_MS, CURSOR_FINE_MS, CURSOR_STEP_MS, RATE_STEP, VOLUME_STEP_PERCENT } from "./limits.ts";
+import { getUiPrefs } from "./uiPrefs.ts";
 import { tr } from "../i18n.ts";
 
 /**
@@ -248,6 +249,14 @@ const SPEAKER_DIGITS: readonly SpeakerDigit[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 export const CURSOR_STEP = String(CURSOR_STEP_MS / 1000);
 export const CURSOR_FINE = String(CURSOR_FINE_MS / 1000);
 
+/** 「戻る」「進む」の名前。秒数は設定で変わるので、出すたびに作る。 */
+export function seekLabel(action: "seekBack" | "seekForward"): string {
+  const seconds = getUiPrefs().assist.seekSec;
+  return action === "seekBack"
+    ? tr("keyboardShortcuts.seekBackLabel", { seconds })
+    : tr("keyboardShortcuts.seekForwardLabel", { seconds });
+}
+
 export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "save", label: tr("common.save"), category: "file", defaults: ["Ctrl+S"] },
   {
@@ -400,13 +409,17 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "seekBack",
-    label: tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS }),
+    get label() {
+      return seekLabel("seekBack");
+    },
     category: "playback",
     defaults: ["Space+←", "Ctrl+["],
   },
   {
     action: "seekForward",
-    label: tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS }),
+    get label() {
+      return seekLabel("seekForward");
+    },
     category: "playback",
     defaults: ["Space+→", "Ctrl+]"],
   },

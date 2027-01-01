@@ -1,5 +1,5 @@
-import { CURSOR_FINE, CURSOR_STEP, speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
-import { BOUNDARY_FINE_MS, RATE_STEP, SEEK_SECONDS } from "./limits.ts";
+import { CURSOR_FINE, CURSOR_STEP, seekLabel, speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
+import { BOUNDARY_FINE_MS, RATE_STEP } from "./limits.ts";
 import { SHORTCUT_NOTES } from "./shortcutNotes.ts";
 import { tr } from "../i18n.ts";
 
@@ -46,11 +46,11 @@ export interface ShortcutHint {
 }
 
 /** Space を押している間に出すキー。 */
-const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
+const spaceHints = (): readonly (readonly [ShortcutAction, string])[] => [
   ["playFromCaret", tr("shortcutContext.playFromCaretSpaceHints")],
   ["togglePlayback", tr("shortcutContext.togglePlaybackSpaceHints")],
-  ["seekBack", tr("keyboardShortcuts.seekBackLabel", { seconds: SEEK_SECONDS })],
-  ["seekForward", tr("keyboardShortcuts.seekForwardLabel", { seconds: SEEK_SECONDS })],
+  ["seekBack", seekLabel("seekBack")],
+  ["seekForward", seekLabel("seekForward")],
   ["chunkEndEarlier", tr("shortcutContext.chunkEndEarlierSpaceHints")],
   ["chunkEndLater", tr("shortcutContext.chunkEndLaterSpaceHints")],
   ["chunkStartEarlier", tr("shortcutContext.chunkStartEarlierSpaceHints")],
@@ -175,7 +175,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Esc", tr("shortcutContext.menuEscFixed")),
       ];
     case "space":
-      return SPACE_HINTS.flatMap(([action, label]) => {
+      return spaceHints().flatMap(([action, label]) => {
         const keys = bindings[action].filter((key) => /^(shift\+)?space\+/i.test(key));
         return keys.length > 0 ? [{ keys: keys.join(" / "), label, note: SHORTCUT_NOTES[action] }] : [];
       });

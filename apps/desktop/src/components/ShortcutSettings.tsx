@@ -23,6 +23,8 @@ import { spaceCombo } from "../app/spaceKey.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./ShortcutSettings.module.css";
+import { matchesWords } from "../app/settingsSearch.ts";
+import { useUiPrefs } from "../app/uiPrefs.ts";
 import { tr } from "../i18n.ts";
 
 export interface ShortcutSettingsProps {
@@ -31,6 +33,10 @@ export interface ShortcutSettingsProps {
   onCommand: (command: Command) => Promise<CommandResult>;
   /** 置く場所。`bar` は画面下のキー操作、`panel` は歯車のパネル、`page` はワークスペースの設定。 */
   layout?: "bar" | "panel" | "page";
+  /** 設定の検索で探している語。合う操作だけを出し、この一覧の検索欄はしまう。 */
+  find?: readonly string[];
+  /** 設定の検索に合ったしるしを付ける。 */
+  marked?: boolean;
 }
 
 /** 1 つの操作に割り当てられるキーの数（コアの検査と同じ）。 */
@@ -104,8 +110,11 @@ export function ShortcutSettings({
   overrides,
   onCommand,
   layout = "bar",
+  find = [],
+  marked = false,
 }: ShortcutSettingsProps) {
   const bindings = useMemo(() => resolveBindings(overrides), [overrides]);
+  useUiPrefs(); // 「戻る」「進む」の名前に入る秒数が変わったら書き直す。
   const [query, setQuery] = useState("");
   const [show, setShow] = useState<Show>("all");
   /** 押したキーで探している（`""` は、キーを待っている）。 */
@@ -169,8 +178,11 @@ export function ShortcutSettings({
     if (show === "clash") return Boolean(def && clashes.has(def.action));
     return show === category;
   };
+  const finding = find.length > 0;
   const matches = (label: string, note: string, keys: readonly string[]) =>
-    pressed
+    finding
+      ? matchesWords(find, [label, note, ...keys].join(" "))
+      : pressed
       ? keys.some((k) => k.toLowerCase() === pressed.toLowerCase())
       : !q || `${label}\n${note}`.toLowerCase().includes(q) || keys.join(" / ").toLowerCase().includes(q);
 
@@ -184,7 +196,7 @@ export function ShortcutSettings({
     ),
   })).filter(({ rows, fixed }) => rows.length + fixed.length > 0);
 
-  const narrowed = show !== "all" || q !== "" || Boolean(pressed);
+  const narrowed = finding || show !== "all" || q !== "" || Boolean(pressed);
   const isOpen = (category: ShortcutCategory) =>
     layout === "bar" || narrowed || (layout === "page") !== toggled.has(category);
   const toggle = (category: ShortcutCategory) =>
@@ -194,12 +206,14 @@ export function ShortcutSettings({
       return next;
     });
 
+  if (finding && groups.length === 0) return null;
   return (
     <section
+      data-found={marked ? "" : undefined}
       className={[styles.root, layout === "bar" ? styles.bar : styles.settings, layout === "page" ? styles.page : ""].join(" ")}
       aria-label={tr("shortcutSettings.label")}
     >
-      <div className={styles.toolbar}>
+      {!finding && <div className={styles.toolbar}>
         {pressed === "" ? (
           <CaptureButton
             label={tr("shortcutSettings.label2")}
@@ -249,7 +263,7 @@ export function ShortcutSettings({
         >
           {tr("shortcutSettings.text7")}
         </Button>
-      </div>
+      </div>}
       {problem && (
         <p className={styles.problem} role="alert">
           {problem.message}

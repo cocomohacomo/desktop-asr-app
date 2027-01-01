@@ -3,8 +3,6 @@
  * コアにもある数は、ここだけを変えてもコアは変わらない（`limits.test.ts` が違いを見つける）。
  */
 
-/** 「戻る」「進む」で動く秒数。 */
-export const SEEK_SECONDS = 3;
 /** 再生の速さを 1 回で変える量（倍）と、選べる範囲（コアの `RATE_RANGE`）。 */
 export const RATE_STEP = 0.1;
 export const RATE_MIN = 0.5;

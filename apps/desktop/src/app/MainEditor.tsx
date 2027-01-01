@@ -93,7 +93,6 @@ import { useSpeakerCommands } from "./useSpeakerCommands.ts";
 import { trimCommands } from "./trimCommands.ts";
 import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
-import { SEEK_SECONDS } from "./limits.ts";
 import { useChunkEdgeKeys } from "./useChunkEdgeKeys.ts";
 import { tr } from "../i18n.ts";
 
@@ -238,7 +237,6 @@ export function MainEditor({
     segmentIds: string[];
     /** 文字を選んで開いた。 */
     ranged: boolean;
-    pointer: boolean;
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<BodySelection | null>(null);
@@ -615,7 +613,6 @@ export function MainEditor({
       y: at?.y ?? rect.bottom,
       segmentIds: pressed && !ids.includes(pressed) ? [pressed] : ids,
       ranged: savedRange.current !== null && selection?.isCollapsed === false,
-      pointer: at !== undefined,
     });
   };
 
@@ -1053,7 +1050,7 @@ export function MainEditor({
         return;
       case "seekBack":
       case "seekForward":
-        playback.seekBy(action === "seekBack" ? -SEEK_SECONDS : SEEK_SECONDS);
+        playback.seekBy((action === "seekBack" ? -1 : 1) * getUiPrefs().assist.seekSec);
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {

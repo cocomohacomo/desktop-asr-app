@@ -28,11 +28,12 @@ import {
   Monitor,
   Save,
   Users,
+  Search,
   X,
   type LucideIcon,
   FolderOpen,
 } from "lucide-react";
-import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_UI_PREFS,
   BODY_SIZE_MAX,
@@ -42,6 +43,7 @@ import {
   FONTS,
   LIGHT_THEMES,
   REWIND_CHOICES,
+  SEEK_CHOICES,
   SLOW_RATE_CHOICES,
   updateUiPrefs,
   useUiPrefs,
@@ -51,6 +53,7 @@ import {
   type ThemeMode,
 } from "../app/uiPrefs.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
+import { matchesWords, nodeText, searchWords } from "../app/settingsSearch.ts";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
   DEFAULT_LINE_HEIGHT,
@@ -201,7 +204,7 @@ const SCOPE_DESC: Record<SettingScope, string> = {
 function ScopeHeading({ scope }: { scope: SettingScope }) {
   const view = useContext(PageView);
   const projectName = useContext(ProjectNameContext);
-  if (!view.detail) return null;
+  if (!view.detail || view.words.length > 0) return null;
   if (view.page && view.category !== "all") return null;
   const title = scopeTitle(scope, projectName);
   return (
@@ -211,6 +214,21 @@ function ScopeHeading({ scope }: { scope: SettingScope }) {
       <InfoTip label={tr("asrSettingsPane.scopeHeadingLabel", { title })}>{SCOPE_DESC[scope]}</InfoTip>
     </div>
   );
+}
+
+/** 検索で、その項目の文字に足して探す見出し（節とまとまりの名前）。 */
+const SearchScope = createContext("");
+
+/**
+ * 検索に合ったときだけ中身を出す（探していなければ、いつも出す）。
+ * 中に合うものが無い節・まとまりは、`data-found` の有無を見て CSS で隠す。
+ */
+function Found({ text, children }: { text: string; children: ReactNode }) {
+  const { words } = useContext(PageView);
+  const scope = useContext(SearchScope);
+  if (words.length === 0) return children;
+  if (!matchesWords(words, `${scope} ${text}`)) return null;
+  return <div data-found="">{children}</div>;
 }
 
 /**
@@ -242,9 +260,14 @@ function Row({
   testId?: string;
 }) {
   const view = useContext(PageView);
+  const scope = useContext(SearchScope);
   if (!view.detail && !basic) return null;
+  const searching = view.words.length > 0;
+  if (searching && !matchesWords(view.words, [scope, label, nodeText(desc), nodeText(control)].join(" "))) {
+    return null;
+  }
   return (
-    <div className={styles.row} data-testid={testId}>
+    <div className={styles.row} data-testid={testId} data-found={searching ? "" : undefined}>
       <div className={styles.rowText}>
         <span className={styles.rowLabel}>
           {htmlFor ? (
@@ -281,6 +304,7 @@ function Group({
   children: ReactNode;
 }) {
   const view = useContext(PageView);
+  const scope = useContext(SearchScope);
   // 基本設定は項目が少ないので、まとまりの見出しを出さない。
   if (!view.detail) return children;
   return (
@@ -297,7 +321,7 @@ function Group({
           ))}
         </p>
       )}
-      {children}
+      <SearchScope.Provider value={`${scope} ${title}`}>{children}</SearchScope.Provider>
     </div>
   );
 }
@@ -363,6 +387,7 @@ function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChan
 /** この PC の表示・操作の好み（テーマ・フォント・聞き直し・コピー・字幕）。 */
 function PrefSections({ displayRows }: { displayRows: ReactNode }) {
   const slowKeys = useShortcutKeys("slowPlayback");
+  const seekKeys = useShortcutKeys("seekBack", "seekForward");
   const prefs = useUiPrefs();
   return (
     <>
@@ -496,6 +521,26 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
+          label={tr("asrSettingsPane.assistSeekLabel")}
+          htmlFor="assist-seek"
+          desc={tr("asrSettingsPane.assistSeekDesc", { keys: seekKeys })}
+          control={
+            <select
+              id="assist-seek"
+              className={styles.select}
+              value={prefs.assist.seekSec}
+              onChange={(e) => updateUiPrefs({ assist: { seekSec: Number(e.target.value) } })}
+            >
+              {SEEK_CHOICES.map((sec) => (
+                <option key={sec} value={sec}>
+                  {tr("asrSettingsPane.assistRewindText2", { sec })}
+                  {sec === DEFAULT_UI_PREFS.assist.seekSec ? tr("common.defaultMark") : ""}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <Row
           label={tr("asrSettingsPane.assistRewindLabel")}
           htmlFor="assist-rewind"
           desc={tr("asrSettingsPane.assistRewindDesc")}
@@ -537,6 +582,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
 
       <Section category="output" defaultOpen={false}>
         <Group title={tr("asrSettingsPane.prefSectionsTitle4")}>
+          <Found text="">
           <table className={styles.formatMap}>
             <thead>
               <tr>
@@ -563,6 +609,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
               </tr>
             </tbody>
           </table>
+          </Found>
         </Group>
         <Group title={tr("asrSettingsPane.prefSectionsTitle5")} appliesTo={[tr("asrSettingsPane.prefSectionsAppliesTo")]}>
           <Row
@@ -895,6 +942,26 @@ const CATEGORIES: {
   { key: "about", title: tr("asrSettingsPane.aboutTitle"), icon: Info },
 ];
 
+/** 説明の長い 2 つは、見出しと質問だけを検索の対象にする。 */
+const HELP_TEXT = [
+  tr("helpPanel.text"),
+  tr("helpPanel.text12"),
+  tr("helpPanel.text13"),
+  tr("helpPanel.text15"),
+  tr("helpPanel.text17"),
+  tr("helpPanel.text19"),
+  tr("helpPanel.text21"),
+  tr("helpPanel.text23"),
+  tr("helpPanel.text25"),
+  tr("helpPanel.text27"),
+].join(" ");
+const ABOUT_TEXT = [
+  tr("aboutPanel.text"),
+  tr("aboutPanel.groupLabelApp"),
+  tr("aboutPanel.groupLabelAsr"),
+  tr("aboutPanel.text4", { groupLabel: "" }),
+].join(" ");
+
 /** 基本設定に出す分類（中の項目は `basic` を付けたものだけ）。残りは詳細設定で出す。 */
 const BASIC_CATEGORIES: readonly Category[] = [
   "display",
@@ -922,15 +989,18 @@ const PageView = createContext<{
   detail: boolean;
   /** 基本設定に出す分類。 */
   basics: readonly Category[];
+  /** 探している語（無ければ空）。探している間は、分類と基本・詳細に関係なく全部から出す。 */
+  words: readonly string[];
 }>({
   page: false,
   category: "all",
   detail: true,
   basics: BASIC_CATEGORIES,
+  words: [],
 });
 
-/** 基本設定と詳細設定の切り替え。 */
-function DetailSwitch({ detail, onChange }: { detail: boolean; onChange: (detail: boolean) => void }) {
+/** 基本設定と詳細設定の切り替え（検索の間はどちらでもない）。 */
+function DetailSwitch({ detail, onChange }: { detail: boolean | null; onChange: (detail: boolean) => void }) {
   return (
     <div className={styles.levels} role="radiogroup" aria-label={tr("asrSettingsPane.levelLabel")}>
       {[false, true].map((value) => (
@@ -945,6 +1015,48 @@ function DetailSwitch({ detail, onChange }: { detail: boolean; onChange: (detail
           {value ? tr("asrSettingsPane.levelDetail") : tr("asrSettingsPane.levelBasic")}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** 設定を探す欄。開いたらすぐ打てるように、ここから始める。Esc で検索をやめる。 */
+function SettingsSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  return (
+    <div className={styles.find}>
+      <Search size={15} aria-hidden="true" className={styles.findIcon} />
+      <input
+        ref={ref}
+        data-autofocus
+        type="text"
+        role="searchbox"
+        className={styles.findInput}
+        value={value}
+        placeholder={tr("asrSettingsPane.searchLabel")}
+        aria-label={tr("asrSettingsPane.searchLabel")}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || e.nativeEvent.isComposing || value === "") return;
+          e.preventDefault();
+          e.stopPropagation();
+          onChange("");
+        }}
+      />
+      {value !== "" && (
+        <button
+          type="button"
+          className={styles.findClear}
+          aria-label={tr("asrSettingsPane.searchClear")}
+          title={tr("asrSettingsPane.searchClear")}
+          onClick={() => {
+            onChange("");
+            ref.current?.focus();
+          }}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }
@@ -989,6 +1101,7 @@ function Section({
   const { title, icon: Icon, scope } = CATEGORIES.find((c) => c.key === category)!;
   const projectName = useContext(ProjectNameContext);
   // 基本設定は短いので、初めから開いておく（入力はマイクを使い始めるので、開いてから）。
+  const searching = view.words.length > 0;
   const openKey = view.detail ? title : `basic:${title}`;
   const [open, setOpenState] = useState(() =>
     loadSectionOpen(
@@ -1001,6 +1114,7 @@ function Section({
     saveSectionOpen(openKey, next);
   };
   if (!view.detail && !view.basics.includes(category)) return null;
+  const body = <SearchScope.Provider value={title}>{children}</SearchScope.Provider>;
   if (view.page) {
     // 説明の長い 2 つは、分類を選んだときだけ出す。
     if (!view.detail && view.category === "all" && (category === "help" || category === "about")) {
@@ -1015,18 +1129,20 @@ function Section({
           {info && <InfoTip label={tr("asrSettingsPane.sectionLabel", { title })}>{info}</InfoTip>}
           {scope && <span className={styles.cardScope}>{scopeTitle(scope, projectName)}</span>}
         </h2>
-        <div className={styles.cardBody}>{children}</div>
+        <div className={styles.cardBody}>{body}</div>
       </section>
     );
   }
-  const Chevron = open ? ChevronDown : ChevronRight;
+  const shown = open || searching;
+  const Chevron = shown ? ChevronDown : ChevronRight;
   return (
     <section className={styles.section}>
       <div className={styles.sectionHead}>
         <button
           type="button"
           className={styles.sectionHeader}
-          aria-expanded={open}
+          aria-expanded={shown}
+          disabled={searching}
           onClick={() => setOpen(!open)}
         >
           <Chevron size={14} aria-hidden="true" />
@@ -1038,7 +1154,7 @@ function Section({
           </span>
         )}
       </div>
-      {open && <div className={styles.sectionBody}>{children}</div>}
+      {shown && <div className={styles.sectionBody}>{body}</div>}
     </section>
   );
 }
@@ -1049,7 +1165,8 @@ function CategoryNav({
   onSelect,
   hasAbout,
 }: {
-  active: Category;
+  /** 選んでいる分類（検索の間は無し）。 */
+  active: Category | null;
   onSelect: (category: Category) => void;
   hasAbout: boolean;
 }) {
@@ -1145,7 +1262,14 @@ export function AsrSettingsPane({
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
   const [category, setCategoryState] = useState<Category>(loadCategory);
   const hasAbout = Boolean(backend?.appInfo);
-  const [detail, setDetail] = useState(initialDetail);
+  const [detail, setDetailState] = useState(initialDetail);
+  const [query, setQuery] = useState("");
+  const words = searchWords(query);
+  const searching = words.length > 0;
+  const setDetail = (next: boolean) => {
+    setQuery("");
+    setDetailState(next);
+  };
   const engineRows = settings ? engineDetails(status, settings, features, voiceprints) : [];
   const overridden =
     settings != null &&
@@ -1161,6 +1285,7 @@ export function AsrSettingsPane({
   const shownCategory =
     (category === "about" && !hasAbout) || (!detail && !basics.includes(category)) ? "all" : category;
   const setCategory = (next: Category) => {
+    setQuery("");
     setCategoryState(next);
     savePref(CATEGORY_KEY, next);
   };
@@ -1184,29 +1309,46 @@ export function AsrSettingsPane({
 
   const paneClass = [styles.pane, page ? styles.page : ""].filter(Boolean).join(" ");
 
+  const search = <SettingsSearch value={query} onChange={setQuery} />;
+  // 何も合わないときだけ CSS で出す。
+  const none = searching && (
+    <p className={styles.findNone} role="status">
+      {tr("asrSettingsPane.searchNone", { query: query.trim() })}
+    </p>
+  );
   const frame = (content: ReactNode) => (
     <ProjectNameContext.Provider value={projectName}>
-    <PageView.Provider value={{ page, category: shownCategory, detail, basics }}>
+    <PageView.Provider
+      value={{ page, category: searching ? "all" : shownCategory, detail: detail || searching, basics, words }}
+    >
       <aside className={paneClass} aria-label={tr("common.settings")}>
         {page ? (
           <div className={styles.split}>
             <div className={styles.catSide}>
-              <DetailSwitch detail={detail} onChange={setDetail} />
+              {search}
+              <DetailSwitch detail={searching ? null : detail} onChange={setDetail} />
               <CategoryNav
-                active={shownCategory}
+                active={searching ? null : shownCategory}
                 onSelect={setCategory}
                 hasAbout={hasAbout}
               />
             </div>
-            <div key={String(detail)} className={styles.content}>{content}</div>
+            <div key={String(detail)} className={styles.content} data-searching={searching || undefined}>
+              {content}
+              {none}
+            </div>
           </div>
         ) : (
           <>
             {header}
             <div className={styles.levelBar}>
-              <DetailSwitch detail={detail} onChange={setDetail} />
+              {search}
+              <DetailSwitch detail={searching ? null : detail} onChange={setDetail} />
             </div>
-            <div key={String(detail)} className={styles.body}>{content}</div>
+            <div key={String(detail)} className={styles.body} data-searching={searching || undefined}>
+              {content}
+              {none}
+            </div>
           </>
         )}
       </aside>
@@ -1325,13 +1467,17 @@ export function AsrSettingsPane({
 
   const inputSection = (
     <Section category="input" defaultOpen={false}>
-      <div className={styles.panelBody}>
-        <InputDevicePanel
-          inputDevices={inputDevices ?? null}
-          onCommand={onCommand}
-          backend={backend}
-        />
-      </div>
+      <Found
+        text={[tr("inputDevicePanel.label"), tr("inputDevicePanel.levelMetersLabel"), tr("common.microphone")].join(" ")}
+      >
+        <div className={styles.panelBody}>
+          <InputDevicePanel
+            inputDevices={inputDevices ?? null}
+            onCommand={onCommand}
+            backend={backend}
+          />
+        </div>
+      </Found>
     </Section>
   );
 
@@ -1367,6 +1513,8 @@ export function AsrSettingsPane({
           layout={page ? "page" : "panel"}
           overrides={keyBindings ?? []}
           onCommand={onCommand}
+          find={matchesWords(words, tr("asrSettingsPane.keysTitle")) ? [] : words}
+          marked={searching}
         />
       </Section>
 
@@ -1422,18 +1570,22 @@ export function AsrSettingsPane({
       </Section>
 
       <Section category="help" defaultOpen={false}>
-        <div className={styles.panelBody}>
-          <HelpPanel />
-        </div>
+        <Found text={HELP_TEXT}>
+          <div className={styles.panelBody}>
+            <HelpPanel />
+          </div>
+        </Found>
       </Section>
 
       {engine}
 
       {backend?.appInfo && (
         <Section category="about" defaultOpen={false}>
-          <div className={styles.panelBody}>
-            <AboutPanel backend={backend} />
-          </div>
+          <Found text={ABOUT_TEXT}>
+            <div className={styles.panelBody}>
+              <AboutPanel backend={backend} />
+            </div>
+          </Found>
         </Section>
       )}
     </>
@@ -1913,7 +2065,9 @@ export function AsrSettingsPane({
             </span>
           }
         >
-          <EngineDetails rows={engineRows} />
+          <Found text={engineRows.map((r) => `${r.label} ${r.stateLabel}`).join(" ")}>
+            <EngineDetails rows={engineRows} />
+          </Found>
           <Row
             label={tr("asrSettingsPane.label5")}
             desc={tr("asrSettingsPane.desc3")}
