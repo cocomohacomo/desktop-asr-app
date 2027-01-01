@@ -824,3 +824,70 @@ fn 何人かにまたがる範囲を切り出しても話者は残る() {
     assert!(found.contains(&vec![(Some(b.0), 5)]), "{found:?}");
     assert!(found.iter().flatten().all(|(speaker, _)| speaker.is_some()));
 }
+
+/// 発話 `n` に見出しとメモを付ける。
+fn add_note(core: &mut Core, n: usize) {
+    let result = core.execute(&Command::SetSegmentNote {
+        base_doc_revision: core.revision(),
+        segment_id: id(core.document().segments()[n].id()),
+        heading: Some("議題".into()),
+        note: Some("要確認".into()),
+    });
+    assert_eq!(result.0, CommandResult::Accepted);
+}
+
+fn note(core: &Core, n: usize) -> (Option<String>, Option<String>) {
+    let marks = core.document().segments()[n].marks();
+    (marks.heading.clone(), marks.note.clone())
+}
+
+#[test]
+fn 再認識しても見出しとメモは残る() {
+    let mut core = recognized_core();
+    add_note(&mut core, 1);
+    let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    core.apply_delivery(Delivery::Event(final_event("新A", (2.0, 3.0))));
+    core.apply_delivery(Delivery::Event(final_event("新B", (3.0, 4.0))));
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["元0", "新A", "新B", "元2", "元3"]);
+    assert_eq!(note(&core, 1), (Some("議題".into()), Some("要確認".into())));
+    assert_eq!(note(&core, 2), (None, None));
+}
+
+#[test]
+fn ごく短い結果だけで長い文を消さない() {
+    let (core, _) = heard(&[("うん", (2.5, 3.0))]);
+    assert_eq!(
+        texts(&core),
+        ["元0", "屋根からの落雪に注意。", "元2", "元3"]
+    );
+}
+
+#[test]
+fn 抜けた所に重なる短い発話があっても差し替えられる() {
+    let (core, _) = heard(&[
+        ("屋根", (2.0, 2.4)),
+        ("う", (2.9, 3.1)),
+        ("注意。", (3.6, 4.0)),
+    ]);
+    let texts = texts(&core);
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    assert_eq!(texts[1..3].concat(), "屋根からの落雪に注意。");
+}
+
+/// 範囲の頭のすぐ前に出た短い発話も、対象の言葉なら落とさない。
+#[test]
+fn 範囲の前にずれて出た短い発話を落とさない() {
+    let mut core = recognized_core();
+    for results in [
+        [("はい", (2.0, 2.5)), ("次です", (3.0, 4.0))],
+        [("はい", (1.5, 2.0)), ("次です", (3.0, 4.0))],
+    ] {
+        let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+        for (text, t) in results {
+            core.apply_delivery(Delivery::Event(timed(text, t)));
+        }
+        core.finish_job(job.id, None);
+        assert_eq!(texts(&core), ["元0", "はい", "次です", "元2", "元3"]);
+    }
+}

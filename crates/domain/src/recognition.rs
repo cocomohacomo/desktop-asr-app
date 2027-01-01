@@ -230,6 +230,7 @@ pub fn insert_chunk(
         segments: segments.to_vec(),
         removed: Vec::new(),
         sources: Vec::new(),
+        marks: Vec::new(),
     };
     fill_chunk(document, range, cut, results, ids)
 }
@@ -242,6 +243,8 @@ struct CutOut {
     removed: Vec<TranscriptChar>,
     /// 文字を抜いた・範囲を縮めた発話。
     sources: Vec<Id16>,
+    /// 全部を抜いた発話の始まりと、その印（文書順）。
+    marks: Vec<(SamplePosition, crate::SegmentMarks)>,
 }
 
 /// 発話 `segment` の文字を、時刻で `range` の前・中・後ろに分ける位置（前の終わり、後ろの始まり）。
@@ -748,6 +751,7 @@ fn cut_out(
         segments: Vec::new(),
         removed: Vec::new(),
         sources: Vec::new(),
+        marks: Vec::new(),
     };
     let mut rest = Vec::new();
     let rate = u64::from(document.sample_rate().hertz());
@@ -782,6 +786,9 @@ fn cut_out(
             })
         };
         let keeps_left = from > 0;
+        if !keeps_left && to == chars.len() {
+            cut.marks.push((own.start(), segment.marks().clone()));
+        }
         if let Some(left) = left.filter(|_| keeps_left) {
             let kept = part(segment.id(), left, &chars[..from])?;
             let marks = segment.marks().clone();
@@ -835,7 +842,7 @@ pub fn recut_chunk(
     document: &TranscriptDocument,
     range: SampleRange,
     mut results: Vec<RecognizedSegment>,
-    carry: impl FnOnce(&[TranscriptChar], &mut [RecognizedSegment]),
+    carry: impl FnOnce(&[TranscriptChar], &mut Vec<RecognizedSegment>),
     ids: &mut dyn IdSource,
 ) -> DomainResult<Recut> {
     let mut reserved: Vec<Id16> = Vec::new();
@@ -897,6 +904,32 @@ pub fn clear_range(
     document.with_segments(segments)
 }
 
+/// 全部を抜いた発話の見出し・メモを、時刻順の `added` のうち始まりのいちばん近い発話へ移す。
+fn carry_notes(
+    marks: &[(SamplePosition, crate::SegmentMarks)],
+    added: &mut [Arc<Segment>],
+) -> DomainResult<()> {
+    for (at, old) in marks {
+        if old.heading.is_none() && old.note.is_none() {
+            continue;
+        }
+        let near = added
+            .iter_mut()
+            .min_by_key(|s| s.range().start().0.abs_diff(at.0));
+        if let Some(segment) = near {
+            let now = segment.marks();
+            let marks = crate::SegmentMarks {
+                // 文字が変わったので、確認はやり直す。
+                reviewed: now.reviewed,
+                paragraph: now.paragraph,
+                ..crate::structure::merged_marks(&[now, old])?
+            };
+            *segment = Arc::new(segment.as_ref().clone().with_marks(marks));
+        }
+    }
+    Ok(())
+}
+
 /// 発話の無い `range`（`cut` で抜いた後）に、新しい Chunk と `results` の発話を入れる。
 fn fill_chunk(
     document: &TranscriptDocument,
@@ -906,7 +939,10 @@ fn fill_chunk(
     ids: &mut dyn IdSource,
 ) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
     let CutOut {
-        segments, sources, ..
+        segments,
+        sources,
+        marks,
+        ..
     } = cut;
     let mut reserved: Vec<Id16> = Vec::new();
     let mut fresh = |ids: &mut dyn IdSource| {
@@ -937,6 +973,7 @@ fn fill_chunk(
             tr!("domainRecognition.insertChunkEmpty"),
         );
     }
+    carry_notes(&marks, &mut added)?;
 
     let mut chunks = Vec::new();
     let mut lineage = document.lineage().to_vec();

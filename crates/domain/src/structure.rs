@@ -188,7 +188,9 @@ pub fn merge_segments(
     let merged_id = SegmentId(new_id(document, ids, &[]));
     let merged = Segment::new(merged_id, range, chars, precision, language)?
         .mark_edited(sources.iter().any(|s| s.is_edited()))
-        .with_marks(merged_marks(&sources));
+        .with_marks(merged_marks(
+            &sources.iter().map(|s| s.marks()).collect::<Vec<_>>(),
+        )?);
 
     let first = indexes[0];
     let mut segments = document.segments().to_vec();
@@ -1122,20 +1124,18 @@ fn new_id(document: &TranscriptDocument, ids: &mut dyn IdSource, reserved: &[Id1
     ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id))
 }
 
-/// 結合した発話の印: 全部が確認済みなら確認済み、見出しは最初のもの、メモはつなぐ。
+/// 結合した発話の印: 全部が確認済みなら確認済み、見出しは最初のもの、メモはつなぐ（上限を超えれば失敗する。
+/// 読み直せない文書になり、保存できなくなるため）。
 /// 段落は先頭の発話のもの（つなぎ目の段落の印は外れる。発話の途中の印は文字と一緒に残る）。
-fn merged_marks(sources: &[&Arc<Segment>]) -> SegmentMarks {
-    let heading = sources.iter().find_map(|s| s.marks().heading.clone());
-    let notes: Vec<&str> = sources
-        .iter()
-        .filter_map(|s| s.marks().note.as_deref())
-        .collect();
+pub(crate) fn merged_marks(sources: &[&SegmentMarks]) -> DomainResult<SegmentMarks> {
+    let notes: Vec<&str> = sources.iter().filter_map(|m| m.note.as_deref()).collect();
     SegmentMarks {
-        reviewed: sources.iter().all(|s| s.marks().reviewed),
-        heading,
+        reviewed: sources.iter().all(|m| m.reviewed),
+        heading: sources.iter().find_map(|m| m.heading.clone()),
         note: (!notes.is_empty()).then(|| notes.join("\n")),
-        paragraph: sources.first().is_some_and(|s| s.marks().paragraph),
+        paragraph: sources.first().is_some_and(|m| m.paragraph),
     }
+    .normalized()
 }
 
 /// 発話 `target` から新しい段落にする印を付ける・外す（本文・時刻・話者は変えない）。

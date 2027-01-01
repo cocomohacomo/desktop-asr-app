@@ -453,7 +453,9 @@ impl Core {
         let mut heard = recognized(&done.finals, &speakers, &done.texts, rate, done.input);
         settle_head(self.document(), range, &mut heard);
         place_by_text(self.document(), range, &mut heard);
-        let results: Vec<_> = heard.into_iter().filter_map(|r| within(r, range)).collect();
+        let least = u64::from(rate) / 5;
+        let results = heard.into_iter().filter_map(|r| within(r, range, least));
+        let results: Vec<_> = results.collect();
         let results = without_repeats(self.document(), range, results);
         if results.is_empty() {
             let message = if done.kind == ReRecognitionKind::Replace {
@@ -537,8 +539,10 @@ impl Core {
     ) -> domain::DomainResult<(TranscriptDocument, Vec<SegmentId>, Option<SpeakerId>)> {
         let microphone = self.microphone_speaker();
         let around = words_around(current, range);
-        let carry = |old: &[TranscriptChar], results: &mut [RecognizedSegment]| {
+        let carry = |old: &[TranscriptChar], results: &mut Vec<RecognizedSegment>| {
             fill_unheard(old, results, &around);
+            // 抜けた所にたまたま出ていた文字は、元の文字に替わって無くなる。
+            results.retain(|r| !r.chars.is_empty());
             move_paragraphs(old, results);
         };
         let recut = recut_chunk(current, range, results, carry, self.ids.as_mut())?;
@@ -789,8 +793,8 @@ impl Core {
 }
 
 /// 前後の音も聞かせて認識した発話のうち、`range` の中の文字だけにしたもの。
-/// 時刻の無い文字は、すぐ前の文字と同じ側とみなす。
-fn within(result: RecognizedSegment, range: SampleRange) -> Option<RecognizedSegment> {
+/// 時刻の無い文字は、すぐ前の文字と同じ側とみなす。`least` は発話のいちばん短い長さ。
+fn within(result: RecognizedSegment, range: SampleRange, least: u64) -> Option<RecognizedSegment> {
     let time = |c: &TranscriptChar| c.alignment.map(|a| a.start);
     let chars = if result.chars.iter().any(|c| time(c).is_some()) {
         let mut inside = range.contains(result.range.start());
@@ -809,7 +813,16 @@ fn within(result: RecognizedSegment, range: SampleRange) -> Option<RecognizedSeg
         result.chars
     };
     let clamp = |at: u64| at.clamp(range.start().0, range.end().0);
-    let own = SampleRange::new(clamp(result.range.start().0), clamp(result.range.end().0))?;
+    // 文字だけを範囲の中へ寄せた発話は、音の範囲が外に残っていることがある。文字の時刻に合わせる。
+    let own = SampleRange::new(clamp(result.range.start().0), clamp(result.range.end().0))
+        .or_else(|| {
+            let first = clamp(chars.iter().find_map(time)?.0);
+            let last = clamp(chars.iter().rev().find_map(time)?.0 + least);
+            SampleRange::new(
+                first.min(last.saturating_sub(least)).max(range.start().0),
+                last,
+            )
+        })?;
     (!Vec::is_empty(&chars)).then_some(RecognizedSegment {
         range: own,
         chars,

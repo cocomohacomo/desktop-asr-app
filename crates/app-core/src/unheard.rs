@@ -128,9 +128,6 @@ fn lost_parts(old: &[&str], new: &[&str], around: &[&str]) -> Vec<Lost> {
             start = i;
         }
     }
-    if solid.is_empty() {
-        return Vec::new(); // 別の言葉になった。
-    }
     let mut lost = Vec::new();
     let (mut from, mut at) = (0, 0);
     for &(to, next) in solid.iter().chain(&[(old.len(), new.len())]) {
@@ -200,6 +197,12 @@ mod tests {
     }
 
     #[test]
+    fn 同じ所の無いごく短い結果では_長い文を消さない() {
+        let old = "来週の月曜日に短い打ち合わせをお願いします。";
+        assert_eq!(kept(old, &["うん。"], ""), [old]);
+    }
+
+    #[test]
     fn 二つの発話の間の抜けは時刻の近い方に付ける() {
         let old = "今日は晴れ明日は雨でしょう";
         assert_eq!(
@@ -215,6 +218,7 @@ mod tests {
             ("費用はひゃくおくえんです", "費用は100億円です"),
             ("えっ今日は晴れ", "今日は晴れ"),
             ("まったく違う言葉", "別の認識結果"),
+            ("そうですね", "はい"),
         ] {
             assert_eq!(kept(old, &[new], ""), [new]);
         }
