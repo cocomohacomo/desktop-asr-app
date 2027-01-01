@@ -347,6 +347,8 @@ pub struct RecognitionState {
     pub(crate) speakers: Vec<(String, SpeakerId)>,
     /// `speakers` のうち、そのセッションでしか通じない話者ID（声紋で識別した話者は含まない）。
     session_labels: Vec<String>,
+    /// 名前が届く前に「話者N」として作った話者と、そのとき付けた名前。
+    numbered: Vec<(SpeakerId, String)>,
     /// 実行中の Job が音声ファイル全体の文字起こし（録音中の認識・再認識ではない）か。
     whole_file: bool,
     /// 表示中の Partial（入力チャンネルごと）。
@@ -391,6 +393,7 @@ impl RecognitionState {
     pub(crate) fn clear_speaker_map(&mut self) {
         self.speakers.clear();
         self.session_labels.clear();
+        self.numbered.clear();
         self.text.clear();
     }
 
@@ -413,6 +416,7 @@ impl Default for RecognitionState {
             generation: Generation::INITIAL,
             speakers: Vec::new(),
             session_labels: Vec::new(),
+            numbered: Vec::new(),
             whole_file: false,
             partials: BTreeMap::new(),
             spoken: SpokenFinals::default(),
@@ -1086,6 +1090,9 @@ impl Core {
     ) -> Option<SpeakerId> {
         let label = label?;
         if let Some(id) = self.recognition.speaker_of(label) {
+            if let Some(name) = name {
+                self.name_numbered_speaker(label, id, name);
+            }
             return Some(id);
         }
         let microphone = label == MICROPHONE_SPEAKER;
@@ -1113,7 +1120,11 @@ impl Core {
         let name = match name {
             _ if microphone => microphone_name().to_owned(),
             Some(name) => name.to_owned(),
-            None => tr!("appRecognition.speakerFor", number = number),
+            None => {
+                let name = tr!("appRecognition.speakerFor", number = number);
+                self.recognition.numbered.push((id, name.clone()));
+                name
+            }
         };
         self.add_speaker(SpeakerEntry {
             id,
@@ -1121,6 +1132,18 @@ impl Core {
             role: None,
         });
         Some(id)
+    }
+
+    /// 登録した人の最初の発話は、短いなどで声から決められず、名前の無いまま届くことがある。
+    /// 後から名前が届いたら「話者N」を置き換える（利用者が変えた名前はそのまま）。
+    fn name_numbered_speaker(&mut self, label: &str, id: SpeakerId, name: &str) {
+        let Some(at) = self.recognition.numbered.iter().position(|(n, _)| *n == id) else {
+            return;
+        };
+        let (_, given) = self.recognition.numbered.swap_remove(at);
+        // 名前の付いた話者 ID は、次のセッションでも同じ人を指す。
+        self.recognition.session_labels.retain(|l| l != label);
+        self.replace_speaker_name(id, &given, name);
     }
 
     /// Final を文書のどこに入れるか。開始時刻の順にする。並べ替えるのは、今の認識で別のチャンネルから

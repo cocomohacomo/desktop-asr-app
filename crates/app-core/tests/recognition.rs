@@ -391,6 +391,39 @@ fn speaker_names(core: &Core) -> Vec<String> {
         .collect()
 }
 
+/// 登録した人の最初の発話が短いなどで名前の無いまま届いても、後から名前が届いたら付ける。
+#[test]
+fn an_enrolled_name_that_arrives_late_replaces_the_number() {
+    let heard = |text: &str, t: (f64, f64), name: Option<&str>| {
+        let mut event = on_channel(0, "p_01", final_event(text, t, t));
+        event.speaker_name = name.map(str::to_owned);
+        Delivery::Event(event)
+    };
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    core.apply_delivery(heard("はい", (0.0, 1.0), None));
+    assert_eq!(speaker_names(&core), ["話者1"]);
+    let events = core.apply_delivery(heard("山田です", (1.0, 2.0), Some("山田")));
+    assert_eq!(speaker_names(&core), ["山田", "山田"]);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CoreEvent::DocumentPatch { patch } if patch.speakers.as_ref().is_some_and(|s| s[0].name == "山田")
+    )));
+
+    // 利用者が付けた名前は替えない。
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    core.apply_delivery(heard("はい", (0.0, 1.0), None));
+    let speaker_id = Id16(core.speakers()[0].id.to_string());
+    let rename = Command::RenameSpeaker {
+        speaker_id,
+        name: "司会".into(),
+    };
+    assert_eq!(core.execute(&rename).0, CommandResult::Accepted);
+    core.apply_delivery(heard("山田です", (1.0, 2.0), Some("山田")));
+    assert_eq!(speaker_names(&core), ["司会", "司会"]);
+}
+
 /// 付け直しはまとまりの最後で 1 回の Undo 単位として反映し、使われなくなった話者も外す。
 #[test]
 fn relabels_fix_speakers_as_one_undo_step() {

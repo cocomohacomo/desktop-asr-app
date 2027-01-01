@@ -304,6 +304,18 @@ impl Core {
         self.speakers.push(speaker);
     }
 
+    /// 認識が付けた名前 `from` のままなら `to` に替える。
+    pub(crate) fn replace_speaker_name(&mut self, id: SpeakerId, from: &str, to: &str) {
+        if let Some(speaker) = self
+            .speakers
+            .iter_mut()
+            .find(|s| s.id == id && s.name == from)
+        {
+            to.clone_into(&mut speaker.name);
+            self.mark_changed();
+        }
+    }
+
     /// 文書を差し替えて新しく始める（Undo 履歴・過去の版は捨てる）。版は進める。
     pub(crate) fn reset(
         &mut self,
