@@ -185,13 +185,20 @@ export function MainEditor({
   const caretTime = useCaretTime(backend, session.document);
   // 認識設定と情報は設定のパネルにまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 次に開く設定を、詳細設定から始める（知らせ・メニューの並びから開いたとき）。 */
+  const [settingsDetail, setSettingsDetail] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
   useEffect(() => {
-    if (asrSettingsRequest) setSettingsOpen(true);
+    if (!asrSettingsRequest) return;
+    setSettingsDetail(true);
+    setSettingsOpen(true);
   }, [asrSettingsRequest]);
   const runNoticeAction = (action: NoticeAction) => {
     if (action === "saveAs") onSaveAs();
-    else if (action === "openAsrSettings") setSettingsOpen(true);
+    else if (action === "openAsrSettings") {
+      setSettingsDetail(true);
+      setSettingsOpen(true);
+    }
     else onOpenLibraries("settings");
   };
   /** 本文で選んだ発話（段落頭の名前で選ぶ。操作は段階 7 でショートカットへ）。 */
@@ -1125,6 +1132,7 @@ export function MainEditor({
         find.openFindList();
         return;
       case "openSettings":
+        setSettingsDetail(false);
         setSettingsOpen((v) => !v);
         return;
       case "shortcutList":
@@ -1269,6 +1277,7 @@ export function MainEditor({
   /** 右クリックから、メニューの割り付けを変える所を開く。 */
   const customizeMenus = () => {
     openDisplaySection();
+    setSettingsDetail(true);
     setSettingsOpen(true);
     window.setTimeout(() =>
       window.document.querySelector("[data-menu-editor]")?.scrollIntoView({ block: "center" }),
@@ -1792,6 +1801,7 @@ export function MainEditor({
         {settingsOpen && (
           <SettingsPanel onClose={() => setSettingsOpen(false)}>
             <AsrSettingsPane
+              initialDetail={settingsDetail}
               projectName={session.project?.name ?? null}
               settings={session.asrSettings}
               features={session.features}

@@ -231,3 +231,65 @@
     display: none;
   }
 }
+
+/* 小さく出すとき（ホームのカード）: 切り替えは幅いっぱい、音の有無は枠の無い 1 行ずつ */
+.compact .segmented {
+  display: flex;
+  align-self: stretch;
+}
+
+.compact .segment {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0 4px;
+}
+
+.compact .segment svg {
+  display: none;
+}
+
+.lines {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lineList {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.lineName {
+  min-width: 3.5em;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.line .signal {
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.devices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, calc(100vw - 40px));
+  padding: 6px;
+}

@@ -81,7 +81,8 @@
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
-  font-size: var(--type-ui-size);
+  /* ボタンの大きさ（小・中・大）に合わせて 13・16・19px。 */
+  font-size: calc(var(--type-ui-size) + var(--icon-grow) * 3 / 8);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -158,19 +159,22 @@
 }
 
 .save {
+  /* ボタンの大きさに合わせて 12・14・16px（進み具合の表示も同じ）。 */
+  --save-size: calc(var(--type-meta-size) + var(--icon-grow) / 4);
+
   display: inline-flex;
   flex: 0 0 auto;
   padding: 0 8px;
   align-items: center;
-  gap: 4px;
-  font-size: var(--type-meta-size);
+  gap: calc(4px + var(--icon-grow) / 8);
+  font-size: var(--save-size);
   color: var(--text-secondary);
 }
 
 .dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: calc(7px + var(--icon-grow) / 8);
+  height: calc(7px + var(--icon-grow) / 8);
   border-radius: 50%;
   background: var(--state-success);
 }

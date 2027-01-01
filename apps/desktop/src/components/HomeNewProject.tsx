@@ -4,7 +4,7 @@ import type {
   CommandResult,
   InputDevicesView,
 } from "@desktop-asr/contract";
-import { FileAudio, FilePlus, Info, Layers, Mic, Upload, type LucideIcon } from "lucide-react";
+import { CalendarClock, FileAudio, Info, Mic, Upload, type LucideIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "../app/pathKinds.ts";
 import type { Backend } from "../backend/index.ts";
@@ -15,7 +15,6 @@ import styles from "./HomeScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 import { tr } from "../i18n.ts";
 
-/** 新規プロジェクトの作り方（ホームの 4 つのカード）。 */
 /** `media` は音声と動画のどちらも。 */
 export type MediaKind = "audio" | "video" | "media" | "batch";
 
@@ -33,7 +32,8 @@ export interface HomeNewProjectProps {
   /** 選んだファイルの確認中なら、その内容。 */
   pending: NewProjectImport | null;
   onStartRecording: () => void;
-  onNewProject: () => void;
+  /** 録音の予約（使えない環境では渡さない）。`when` は今の予約の説明（無ければ null）。 */
+  reservation?: { when: string | null; onOpen: () => void };
   onChooseMedia: (kind: MediaKind) => void;
   onDropPaths: (paths: string[]) => void;
   /** 本番（Tauri）は OS のドロップでパスが届くので、HTML のドロップは見た目だけにする。 */
@@ -105,13 +105,13 @@ function StartCard({
 const list = (items: readonly string[]) => items.map((e) => e.toUpperCase()).join(" / ");
 
 /**
- * ホームの「新規プロジェクト」: すぐ録音・ファイル 1 件・複数ファイル（バッチ）・空のプロジェクト。
- * 各カードに、作られるもの・保存先などの付属情報を並べる。ファイルはここへドロップしても始められる。
+ * ホームの「新規プロジェクト」: すぐ録音・録音の予約・ファイルから（1 件ならすぐ編集、複数ならバッチ）。
+ * 各カードの ⓘ に、作られるもの・保存先などを並べる。ファイルはここへドロップしても始められる。
  */
 export function HomeNewProject({
   pending,
   onStartRecording,
-  onNewProject,
+  reservation,
   onChooseMedia,
   onDropPaths,
   nativeDrop,
@@ -153,7 +153,7 @@ export function HomeNewProject({
           {tr("homeNewProject.text2")}
         </span>
       </div>
-      <div className={styles.starts}>
+      <div className={styles.squares}>
         <StartCard
           icon={Mic}
           title={tr("homeNewProject.title")}
@@ -166,56 +166,49 @@ export function HomeNewProject({
           ]}
         >
           {onCommand && (
-            <RecordingSourcePicker inputDevices={inputDevices} onCommand={onCommand} backend={backend} />
+            <RecordingSourcePicker
+              compact
+              inputDevices={inputDevices}
+              onCommand={onCommand}
+              backend={backend}
+            />
           )}
-          <Button className={ws.cardAction} variant="primary" onClick={onStartRecording}>
+          <Button className={styles.startAction} variant="primary" onClick={onStartRecording}>
             {tr("homeNewProject.text3")}
           </Button>
         </StartCard>
+        {reservation && (
+          <StartCard
+            icon={CalendarClock}
+            title={tr("common.reserveRecording")}
+            lead={tr("homeNewProject.reserveLead")}
+            notes={[
+              tr("homeNewProject.reserveNotes"),
+              tr("homeNewProject.reserveNotes2"),
+              tr("homeNewProject.reserveNotes3"),
+            ]}
+          >
+            {reservation.when && <p className={styles.reserved}>{reservation.when}</p>}
+            <Button className={styles.startAction} onClick={reservation.onOpen}>
+              {reservation.when ? tr("homeNewProject.reserveChange") : tr("homeNewProject.reserveOpen")}
+            </Button>
+          </StartCard>
+        )}
         <StartCard
           icon={FileAudio}
           title={tr("homeNewProject.title2")}
           lead={tr("homeNewProject.lead2")}
           notes={[
             tr("homeNewProject.notes5"),
+            tr("homeNewProject.notes9"),
+            tr("homeNewProject.notes12"),
             tr("homeNewProject.notes6", { list: list(AUDIO_EXTENSIONS) }),
             tr("homeNewProject.notes7", { list: list(VIDEO_EXTENSIONS) }),
             tr("homeNewProject.notes8"),
           ]}
         >
-          <div className={ws.cardActions}>
-            <Button onClick={() => onChooseMedia("video")}>{tr("homeNewProject.text4")}</Button>
-            <Button variant="primary" onClick={() => onChooseMedia("audio")}>
-              {tr("homeNewProject.text5")}
-            </Button>
-          </div>
-        </StartCard>
-        <StartCard
-          icon={Layers}
-          title={tr("homeNewProject.title3")}
-          lead={tr("homeNewProject.lead3")}
-          notes={[
-            tr("homeNewProject.notes9"),
-            tr("homeNewProject.notes10"),
-            tr("homeNewProject.notes11"),
-            tr("homeNewProject.notes12"),
-          ]}
-        >
-          <Button className={ws.cardAction} onClick={() => onChooseMedia("batch")}>
+          <Button className={styles.startAction} onClick={() => onChooseMedia("media")}>
             {tr("homeNewProject.text6")}
-          </Button>
-        </StartCard>
-        <StartCard
-          icon={FilePlus}
-          title={tr("homeNewProject.title4")}
-          lead={tr("homeNewProject.lead4")}
-          notes={[
-            tr("homeNewProject.notes13"),
-            tr("homeNewProject.notes14"),
-          ]}
-        >
-          <Button className={ws.cardAction} onClick={onNewProject}>
-            {tr("homeNewProject.text7")}
           </Button>
         </StartCard>
       </div>

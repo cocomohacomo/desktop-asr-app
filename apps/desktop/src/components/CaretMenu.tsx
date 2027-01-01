@@ -22,7 +22,7 @@ export function CaretMenu({ x, y, label, onClose, children }: CaretMenuProps) {
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el) return undefined;
     const rect = el.getBoundingClientRect();
     const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
     const below = y + 4;
@@ -31,6 +31,13 @@ export function CaretMenu({ x, y, label, onClose, children }: CaretMenuProps) {
         ? Math.max(8, y - rect.height - 24)
         : below;
     setPlace({ left, top });
+    // 絞り込みで一覧が伸びて下へはみ出したら、その分だけ上へ寄せる。
+    const observer = new ResizeObserver(() => {
+      const over = el.getBoundingClientRect().bottom - (window.innerHeight - 8);
+      if (over > 0) setPlace((was) => ({ ...was, top: Math.max(8, was.top - over) }));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [x, y]);
 
   useEffect(() => {

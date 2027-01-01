@@ -6,7 +6,7 @@
   flex-direction: column;
   gap: 6px;
   width: min(340px, calc(100vw - 16px));
-  max-height: min(72vh, 560px);
+  max-height: min(calc(100vh - 16px), 640px);
   padding: 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -131,4 +131,32 @@
   margin: 0;
   font-size: var(--type-meta-size);
   color: var(--text-muted);
+}
+
+/* 横に開く一覧の前を少し空ける。 */
+.groupStart {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.arrow {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+/* 「▶」で横に開く一覧 */
+.flyout {
+  position: fixed;
+  z-index: 41;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
 }

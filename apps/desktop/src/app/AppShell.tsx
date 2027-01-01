@@ -45,7 +45,7 @@ import { useWindowStatus } from "./useWindowStatus.ts";
 import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
 import { ReservationChip } from "../components/ReservationChip.tsx";
 import { ReservationDialog } from "../components/ReservationDialog.tsx";
-import { formatWhen, rescueName, saveSettled } from "./reservation.ts";
+import { describeReservation, formatWhen, rescueName, saveSettled } from "./reservation.ts";
 import { useReservation } from "./useReservation.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
 import { PASSPHRASE_MIN } from "./limits.ts";
@@ -749,7 +749,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                   }
                 : null,
             onStartRecording: startRecording,
-            onNewProject: newProject,
+            ...(canReserve
+              ? {
+                  reservation: {
+                    when:
+                      reservation && !reservation.started
+                        ? describeReservation(reservation, Date.now())
+                        : null,
+                    onOpen: () => setReserveOpen(true),
+                  },
+                }
+              : {}),
             onChooseMedia: chooseMedia,
             onDropPaths: (paths) => {
               if (paths.length > 0) void acceptMedia(paths);

@@ -49,7 +49,7 @@ export interface HomeScreenProps {
   onCommand: (command: Command) => Promise<CommandResult>;
   onOpenProject: () => void;
   onOpenRecent: (path: string) => void;
-  /** 新規プロジェクトの 4 つの入口と、選んだファイルの確認。 */
+  /** 新規プロジェクトの入口と、選んだファイルの確認。 */
   newProject: Omit<HomeNewProjectProps, "onCommand">;
   /** 編集中のプロジェクト（無ければ null）。未保存なら「未保存・復旧」に出す。 */
   editing: { name: string; dirty: boolean } | null;
@@ -75,7 +75,7 @@ const STATE_BADGE: Record<
 };
 
 /**
- * APP-08 Home: 「新規プロジェクト」（録音・ファイル 1 件・複数ファイル・空）と
+ * APP-08 Home: 「新規プロジェクト」（録音・録音の予約・ファイル）と
  * 「プロジェクトを開く」（編集中・復旧・残った保存・最近開いたプロジェクト）。
  * 旧「音声を取り込む」画面はここへ統合した。
  */

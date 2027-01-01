@@ -131,6 +131,8 @@ export interface AsrSettingsPaneProps {
   onOpenLibrary?: (tab: "voiceprints" | "dictionaries") => void;
   /** 編集中のプロジェクトの名前（「〇〇のみ」の分類の見出し）。 */
   projectName?: string | null;
+  /** 初めから詳細設定（すべての項目）を出す。無ければ基本設定だけ。 */
+  initialDetail?: boolean;
 }
 
 /** 機能の状態。使えるときは何も出さない。 */
@@ -199,6 +201,7 @@ const SCOPE_DESC: Record<SettingScope, string> = {
 function ScopeHeading({ scope }: { scope: SettingScope }) {
   const view = useContext(PageView);
   const projectName = useContext(ProjectNameContext);
+  if (!view.detail) return null;
   if (view.page && view.category !== "all") return null;
   const title = scopeTitle(scope, projectName);
   return (
@@ -222,8 +225,11 @@ function Row({
   control,
   below,
   testId,
+  basic = false,
 }: {
   label: string;
+  /** 基本設定にも出す（無ければ詳細設定だけ）。 */
+  basic?: boolean;
   /** ラベルを結びつける操作の id。 */
   htmlFor?: string;
   /** ラベルの横の i（状態・注意など）。 */
@@ -235,6 +241,8 @@ function Row({
   below?: ReactNode;
   testId?: string;
 }) {
+  const view = useContext(PageView);
+  if (!view.detail && !basic) return null;
   return (
     <div className={styles.row} data-testid={testId}>
       <div className={styles.rowText}>
@@ -272,6 +280,9 @@ function Group({
   appliesTo?: string[];
   children: ReactNode;
 }) {
+  const view = useContext(PageView);
+  // 基本設定は項目が少ないので、まとまりの見出しを出さない。
+  if (!view.detail) return children;
   return (
     <div className={styles.group} role="group" aria-label={title}>
       <h3 className={styles.groupTitle}>{title}</h3>
@@ -358,6 +369,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
       <Section category="display" defaultOpen>
         <Group title={tr("asrSettingsPane.prefSectionsTitle")}>
         <Row
+          basic
           label={tr("asrSettingsPane.themeModeLabel")}
           htmlFor="theme-mode"
           desc={tr("asrSettingsPane.themeModeDesc")}
@@ -405,6 +417,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
+          basic
           label={tr("asrSettingsPane.bodySizeLabel")}
           htmlFor="body-size"
           desc={tr("asrSettingsPane.bodySizeDesc", { size: DEFAULT_UI_PREFS.bodySize })}
@@ -428,6 +441,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
+          basic
           label={tr("asrSettingsPane.buttonSizeLabel")}
           htmlFor="button-size"
           desc={tr("asrSettingsPane.buttonSizeDesc")}
@@ -881,6 +895,17 @@ const CATEGORIES: {
   { key: "about", title: tr("asrSettingsPane.aboutTitle"), icon: Info },
 ];
 
+/** 基本設定に出す分類（中の項目は `basic` を付けたものだけ）。残りは詳細設定で出す。 */
+const BASIC_CATEGORIES: readonly Category[] = [
+  "display",
+  "input",
+  "recognition",
+  "speakers",
+  "save",
+  "help",
+  "about",
+];
+
 const CATEGORY_KEY = "desktop-asr.settingsCategory";
 function loadCategory(): Category {
   const raw = loadPref(CATEGORY_KEY);
@@ -890,10 +915,39 @@ function loadCategory(): Category {
 }
 
 /** 画面いっぱいの設定（ワークスペース）では節を開閉しないカードにし、選んだ分類だけ出す。 */
-const PageView = createContext<{ page: boolean; category: Category }>({
+const PageView = createContext<{
+  page: boolean;
+  category: Category;
+  /** 詳細設定（すべての項目）を出している。 */
+  detail: boolean;
+  /** 基本設定に出す分類。 */
+  basics: readonly Category[];
+}>({
   page: false,
   category: "all",
+  detail: true,
+  basics: BASIC_CATEGORIES,
 });
+
+/** 基本設定と詳細設定の切り替え。 */
+function DetailSwitch({ detail, onChange }: { detail: boolean; onChange: (detail: boolean) => void }) {
+  return (
+    <div className={styles.levels} role="radiogroup" aria-label={tr("asrSettingsPane.levelLabel")}>
+      {[false, true].map((value) => (
+        <button
+          key={String(value)}
+          type="button"
+          role="radio"
+          aria-checked={detail === value}
+          className={[styles.level, detail === value ? styles.levelOn : ""].join(" ")}
+          onClick={() => onChange(value)}
+        >
+          {value ? tr("asrSettingsPane.levelDetail") : tr("asrSettingsPane.levelBasic")}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** 歯車のパネルで節を開いているか（この PC に覚える。無ければ既定）。 */
 const SECTION_OPEN_KEY = "desktop-asr.settingsSections";
@@ -934,12 +988,24 @@ function Section({
   const view = useContext(PageView);
   const { title, icon: Icon, scope } = CATEGORIES.find((c) => c.key === category)!;
   const projectName = useContext(ProjectNameContext);
-  const [open, setOpenState] = useState(() => loadSectionOpen(title, defaultOpen));
+  // 基本設定は短いので、初めから開いておく（入力はマイクを使い始めるので、開いてから）。
+  const openKey = view.detail ? title : `basic:${title}`;
+  const [open, setOpenState] = useState(() =>
+    loadSectionOpen(
+      openKey,
+      view.detail ? defaultOpen : !["input", "help", "about"].includes(category),
+    ),
+  );
   const setOpen = (next: boolean) => {
     setOpenState(next);
-    saveSectionOpen(title, next);
+    saveSectionOpen(openKey, next);
   };
+  if (!view.detail && !view.basics.includes(category)) return null;
   if (view.page) {
+    // 説明の長い 2 つは、分類を選んだときだけ出す。
+    if (!view.detail && view.category === "all" && (category === "help" || category === "about")) {
+      return null;
+    }
     if (view.category !== "all" && view.category !== category) return null;
     return (
       <section className={styles.card} aria-label={title} id={`settings-${category}`}>
@@ -988,14 +1054,19 @@ function CategoryNav({
   hasAbout: boolean;
 }) {
   const projectName = useContext(ProjectNameContext);
+  const { detail, basics } = useContext(PageView);
   return (
     <nav className={styles.catNav} aria-label={tr("asrSettingsPane.categoryNavLabel")}>
       <ul className={styles.catList}>
-        {CATEGORIES.filter((c) => c.key !== "about" || hasAbout).map(
+        {CATEGORIES.filter(
+          (c) =>
+            (c.key !== "about" || hasAbout) &&
+            (detail || c.key === "all" || basics.includes(c.key)),
+        ).map(
           ({ key, title, icon: Icon, scope }, index, list) => {
             const prev = list[index - 1];
             const group =
-              scope && prev?.scope !== scope ? scopeTitle(scope, projectName) : null;
+              detail && scope && prev?.scope !== scope ? scopeTitle(scope, projectName) : null;
             const tail = !scope && key !== "all";
             return (
               <Fragment key={key}>
@@ -1067,13 +1138,28 @@ export function AsrSettingsPane({
   appDbBackups,
   askPath,
   page = false,
+  initialDetail = false,
 }: AsrSettingsPaneProps) {
   const zoomKeys = useShortcutKeys("zoomIn", "zoomOut");
   const closeHint = tr("asrSettingsPane.closeHint");
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
   const [category, setCategoryState] = useState<Category>(loadCategory);
   const hasAbout = Boolean(backend?.appInfo);
-  const shownCategory = category === "about" && !hasAbout ? "all" : category;
+  const [detail, setDetail] = useState(initialDetail);
+  const engineRows = settings ? engineDetails(status, settings, features, voiceprints) : [];
+  const overridden =
+    settings != null &&
+    [settings.projectEnglish, settings.projectNormalize, settings.projectSpeakers].some((v) => v != null);
+  // この文書だけの値を変えてある・設定の反映に失敗した・メモリが足りないときは、基本設定にも出す。
+  const basics = [
+    ...BASIC_CATEGORIES,
+    ...(overridden ? (["project"] as const) : []),
+    ...(settings?.engine.kind === "failed" || (status?.limitedByMemory.length ?? 0) > 0
+      ? (["engine"] as const)
+      : []),
+  ];
+  const shownCategory =
+    (category === "about" && !hasAbout) || (!detail && !basics.includes(category)) ? "all" : category;
   const setCategory = (next: Category) => {
     setCategoryState(next);
     savePref(CATEGORY_KEY, next);
@@ -1100,21 +1186,27 @@ export function AsrSettingsPane({
 
   const frame = (content: ReactNode) => (
     <ProjectNameContext.Provider value={projectName}>
-    <PageView.Provider value={{ page, category: shownCategory }}>
+    <PageView.Provider value={{ page, category: shownCategory, detail, basics }}>
       <aside className={paneClass} aria-label={tr("common.settings")}>
         {page ? (
           <div className={styles.split}>
-            <CategoryNav
-              active={shownCategory}
-              onSelect={setCategory}
-              hasAbout={hasAbout}
-            />
-            <div className={styles.content}>{content}</div>
+            <div className={styles.catSide}>
+              <DetailSwitch detail={detail} onChange={setDetail} />
+              <CategoryNav
+                active={shownCategory}
+                onSelect={setCategory}
+                hasAbout={hasAbout}
+              />
+            </div>
+            <div key={String(detail)} className={styles.content}>{content}</div>
           </div>
         ) : (
           <>
             {header}
-            <div className={styles.body}>{content}</div>
+            <div className={styles.levelBar}>
+              <DetailSwitch detail={detail} onChange={setDetail} />
+            </div>
+            <div key={String(detail)} className={styles.body}>{content}</div>
           </>
         )}
       </aside>
@@ -1187,6 +1279,7 @@ export function AsrSettingsPane({
       )}
       {showSpeakers != null && onShowSpeakers && (
         <Row
+          basic
           label={tr("asrSettingsPane.displayRowsLabel2")}
           desc={tr("asrSettingsPane.displayRowsDesc2")}
           control={
@@ -1391,6 +1484,8 @@ export function AsrSettingsPane({
     const warned = Boolean(disabledReason) || featureWarns(features, feature);
     return (
       <Row
+        // この文書だけの値は共通の値より優先するので、変えてあれば基本設定にも出す。
+        basic={project != null}
         label={label}
         tip={
           note && (
@@ -1434,6 +1529,7 @@ export function AsrSettingsPane({
     value: boolean,
   ) => (
     <Row
+      basic
       label={tr("asrSettingsPane.appToggleLabel", { label })}
       desc={
         key === "normalize"
@@ -1453,12 +1549,6 @@ export function AsrSettingsPane({
     />
   );
 
-  const engineRows = engineDetails(
-    status ?? null,
-    settings,
-    features,
-    voiceprints,
-  );
   const activeProfiles = (voiceprints?.profiles ?? []).filter((p) => p.active);
   const knownIds = settings.knownSpeakers?.map((s) => s.id) ?? null;
   const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
@@ -1695,6 +1785,7 @@ export function AsrSettingsPane({
             }
           />
           <Row
+            basic
             label={tr("asrSettingsPane.primaryLanguageLabel")}
             htmlFor="primary-language"
             desc={tr("asrSettingsPane.primaryLanguageDesc")}
@@ -1743,6 +1834,7 @@ export function AsrSettingsPane({
         <Group title={tr("asrSettingsPane.title")}>
           {appToggle("speakers", tr("common.speakerIdentification"), settings.speakers)}
           <Row
+            basic
             label={tr("asrSettingsPane.hotwordsLabel")}
             htmlFor="hotwords"
             desc={tr("asrSettingsPane.hotwordsDesc")}
@@ -1870,6 +1962,7 @@ function SaveSettings({
   return (
     <>
       <Row
+        basic
         label={tr("asrSettingsPane.autosaveMinutesLabel")}
         htmlFor="autosave-minutes"
         desc={tr("asrSettingsPane.autosaveMinutesDesc")}

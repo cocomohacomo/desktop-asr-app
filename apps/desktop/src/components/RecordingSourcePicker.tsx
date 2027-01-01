@@ -3,12 +3,13 @@ import type {
   CommandResult,
   InputDevicesView,
 } from "@desktop-asr/contract";
-import { Mic, MonitorSpeaker, RefreshCw, Users } from "lucide-react";
+import { Mic, MonitorSpeaker, RefreshCw, SlidersHorizontal, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { hasSignal, signalState, type SignalState } from "../app/inputLevel.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
+import { PopoverButton } from "./PopoverButton.tsx";
 import styles from "./RecordingSourcePicker.module.css";
 import { tr } from "../i18n.ts";
 
@@ -38,6 +39,8 @@ export interface RecordingSourcePickerProps {
   backend?: Backend;
   /** 拒否されたときの知らせ（無ければ自分で出す）。 */
   onResult?: (result: CommandResult) => void;
+  /** 小さく出す（ホームのカード）。切り替えと音の有無だけを並べ、機器の選択はボタンの中にしまう。 */
+  compact?: boolean;
 }
 
 /** 今の録音の音源（選択が無ければ、PC の音を取れる環境では Web会議、取れなければ既定のマイク）。 */
@@ -65,6 +68,7 @@ export function RecordingSourcePicker({
   onCommand,
   backend,
   onResult,
+  compact = false,
 }: RecordingSourcePickerProps) {
   const [error, setError] = useState<string | null>(null);
   const report = (result: CommandResult) => {
@@ -142,10 +146,40 @@ export function RecordingSourcePicker({
     />
   );
 
-  return (
-    <div className={styles.picker}>
-      <div className={styles.top}>
-      <div className={styles.segmented} role="radiogroup" aria-label={tr("recordingSourcePicker.label")}>
+  const selectedName =
+    kind === "mic" && (selected === null || selected === MIC_DEFAULT)
+      ? defaultMic?.name
+      : devices.find((d) => d.id === selected)?.name;
+  const missing = Boolean(inputDevices?.selectedMissing);
+  const meetingName = (id: string, list: typeof devices, fallback: string) =>
+    id === "" ? fallback : (list.find((d) => d.id === id || d.id === `${LOOPBACK}${id}`)?.name ?? null);
+  /** 小さく出すときの、音が入っているかの行。 */
+  const lines: { kind: "mic" | "loopback"; label: string; device: string | null; channel?: number }[] =
+    kind === "meeting"
+      ? [
+          {
+            kind: "mic",
+            label: tr("recordingSourcePicker.selfLine"),
+            device: meetingName(parts.mic, mics, defaultMic?.name ?? ""),
+            channel: 0,
+          },
+          {
+            kind: "loopback",
+            label: tr("recordingSourcePicker.otherLine"),
+            device: meetingName(parts.output, outputs, tr("recordingSourcePicker.text6")),
+            channel: 1,
+          },
+        ]
+      : [
+          {
+            kind,
+            label: kind === "mic" ? tr("common.microphone") : tr("common.pcAudio"),
+            device: missing ? null : (selectedName ?? ""),
+          },
+        ];
+
+  const choices = (
+    <div className={styles.segmented} role="radiogroup" aria-label={tr("recordingSourcePicker.label")}>
         <button
           type="button"
           role="radio"
@@ -182,12 +216,11 @@ export function RecordingSourcePicker({
           <MonitorSpeaker size={15} aria-hidden="true" />
           {tr("common.pcAudio")}
         </button>
-      </div>
-      {metering && backend && kind !== "meeting" && (
-        <SignalIndicator key={kind} backend={backend} kind={kind} />
-      )}
-      </div>
-
+    </div>
+  );
+  const meter = !compact && metering;
+  const deviceRows = (
+    <>
       {kind === "meeting" ? (
         <>
           <div className={styles.row}>
@@ -209,7 +242,7 @@ export function RecordingSourcePicker({
                 {micOptions}
               </select>
             </label>
-            {metering && backend && <SignalIndicator backend={backend} kind="mic" channel={0} />}
+            {meter && backend && <SignalIndicator backend={backend} kind="mic" channel={0} />}
           </div>
           <div className={styles.row}>
             <label className={styles.part}>
@@ -237,7 +270,7 @@ export function RecordingSourcePicker({
                   ))}
               </select>
             </label>
-            {metering && backend && (
+            {meter && backend && (
               <SignalIndicator backend={backend} kind="loopback" channel={1} />
             )}
           </div>
@@ -285,11 +318,67 @@ export function RecordingSourcePicker({
       {kind === "loopback" && (
         <p className={styles.hint}>{loopbackHint}。</p>
       )}
-      {error && !onResult && (
-        <p className={styles.error} role="alert">
-          {error}
-        </p>
-      )}
+    </>
+  );
+  const problem = error && !onResult && (
+    <p className={styles.error} role="alert">
+      {error}
+    </p>
+  );
+
+  if (compact) {
+    return (
+      <div className={`${styles.picker} ${styles.compact}`}>
+        {choices}
+        <div className={styles.lines}>
+          <ul className={styles.lineList}>
+            {lines.map((line) => (
+              <li
+                key={`${kind}-${line.kind}`}
+                className={styles.line}
+                title={line.device ?? tr("recordingSourcePicker.missing")}
+              >
+                <span className={styles.lineName}>{line.label}</span>
+                {line.device === null ? (
+                  <span className={styles.error} role="alert">
+                    {tr("recordingSourcePicker.missing")}
+                  </span>
+                ) : (
+                  metering &&
+                  backend && (
+                    <SignalIndicator backend={backend} kind={line.kind} channel={line.channel} />
+                  )
+                )}
+              </li>
+            ))}
+          </ul>
+          <PopoverButton
+            icon={SlidersHorizontal}
+            label={tr("recordingSourcePicker.chooseDevice")}
+            disabled={disabled}
+          >
+            {() => <div className={styles.devices}>{deviceRows}</div>}
+          </PopoverButton>
+        </div>
+        {inputDevices?.error && (
+          <p className={styles.error} role="alert">
+            {tr("inputDevicePanel.text", { error: inputDevices.error })}
+          </p>
+        )}
+        {problem}
+      </div>
+    );
+  }
+  return (
+    <div className={styles.picker}>
+      <div className={styles.top}>
+        {choices}
+        {metering && backend && kind !== "meeting" && (
+          <SignalIndicator key={kind} backend={backend} kind={kind} />
+        )}
+      </div>
+      {deviceRows}
+      {problem}
     </div>
   );
 }

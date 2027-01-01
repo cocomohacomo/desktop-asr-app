@@ -26,8 +26,8 @@ const SAVE_LABEL: Record<HeaderSaveState, string> = {
   failed: tr("quickMenu.saveLabelFailed"),
 };
 
-/** ボタンの名前を出したままにするとき、文書名に残す幅（px）。 */
-const NAME_WIDTH = 160;
+/** ボタンの名前を出したままにするとき、文書名に残す幅（文字の大きさの何倍か）。 */
+const NAME_EMS = 12;
 
 export interface QuickMenuProps {
   projectName: string;
@@ -85,7 +85,7 @@ export function QuickMenu(props: QuickMenuProps) {
             "tight" in header.dataset ||
             !name ||
             name.scrollWidth <= name.clientWidth ||
-            name.clientWidth >= NAME_WIDTH
+            name.clientWidth >= NAME_EMS * parseFloat(getComputedStyle(name).fontSize)
           );
         },
         setText: (shown) => {

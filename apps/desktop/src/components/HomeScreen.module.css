@@ -395,6 +395,48 @@
   }
 }
 
+/* 新規の入口は、正方形に近いカードにする。中身が収まらなければ縦に伸びる。 */
+.squares {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr));
+  gap: 12px;
+  /* 1 枚 300px まで（3 枚と間）。 */
+  max-width: 924px;
+}
+
+.squares .start {
+  box-sizing: border-box;
+  /* 幅は列に合わせる（無いと、最小の高さが幅にも効いて隣に重なる）。 */
+  width: 100%;
+  aspect-ratio: 1;
+  /* 狭い窓でも、3 枚の高さをそろえる。 */
+  min-height: 256px;
+}
+
+.squares .startHead {
+  gap: 4px;
+  margin-right: -6px;
+}
+
+.squares h3 {
+  gap: 6px;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.startAction {
+  align-self: stretch;
+  min-height: 40px;
+  margin-top: auto;
+  font-weight: 600;
+}
+
+.reserved {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .start {
   gap: 10px;
   padding: 20px 18px;

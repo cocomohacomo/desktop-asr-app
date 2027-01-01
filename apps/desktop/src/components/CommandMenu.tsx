@@ -1,5 +1,5 @@
 import type { DocumentView, LoopMode } from "@desktop-asr/contract";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import { areAdjacent } from "../app/paragraphJoin.ts";
 import { halfWidthDigits } from "../app/speakerRename.ts";
@@ -159,12 +159,41 @@ function bestMatch(items: readonly Item[], query: string): number {
   return at;
 }
 
+/** 絞り込んでいないときに「▶」の中へまとめる項目（それ以外は最初の一覧にそのまま出す）。 */
+const GROUP_OF: Record<string, string> = {
+  rename: tr("common.speaker"),
+  manage: tr("common.speaker"),
+  show: tr("common.speaker"),
+  voiceprint: tr("common.speaker"),
+  merge: tr("commandMenu.moreRecognize"),
+  rerecognize: tr("commandMenu.moreRecognize"),
+  "rerecognize-chunks": tr("commandMenu.moreRecognize"),
+  "cancel-rerecognize": tr("commandMenu.moreRecognize"),
+  proofread: tr("commandMenu.moreReview"),
+  note: tr("commandMenu.moreReview"),
+  history: tr("commandMenu.moreReview"),
+  "history-all": tr("commandMenu.moreReview"),
+  trimBefore: tr("commandMenu.trimSection"),
+  trimAfter: tr("commandMenu.trimSection"),
+  cancelTrim: tr("commandMenu.trimSection"),
+  "copy-speakers": tr("commandMenu.moreOutput"),
+  "copy-all": tr("commandMenu.moreOutput"),
+  export: tr("commandMenu.moreOutput"),
+};
+
+/** 最初の一覧にそのまま並べる提案の数（多ければ「▶」の中へ）。 */
+const INLINE_SUGGESTIONS = 3;
+
+/** ほかの「▶」へ移るまでの間（ms）。斜めに動かして隣の行を横切っても、開いた一覧を替えない。 */
+const SWITCH_DELAY = 180;
+
 /** 一度に出す提案の数。 */
 const MAX_SUGGESTIONS = 6;
 
 /**
  * コマンドメニュー（Ctrl+Space, v3.0 §5）。キャレットの位置に出す。
- * 提案・話者・発話の操作・再生を 1 つの一覧にまとめ、打って絞り込み、↑↓ と Enter で実行する。
+ * 提案・編集・再生はそのまま並べ、ほかは種類ごとにまとめて「▶」で横に開く（スクロールさせない）。
+ * 打つと、中にしまったものも含めて 1 つの一覧に絞り込む。↑↓ で選び、→ で開き、Enter で実行する。
  * 一覧に無い名前を打つと、新しい話者にして割り当てる。
  */
 export function CommandMenu(props: CommandMenuProps) {
@@ -173,6 +202,11 @@ export function CommandMenu(props: CommandMenuProps) {
   /** ↑↓・マウスで選んだ位置（null は絞り込みに合う項目）。 */
   const [active, setActive] = useState<number | null>(null);
   const query = filter.trim().toLowerCase();
+  /** 横に開いている「▶」（名前）と、その中で選んだ位置（null は、開いただけで中へは入っていない）。 */
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [inner, setInner] = useState<number | null>(null);
+  const switching = useRef(0);
+  useEffect(() => () => window.clearTimeout(switching.current), []);
   const colors = useMemo(() => speakerColorIndex(document.speakers), [document.speakers]);
 
   const ids = new Set(segmentIds);
@@ -507,16 +541,68 @@ export function CommandMenu(props: CommandMenuProps) {
   const shown = items.filter(
     (item) => query === "" || item.text.toLowerCase().includes(query) || item.key === "sp-create",
   );
-  const selectable = shown.filter((item) => !item.disabled);
+  const suggestions = items.filter((item) => item.key.startsWith("sg-")).length;
+  const groupOf = (item: Item): string | null => {
+    if (query !== "") return null;
+    if (item.key.startsWith("sg-")) return suggestions > INLINE_SUGGESTIONS ? item.section : null;
+    if (item.key.startsWith("sp-")) return item.section;
+    if (item.key.startsWith("edit-")) return props.pointer ? null : item.section;
+    return GROUP_OF[item.key] ?? null;
+  };
+  // 最初の一覧: そのまま出すものの後に、「▶」を項目の並びの順に置く。
+  const groups = new Map<string, Item[]>();
+  for (const item of shown) {
+    const group = groupOf(item);
+    if (group) groups.set(group, [...(groups.get(group) ?? []), item]);
+  }
+  const top: Row[] = [
+    ...shown.filter((item) => !groupOf(item)).map((item): Row => ({ key: item.key, item })),
+    ...[...groups].map(([name, children]): Row => ({ key: `group-${name}`, group: name, children })),
+  ];
+  const selectable = top.filter((row) => row.group !== undefined || !row.item.disabled);
   // 絞り込み中は、打った語にいちばん合う項目を最初に選ぶ（見出しの並びは変えない）。
-  const best = query === "" ? 0 : bestMatch(selectable, query);
-  const activeItem =
-    selectable[Math.min(active ?? best, Math.max(0, selectable.length - 1))];
+  const best =
+    query === "" ? 0 : bestMatch(selectable.flatMap((row) => (row.item ? [row.item] : [])), query);
+  const activeRow = selectable[Math.min(active ?? best, Math.max(0, selectable.length - 1))];
+  const openItems = (openGroup !== null && groups.get(openGroup)) || null;
+  const innerItems = openItems?.filter((item) => !item.disabled) ?? [];
+  const innerItem =
+    openItems && inner !== null ? innerItems[Math.min(inner, innerItems.length - 1)] : undefined;
+  const activeItem = innerItem ?? activeRow?.item;
 
   const step = (delta: number) => {
+    if (innerItem) {
+      const at = innerItems.indexOf(innerItem);
+      setInner((at + delta + innerItems.length) % innerItems.length);
+      return;
+    }
     if (selectable.length === 0) return;
-    const at = activeItem ? selectable.indexOf(activeItem) : 0;
+    setOpenGroup(null);
+    const at = activeRow ? selectable.indexOf(activeRow) : 0;
     setActive((at + delta + selectable.length) % selectable.length);
+  };
+  const close = () => {
+    setOpenGroup(null);
+    setInner(null);
+  };
+  /** キーで「▶」を開き、中の最初の項目へ移る。 */
+  const enter = (group: string) => {
+    window.clearTimeout(switching.current);
+    setOpenGroup(group);
+    setInner(0);
+  };
+  /** マウスを載せた行を選ぶ。「▶」なら横に開き、ほかの行なら閉じる。 */
+  const hover = (row: Row) => {
+    window.clearTimeout(switching.current);
+    const go = () => {
+      const at = selectable.indexOf(row);
+      if (at >= 0) setActive(at);
+      setOpenGroup(row.group ?? null);
+      setInner(null);
+    };
+    if (openGroup !== null && openGroup !== row.group) {
+      switching.current = window.setTimeout(go, SWITCH_DELAY);
+    } else if (openGroup === null) go();
   };
 
   let lastSection = "";
@@ -531,15 +617,25 @@ export function CommandMenu(props: CommandMenuProps) {
         onChange={(event) => {
           setFilter(event.target.value);
           setActive(null);
+          close();
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          const atEnd = event.currentTarget.selectionStart === filter.length;
+          if (openItems && (event.key === "Escape" || event.key === "ArrowLeft")) {
+            // 横に開いた一覧だけを閉じる。
+            event.preventDefault();
+            close();
+          } else if (activeRow?.group !== undefined && !innerItem && atEnd && event.key === "ArrowRight") {
+            event.preventDefault();
+            enter(activeRow.group);
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             step(event.key === "ArrowDown" ? 1 : -1);
           } else if (event.key === "Enter") {
             event.preventDefault();
-            activeItem?.run();
+            if (activeItem) activeItem.run();
+            else if (activeRow?.group !== undefined) enter(activeRow.group);
           } else if (event.key === "Delete" && filter === "" && activeItem?.dismiss) {
             event.preventDefault();
             activeItem.dismiss();
@@ -547,47 +643,150 @@ export function CommandMenu(props: CommandMenuProps) {
         }}
       />
       <div className={styles.list} role="listbox" aria-label={tr("common.actions")}>
-        {shown.map((item) => {
+        {top.map((row, index) => {
+          if (row.group !== undefined) {
+            const { group } = row;
+            const opened = openItems !== null && openGroup === group;
+            return (
+              <div
+                key={row.key}
+                role="presentation"
+                className={index > 0 && top[index - 1]?.item ? styles.groupStart : undefined}
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-haspopup="listbox"
+                  aria-expanded={opened}
+                  aria-selected={row === activeRow}
+                  data-active={row === activeRow}
+                  data-group={group}
+                  className={styles.item}
+                  // フォーカスは絞り込みの欄に残し、キーでも続けられるようにする。
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => hover(row)}
+                  onClick={() => {
+                    window.clearTimeout(switching.current);
+                    setActive(selectable.indexOf(row));
+                    setOpenGroup(group);
+                    setInner(null);
+                  }}
+                >
+                  <span className={styles.swatchSpace} aria-hidden="true" />
+                  <span className={styles.name}>{group}</span>
+                  <span className={styles.arrow} aria-hidden="true">
+                    ▶
+                  </span>
+                </button>
+              </div>
+            );
+          }
+          const { item } = row;
           const head = item.section !== lastSection ? item.section : null;
           lastSection = item.section;
-          const isActive = item === activeItem;
           return (
             <div key={item.key} role="presentation">
               {head && <div className={styles.sectionTitle}>{head}</div>}
-              <button
-                type="button"
-                role="option"
-                aria-selected={isActive}
-                aria-disabled={Boolean(item.disabled)}
-                data-active={isActive}
-                className={styles.item}
-                disabled={Boolean(item.disabled)}
-                title={item.disabled || NOTES[item.key]}
-                onMouseEnter={() => {
-                  const at = selectable.indexOf(item);
-                  if (at >= 0) setActive(at);
-                }}
-                onClick={item.run}
-              >
-                {item.swatch !== undefined ? (
-                  <span
-                    className={styles.swatch}
-                    style={{ background: `var(--speaker-${item.swatch})` }}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <span className={styles.swatchSpace} aria-hidden="true" />
-                )}
-                <span className={styles.name}>{item.label}</span>
-                {item.current && <span className={styles.current}>{tr("commandMenu.text3")}</span>}
-                {item.hint && <kbd className={styles.hint}>{item.hint}</kbd>}
-              </button>
+              <ItemButton
+                item={item}
+                active={row === activeRow && !innerItem}
+                onHover={() => hover(row)}
+              />
             </div>
           );
         })}
         {shown.length === 0 && <p className={styles.note}>{tr("commandMenu.text4")}</p>}
       </div>
       <p className={styles.footer}>{tr("commandMenu.text5")}</p>
+      {openItems && openGroup !== null && (
+        <Flyout
+          key={openGroup}
+          name={openGroup}
+          onEnter={() => window.clearTimeout(switching.current)}
+        >
+          {openItems.map((item) => (
+            <ItemButton
+              key={item.key}
+              item={item}
+              active={item === innerItem}
+              onHover={() => {
+                const at = innerItems.indexOf(item);
+                if (at >= 0) setInner(at);
+              }}
+            />
+          ))}
+        </Flyout>
+      )}
     </>
+  );
+}
+
+/** 最初の一覧の行: 項目か、横に開く「▶」。 */
+type Row =
+  | { key: string; item: Item; group?: undefined }
+  | { key: string; group: string; children: Item[]; item?: undefined };
+
+function ItemButton({ item, active, onHover }: { item: Item; active: boolean; onHover: () => void }) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={active}
+      aria-disabled={Boolean(item.disabled)}
+      data-active={active}
+      className={styles.item}
+      disabled={Boolean(item.disabled)}
+      title={item.disabled || NOTES[item.key]}
+      onMouseEnter={onHover}
+      onClick={item.run}
+    >
+      {item.swatch !== undefined ? (
+        <span
+          className={styles.swatch}
+          style={{ background: `var(--speaker-${item.swatch})` }}
+          aria-hidden="true"
+        />
+      ) : (
+        <span className={styles.swatchSpace} aria-hidden="true" />
+      )}
+      <span className={styles.name}>{item.label}</span>
+      {item.current && <span className={styles.current}>{tr("commandMenu.text3")}</span>}
+      {item.hint && <kbd className={styles.hint}>{item.hint}</kbd>}
+    </button>
+  );
+}
+
+/** 「▶」の行の横に開く一覧。右に入らなければ左へ、どちらにも入らなければ窓の中に重ねる。 */
+function Flyout({ name, onEnter, children }: { name: string; onEnter: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const menu = el?.parentElement;
+    const row = menu?.querySelector(`[data-group="${CSS.escape(name)}"]`);
+    if (!el || !menu || !row) return;
+    const from = menu.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = el;
+    const right = from.right - 2;
+    const left = from.left - width + 2;
+    const x =
+      right + width <= window.innerWidth - 8
+        ? right
+        : left >= 8
+          ? left
+          : Math.max(8, window.innerWidth - width - 8);
+    const y = Math.min(row.getBoundingClientRect().top - 7, window.innerHeight - height - 8);
+    el.style.left = `${x}px`;
+    el.style.top = `${Math.max(8, y)}px`;
+  }, [name]);
+  return (
+    <div
+      ref={ref}
+      className={styles.flyout}
+      role="listbox"
+      aria-label={name}
+      onMouseEnter={onEnter}
+    >
+      {children}
+    </div>
   );
 }
