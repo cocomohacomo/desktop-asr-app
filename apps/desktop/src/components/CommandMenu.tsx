@@ -867,20 +867,25 @@ function Flyout({ name, onEnter, children }: { name: string; onEnter: () => void
     const el = ref.current;
     const menu = el?.parentElement;
     const row = menu?.querySelector(`[data-group="${CSS.escape(name)}"]`);
-    if (!el || !menu || !row) return;
-    const from = menu.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = el;
-    const right = from.right - 2;
-    const left = from.left - width + 2;
-    const x =
-      right + width <= window.innerWidth - 8
-        ? right
-        : left >= 8
-          ? left
-          : Math.max(8, window.innerWidth - width - 8);
-    const y = Math.min(row.getBoundingClientRect().top - 7, window.innerHeight - height - 8);
-    el.style.left = `${x}px`;
-    el.style.top = `${Math.max(8, y)}px`;
+    if (!el || !menu || !row) return undefined;
+    const fit = () => {
+      const from = menu.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = el;
+      const right = from.right - 2;
+      const left = from.left - width + 2;
+      const x =
+        right + width <= window.innerWidth - 8
+          ? right
+          : left >= 8
+            ? left
+            : Math.max(8, window.innerWidth - width - 8);
+      const y = Math.min(row.getBoundingClientRect().top - 7, window.innerHeight - height - 8);
+      el.style.left = `${x}px`;
+      el.style.top = `${Math.max(8, y)}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [name]);
   return (
     <div

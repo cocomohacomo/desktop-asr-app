@@ -22,8 +22,12 @@ export interface StatusBarProps {
   onAction?: (action: NoticeAction) => void;
   /** 録音を止めた直後の案内。文字起こしには出さない。 */
   recordingNote?: string | null;
-  /** 右端に出す編集の状態（要確認・再生位置など, v3.0 の下の帯）。 */
+  /** 編集の状態（要確認・再生位置など, v3.0 の下の帯）。 */
   children?: ReactNode;
+  /** 右端に出す、今の操作の案内。入らなければ末尾を省く（全体は載せると出る）。 */
+  state?: string;
+  /** 確認が必要な知らせの件数。 */
+  badge?: ReactNode;
 }
 
 /** 録音の停止がこれより長くかかったら、待っていることと音声の保全を知らせる（S3-001）。 */
@@ -126,17 +130,32 @@ export function StatusBar({
   onAction,
   recordingNote = null,
   children,
+  state,
+  badge,
 }: StatusBarProps) {
   const stalled = useStopStalled(status?.recording.state === "stopping");
   const rejectAction =
     lastResult?.status === "rejected"
       ? rejectGuide(lastResult.code).action
       : undefined;
+  const editor = (
+    <>
+      <div className={styles.editor}>{children}</div>
+      {state && (
+        <span className={styles.state} title={state}>
+          {state}
+        </span>
+      )}
+    </>
+  );
   if (!status)
     return (
       <div className={styles.bar} role="status">
-        <span className={styles.spacer} />
-        {children}
+        <div className={styles.main}>
+          <span className={styles.spacer} />
+          {badge}
+        </div>
+        {editor}
       </div>
     );
   const recording = status.recording.state === "recording";
@@ -154,90 +173,95 @@ export function StatusBar({
     status.batch.running > 0 || status.batch.queued > 0
       ? tr("statusBar.batch", { running: status.batch.running, queued: status.batch.queued })
       : null;
+  const recordingText = recordingNote ?? recordingLabel(status, stalled);
   return (
     <div className={styles.bar} role="status">
-      <span
-        className={[styles.item, styles.fixed, recording ? styles.recording : ""].join(
-          " ",
-        )}
-      >
-        {recording ? (
-          <Mic size={16} aria-hidden />
-        ) : status.recording.state === "paused" ? (
-          <Pause size={16} aria-hidden />
-        ) : (
-          <MicOff size={16} aria-hidden />
-        )}
-        {recordingNote ?? recordingLabel(status, stalled)}
-      </span>
-      {recording && (
-        <span className={styles.level} aria-label={tr("statusBar.label", { levelPct })}>
-          <span
-            className={styles.levelFill}
-            style={{ transform: `scaleX(${levelPct / 100})` }}
-          />
-        </span>
-      )}
-      {device && <span className={styles.item}>{device}</span>}
-      <span className={[styles.item, styles.fixed].join(" ")}>
-        {asrLabel(status)}
-      </span>
-      {batch && <span className={styles.item}>{batch}</span>}
-      {offlineEngine && <span className={styles.item}>{offlineEngine}</span>}
-      <span className={styles.spacer} />
-      {persistFailed && (
-        <span className={[styles.item, styles.errorText].join(" ")}>
-          <CircleAlert size={14} aria-hidden />
-          {tr("statusBar.text")}
-        </span>
-      )}
-      {lastResult?.status === "rejected" ? (
+      <div className={styles.main}>
         <span
-          className={[styles.item, styles.errorText].join(" ")}
-          role="alert"
-          title={rejectTitle(lastResult.code)}
-        >
-          <CircleAlert size={14} aria-hidden />
-          {lastResult.message}
-          <span className={styles.next}>
-            {rejectGuide(lastResult.code).next}
-          </span>
-          {rejectAction && onAction && (
-            <button
-              type="button"
-              className={styles.action}
-              onClick={() => onAction(rejectAction)}
-            >
-              {NOTICE_ACTION_LABELS[rejectAction]}
-            </button>
+          title={device ? `${recordingText}\n${device}` : recordingText}
+          className={[styles.item, styles.fixed, recording ? styles.recording : ""].join(
+            " ",
           )}
-        </span>
-      ) : (
-        issues[0] && (
-          <span
-            className={[
-              styles.item,
-              issues[0].level === "error"
-                ? styles.errorText
-                : styles.warningText,
-            ].join(" ")}
-            title={issues.map((i) => i.message).join("\n")}
-          >
-            <TriangleAlert size={14} aria-hidden />
-            {issues[0].message}
-            {issues.length > 1 && tr("statusBar.text2", { count: issues.length - 1 })}
-          </span>
-        )
-      )}
-      {status.limitedByMemory.length > 0 && (
-        <span
-          className={[styles.item, styles.warningText].join(" ")}
-          title={tr("statusBar.title")}
         >
-          {tr("statusBar.text3", { list: status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、") })}
+          {recording ? (
+            <Mic size={16} aria-hidden />
+          ) : status.recording.state === "paused" ? (
+            <Pause size={16} aria-hidden />
+          ) : (
+            <MicOff size={16} aria-hidden />
+          )}
+          <span className={styles.label}>{recordingText}</span>
         </span>
-      )}
-      {children}
+        {recording && (
+          <span className={styles.level} aria-label={tr("statusBar.label", { levelPct })}>
+            <span
+              className={styles.levelFill}
+              style={{ transform: `scaleX(${levelPct / 100})` }}
+            />
+          </span>
+        )}
+        {device && <span className={[styles.item, styles.device].join(" ")} title={device}><span className={styles.label}>{device}</span></span>}
+        <span className={[styles.item, styles.fixed].join(" ")}>
+          <span className={styles.label}>{asrLabel(status)}</span>
+        </span>
+        {batch && <span className={styles.item}><span className={styles.label}>{batch}</span></span>}
+        {offlineEngine && <span className={styles.item}><span className={styles.label}>{offlineEngine}</span></span>}
+        <span className={styles.spacer} />
+        {persistFailed && (
+          <span className={[styles.item, styles.errorText].join(" ")}>
+            <CircleAlert size={14} aria-hidden />
+            <span className={styles.label}>{tr("statusBar.text")}</span>
+          </span>
+        )}
+        {lastResult?.status === "rejected" ? (
+          <span
+            className={[styles.item, styles.errorText].join(" ")}
+            role="alert"
+            title={`${lastResult.message}\n${rejectTitle(lastResult.code)}`}
+          >
+            <CircleAlert size={14} aria-hidden />
+            <span className={styles.label}>{lastResult.message}</span>
+            <span className={styles.next}>
+              {rejectGuide(lastResult.code).next}
+            </span>
+            {rejectAction && onAction && (
+              <button
+                type="button"
+                className={styles.action}
+                onClick={() => onAction(rejectAction)}
+              >
+                {NOTICE_ACTION_LABELS[rejectAction]}
+              </button>
+            )}
+          </span>
+        ) : (
+          issues[0] && (
+            <span
+              className={[
+                styles.item,
+                issues[0].level === "error"
+                  ? styles.errorText
+                  : styles.warningText,
+              ].join(" ")}
+              title={issues.map((i) => i.message).join("\n")}
+            >
+              <TriangleAlert size={14} aria-hidden />
+              <span className={styles.label}>{issues[0].message}</span>
+              {issues.length > 1 && tr("statusBar.text2", { count: issues.length - 1 })}
+            </span>
+          )
+        )}
+        {status.limitedByMemory.length > 0 && (
+          <span
+            className={[styles.item, styles.warningText].join(" ")}
+            title={tr("statusBar.title")}
+          >
+            <span className={styles.label}>{tr("statusBar.text3", { list: status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、") })}</span>
+          </span>
+        )}
+        {badge}
+      </div>
+      {editor}
     </div>
   );
 }

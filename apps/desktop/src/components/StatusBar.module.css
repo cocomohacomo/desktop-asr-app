@@ -1,8 +1,11 @@
+/* 左から、録音・認識の状態と知らせ｜編集の状態｜今の操作の案内。狭い窓では 2 段にする。 */
 .bar {
-  display: flex;
+  display: grid;
   flex: 0 0 auto;
+  grid-template-areas: "main editor state";
+  grid-template-columns: minmax(0, 1fr) auto fit-content(32%);
   align-items: center;
-  gap: var(--space-4);
+  column-gap: var(--space-4);
   height: var(--layout-status-height);
   padding: 0 var(--space-3);
   overflow: hidden;
@@ -13,10 +16,43 @@
   white-space: pre;
 }
 
+/* 帯の高さは変わらないので、アイコンはそこに入る大きさまでにする。 */
+.bar svg:global(.lucide) {
+  zoom: min(var(--icon-scale), 1.25);
+}
+
+.main,
+.editor {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.main {
+  grid-area: main;
+  overflow: hidden;
+}
+
+.editor {
+  grid-area: editor;
+}
+
+.state {
+  grid-area: state;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .item {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -62,12 +98,17 @@
 }
 
 .next {
+  flex-shrink: 4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-secondary);
   margin-left: var(--space-2);
 }
 
 /* 拒否の説明から次の操作へ進むボタン（C1）。 */
 .action {
+  flex: none;
   margin-left: var(--space-2);
   padding: 0 var(--space-2);
   border: 1px solid currentColor;
@@ -76,4 +117,50 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+/* 狭い窓: 1 段目に録音・認識の状態と案内、2 段目に編集の状態を出す（高さは tokens.css で 2 段分にする）。 */
+@media (max-width: 960px) {
+  .bar {
+    grid-template-areas:
+      "main state"
+      "editor editor";
+    grid-template-columns: minmax(0, 1fr) fit-content(44%);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+
+  .main {
+    gap: var(--space-2);
+  }
+
+  .editor {
+    gap: 6px;
+  }
+
+  .fixed {
+    flex-shrink: 1;
+  }
+
+  .state {
+    justify-self: end;
+    max-width: 100%;
+  }
+
+  /* 「録音中」は最後まで残す。 */
+  .recording {
+    flex-shrink: 0;
+    max-width: 70%;
+  }
+
+  /* 入力の名前は、録音の状態に載せると出る。 */
+  .device {
+    display: none;
+  }
+
+  .level {
+    flex: none;
+    width: 32px;
+  }
 }

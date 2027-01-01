@@ -251,6 +251,13 @@ button {
   font: inherit;
 }
 
+/* 狭い窓では、ステータスバーを 2 段にする。 */
+@media (max-width: 960px) {
+  :root {
+    --layout-status-height: 54px;
+  }
+}
+
 /* アイコン（lucide）は、場所ごとの大きさの比を保ったまま拡大する。 */
 svg.lucide {
   flex: none;

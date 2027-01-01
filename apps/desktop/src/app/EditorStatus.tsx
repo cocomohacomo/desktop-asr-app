@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
-import { editorStateLabel } from "./editorState.ts";
 import { formatClock } from "./format.ts";
 import styles from "./MainEditor.module.css";
 import type { EditMode } from "./timelineEdit.ts";
@@ -55,7 +54,7 @@ export function StreamStatusBar({
   return <StatusBar {...props} inputLevel={inputLevel} />;
 }
 
-/** ステータスバーの右: 要確認・校正の進み・再生位置・編集の状態。 */
+/** ステータスバーの右: 編集の対象・要確認・校正の進み・再生位置。 */
 export function EditorStatusItems({
   editMode,
   onToggleMode,
@@ -63,7 +62,6 @@ export function EditorStatusItems({
   sampleRate,
   reviewCount,
   proofread,
-  state,
   onNextReview,
   onNextUnproofed,
 }: {
@@ -74,7 +72,6 @@ export function EditorStatusItems({
   sampleRate: number;
   reviewCount: number;
   proofread: { done: number; total: number };
-  state: Parameters<typeof editorStateLabel>[0];
   onNextReview: () => void;
   onNextUnproofed: () => void;
 }) {
@@ -116,7 +113,6 @@ export function EditorStatusItems({
       <span className={styles.position}>
         <PlaybackClock store={store} sampleRate={sampleRate} />
       </span>
-      <span>{editorStateLabel(state)}</span>
     </>
   );
 }

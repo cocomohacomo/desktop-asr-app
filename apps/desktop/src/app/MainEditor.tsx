@@ -82,6 +82,7 @@ import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
 import { exportCommands, type AskExportPath } from "./exportCommands.ts";
+import { editorStateLabel } from "./editorState.ts";
 import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
 import { SaveBannerView, useSaveBanner } from "./SaveBanner.tsx";
 import { useFindReplace } from "./useFindReplace.ts";
@@ -1597,8 +1598,15 @@ export function MainEditor({
           lastResult={session.lastResult}
           recordingNote={recordingNote}
           onAction={runNoticeAction}
+          badge={noticeBadge}
+          state={editorStateLabel({
+            saving,
+            recording,
+            locked: session.recognitionLocks.length > 0,
+            editing: editingDraft,
+            playing,
+          })}
         >
-          {noticeBadge}
           <EditorStatusItems
             store={stream}
             sampleRate={session.document?.audio?.sampleRate ?? 16_000}
@@ -1606,13 +1614,6 @@ export function MainEditor({
             onToggleMode={hasAudio ? () => runShortcut("toggleEditMode") : undefined}
             reviewCount={proofreading.reviewCount}
             proofread={proofreading.proofread}
-            state={{
-              saving,
-              recording,
-              locked: session.recognitionLocks.length > 0,
-              editing: editingDraft,
-              playing,
-            }}
             onNextReview={proofreading.goNextReview}
             onNextUnproofed={() => proofreading.goUnproofed(1)}
           />

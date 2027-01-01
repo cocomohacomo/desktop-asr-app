@@ -201,3 +201,28 @@
   background: var(--bg-surface);
   box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
 }
+
+/* 低い窓: 行を詰め、キーの案内をしまって、スクロールせずに収める。 */
+@media (max-height: 660px) {
+  .menu {
+    gap: 3px;
+    padding: 6px;
+  }
+
+  .item {
+    padding-block: 2px;
+  }
+
+  .sectionTitle {
+    padding-top: 3px;
+  }
+
+  .groupStart {
+    margin-top: 2px;
+    padding-top: 2px;
+  }
+
+  .footer {
+    display: none;
+  }
+}

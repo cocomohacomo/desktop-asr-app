@@ -112,7 +112,7 @@
 }
 
 /* 録音・文字起こしの操作を出している間は、聞き方の設定より優先する。 */
-@container editor-text (max-width: 560px) {
+@container editor-text (max-width: 760px) {
   .bar:has(.activity) .right {
     display: none;
   }

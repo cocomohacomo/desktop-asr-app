@@ -242,7 +242,8 @@
 }
 
 .compact .zoomButton {
-  width: calc(20px + var(--icon-grow) / 2);
+  /* 帯の幅（24px）からはみ出さない。 */
+  width: min(24px, calc(20px + var(--icon-grow) / 2));
   height: calc(20px + var(--icon-grow) / 2);
 }
 

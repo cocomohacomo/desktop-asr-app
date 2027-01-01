@@ -364,15 +364,16 @@
 
 /* スマホの幅: 分類を 1 行の横スクロールにして、本文をすぐ見せる。 */
 @media (max-width: 600px) {
-  .catList {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
+  /* 狭い窓: 名前だけにして折り返し、全部の分類を見せる。 */
   .catItem {
     flex: none;
+    min-height: 28px;
+    padding: 0 8px;
     white-space: nowrap;
+  }
+
+  .catItem svg {
+    display: none;
   }
 }
 
