@@ -4,7 +4,7 @@ name: Trial
 # 音声認識の一式は入れない（置いてあるものを使う）。配布物ではないので、照合と署名は Release が行う。
 on:
   push:
-    branches: ["claude/project-thread-iq3zdq"]
+    branches: ["claude/project-thread-iq3zdq", "claude/project-thread-qpe6lj"]
     paths-ignore: ["design/**", "docs/**", "**/*.md"]
 
 permissions:
