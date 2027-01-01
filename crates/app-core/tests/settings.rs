@@ -612,6 +612,57 @@ fn 認識中の変更は終わってから反映する() {
     assert!(!configs[1].normalize);
 }
 
+#[cfg(unix)]
+#[test]
+fn 認識中に足した語は空の辞書からでもすぐ効く() {
+    let dir = dir("live-term");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, RATE);
+    let (release, hold) = mpsc::channel();
+    let factory = Arc::new(FakeFactory::default());
+    *factory.hold.lock().unwrap() = Some(hold);
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    for command in [
+        Command::ImportAudio {
+            path: wav.to_str().unwrap().into(),
+        },
+        Command::SaveAs {
+            path: dir.join("live-term.vdoc").to_str().unwrap().into(),
+        },
+    ] {
+        assert_eq!(handle.execute(command), CommandResult::Accepted);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を開始できません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+    assert_eq!(
+        handle.execute(Command::AddDictionaryTerm {
+            dictionary_id: "common".into(),
+            term: "落石".into(),
+            alias: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.engine == SettingsApply::WaitingForIdle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while factory.hotwords.lock().unwrap().last() != Some(&vec!["落石".to_owned()]) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "今のエンジンに語が届きません"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(created(&factory).len(), 1, "エンジンは作り直していない");
+    release.send(()).unwrap();
+    wait_settings(&rx, |s| s.engine == SettingsApply::Applied);
+    assert!(created(&factory)[1].dictionary.is_some());
+}
+
 /// 作ったエンジンの報告の送り先を、試験から使えるように残す生成。
 #[cfg(unix)]
 #[derive(Default)]

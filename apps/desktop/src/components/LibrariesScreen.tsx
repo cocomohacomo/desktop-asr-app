@@ -13,6 +13,7 @@ import type {
   StatusView,
   VoiceprintBackupView,
   VoiceprintLibraryView,
+  VoiceprintProfileView,
 } from "@desktop-asr/contract";
 import type { SettingsPathKind } from "../app/pathKinds.ts";
 import { formatDateTime } from "../app/format.ts";
@@ -46,6 +47,7 @@ import { loadPref, savePref } from "../app/localPref.ts";
 import { SHOW_SPEAKERS_KEY, useDisplayImported } from "../app/displayPrefs.ts";
 import { loadTimelineZoom, saveTimelineZoom } from "../app/timelineView.ts";
 import { keysLabel, resolveBindings } from "../app/keyboardShortcuts.ts";
+import { VoiceprintDeleteDialog } from "./VoiceprintList.tsx";
 import styles from "./LibrariesScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 import {
@@ -301,6 +303,7 @@ export function LibrariesScreen({
   };
 
   const profiles = voiceprints?.profiles ?? [];
+  const [removingVoiceprint, setRemovingVoiceprint] = useState<VoiceprintProfileView | null>(null);
   /** 声紋をバックアップから戻す。パスフレーズ付きは、先にパスフレーズを尋ねる（空のままなら理由が知らせに出る）。 */
   const restoreVoiceprints = async (backup: VoiceprintBackupView) => {
     const passphrase = backup.kind === "passphrase" ? await askPassphrase("restore") : "";
@@ -392,6 +395,16 @@ export function LibrariesScreen({
           </div>
           <section className={ws.panel} aria-label={tr("librariesScreen.label4")}>
             <h2 className={ws.panelTitle}>{tr("librariesScreen.label4")}</h2>
+            {removingVoiceprint && (
+              <VoiceprintDeleteDialog
+                name={removingVoiceprint.displayName}
+                onCancel={() => setRemovingVoiceprint(null)}
+                onConfirm={() => {
+                  setRemovingVoiceprint(null);
+                  void onCommand({ type: "DeleteVoiceprint", profileId: removingVoiceprint.id });
+                }}
+              />
+            )}
             {profiles.length === 0 && (
               <p className={styles.meta}>{tr("librariesScreen.text8")}</p>
             )}
@@ -433,12 +446,7 @@ export function LibrariesScreen({
                       {tr("librariesScreen.text12")}
                     </Button>
                     <Button
-                      onClick={() =>
-                        void onCommand({
-                          type: "DeleteVoiceprint",
-                          profileId: profile.id,
-                        })
-                      }
+                      onClick={() => setRemovingVoiceprint(profile)}
                     >
                       {tr("common.delete")}
                     </Button>

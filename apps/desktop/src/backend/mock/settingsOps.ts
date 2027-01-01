@@ -690,16 +690,18 @@ export function handleSettingsCommand(
       };
     }
     const current = bundle.terms.get(command.dictionaryId) ?? [];
-    const next: DictionaryTerm[] = [
-      ...current,
-      {
-        term: command.term,
-        reading: null,
-        aliases: command.alias ? [command.alias] : [],
-        boost: null,
-        category: null,
-      },
-    ];
+    const { term, alias } = command;
+    // 同じ用語があれば、誤りだけを加える（コアと同じ）。
+    const next: DictionaryTerm[] = current.some((t) => t.term === term)
+      ? current.map((t) =>
+          t.term === term && alias && !t.aliases.includes(alias)
+            ? { ...t, aliases: [...t.aliases, alias] }
+            : t,
+        )
+      : [
+          ...current,
+          { term, reading: null, aliases: alias ? [alias] : [], boost: null, category: null },
+        ];
     bundle.terms.set(command.dictionaryId, next);
     bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
     mutators.emitAll([

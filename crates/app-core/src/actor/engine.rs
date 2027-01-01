@@ -484,7 +484,8 @@ impl Actor {
             .current
             .as_ref()
             .and_then(|config| config.dictionary.clone());
-        if running.is_none() || running.as_ref() == new_path {
+        // 辞書が空のまま動いているエンジンにも足す（はじめての語が、録音の終わりまで効かないことを防ぐ）。
+        if self.engine.current.is_none() || running.as_ref() == new_path {
             if !self.engine.pending_terms.is_empty() {
                 self.engine.pending_terms.clear();
                 self.engine.pending_from = None;

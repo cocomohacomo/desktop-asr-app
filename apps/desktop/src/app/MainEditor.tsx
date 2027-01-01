@@ -81,6 +81,7 @@ import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
+import type { VoiceprintRequest } from "./voiceprintSource.ts";
 import { exportCommands, type AskExportPath } from "./exportCommands.ts";
 import { editorStateLabel } from "./editorState.ts";
 import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
@@ -245,10 +246,7 @@ export function MainEditor({
   const [renameRequest, setRenameRequest] = useState(0);
   const [confirmStop, setConfirmStop] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
-  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
-    segmentId: string;
-    displayName: string;
-  } | null>(null);
+  const [pendingVoiceprint, setPendingVoiceprint] = useState<VoiceprintRequest | null>(null);
   /** 名前欄を開く依頼（F2）。 */
   const [nameEditRequest, setNameEditRequest] = useState<{
     segmentId: string;
@@ -1569,6 +1567,7 @@ export function MainEditor({
             run={session.run}
             onAction={runShortcut}
             onPlay={(segmentId) => void playback.playFromSegment(segmentId)}
+            onEnroll={setPendingVoiceprint}
             onJump={jumpToSegment}
             onExportHistory={(records) => void exporting.exportHistoryCsv(records)}
             onCustomize={customizeMenus}
@@ -1748,6 +1747,7 @@ export function MainEditor({
             <VoiceprintDialog
               segment={segment}
               initialName={pendingVoiceprint.displayName}
+              adding={pendingVoiceprint.profileId !== undefined}
               sampleRate={session.document.audio?.sampleRate ?? 16_000}
               onCancel={() => {
                 setPendingVoiceprint(null);
@@ -1757,7 +1757,7 @@ export function MainEditor({
                 void session
                   .run({
                     type: "EnrollVoiceprint",
-                    profileId: null,
+                    profileId: pendingVoiceprint.profileId ?? null,
                     displayName,
                     from: segment.start,
                     to: segment.end,

@@ -4,8 +4,7 @@
   gap: 3px;
 }
 
-.field > span,
-.note {
+.field > span {
   color: var(--text-secondary);
   font-size: var(--type-meta-size);
 }
@@ -26,33 +25,95 @@
 }
 
 .add {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  flex: none;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin: 12px 0 16px;
-  padding-bottom: 16px;
+  margin: 6px 0 12px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.error {
-  margin: 0;
-  color: var(--state-error);
-  font-size: var(--type-meta-size);
+.add > button {
+  grid-column: 1 / -1;
 }
 
+.search {
+  flex: none;
+}
+
+/* 低い窓では、一覧をつぶさずにパネルごとスクロールする。 */
 .terms {
-  flex: 1 1 auto;
-  min-height: 96px;
+  flex: 1 0 220px;
   margin: 6px 0 12px;
   padding: 0;
   overflow-y: auto;
   list-style: none;
 }
 
-.terms li {
+.status {
   display: flex;
-  flex-direction: column;
-  padding: 6px 2px;
-  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  line-height: 1.5;
+}
+
+.status span {
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.status button {
+  flex: none;
+}
+
+/* 1 語 1 行。入りきらない読みと誤りは省き、押すと全部出る。 */
+.term {
+  display: flex;
+  flex: 1 1 0;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.term:hover {
+  background: var(--bg-hover);
+}
+
+.term svg {
+  flex: none;
+}
+
+.term span,
+.term small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.term span {
+  flex: 0 1 auto;
+  min-width: 40%;
+}
+
+.term small {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
 }

@@ -39,6 +39,7 @@ import { bandColor, speakerColorIndex } from "../app/timelineView.ts";
 import { DEFAULT_UI_PREFS, SIDE_WIDTH_MAX, sideWidth, useUiPrefs } from "../app/uiPrefs.ts";
 import { useAutoHide, type SidePanel } from "../app/useSidePanel.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
+import type { VoiceprintRequest } from "../app/voiceprintSource.ts";
 import { SideAdd } from "./AddCommand.tsx";
 import { ChangeHistoryList } from "./ChangeHistoryDialog.tsx";
 import { CommandCard, CommandCards } from "./CommandCard.tsx";
@@ -54,7 +55,10 @@ const isPanel = (id: SideItemId): id is SidePanelTab => SIDE_PANELS.some((p) => 
 
 export interface SideMenuProps {
   panel: SidePanel;
-  session: Pick<DocumentSession, "document" | "project" | "changeHistory" | "dictionaries" | "dictionaryTerms">;
+  session: Pick<
+    DocumentSession,
+    "document" | "project" | "changeHistory" | "dictionaries" | "dictionaryTerms" | "asrSettings" | "voiceprints"
+  >;
   commands: MenuCommands;
   /** クイックメニューに文書名を出していないとき、ここに出す名前の欄。 */
   nameField?: ReactNode;
@@ -69,6 +73,8 @@ export interface SideMenuProps {
   /** その発話の始めから聞く。 */
   onPlay: (segmentId: string) => void;
   onJump: (segmentId: string) => void;
+  /** 声紋を登録する前の確認を開く。 */
+  onEnroll: (request: VoiceprintRequest) => void;
   onExportHistory: (records: ChangeRecordView[]) => void;
   /** 右クリックで、並べるものを変える所を開く。 */
   onCustomize: () => void;
@@ -192,9 +198,12 @@ export function SideMenu(props: SideMenuProps) {
                 </CommandCards>
                 <SpeakerManager
                   document={doc}
+                  voiceprints={session.voiceprints}
                   readOnly={props.locked}
                   onCommand={props.run}
+                  activeSegmentId={props.activeSegmentId}
                   selectedSegmentIds={props.selectedSegmentIds}
+                  onEnroll={props.onEnroll}
                 />
               </>
             ) : tab === "dictionary" ? (
@@ -205,6 +214,8 @@ export function SideMenu(props: SideMenuProps) {
                 <DictionaryPanel
                   dictionaries={session.dictionaries}
                   loaded={session.dictionaryTerms}
+                  settings={session.asrSettings}
+                  projectReadOnly={Boolean(session.project?.readOnly)}
                   run={props.run}
                 />
               </>

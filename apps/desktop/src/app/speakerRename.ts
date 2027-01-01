@@ -39,7 +39,7 @@ export function halfWidthDigits(name: string): string {
 }
 
 /** 比べるときの名前。大文字・小文字と、数字の全角・半角を区別しない。 */
-function nameKey(name: string): string {
+export function nameKey(name: string): string {
   return halfWidthDigits(name.trim()).toLowerCase();
 }
 
