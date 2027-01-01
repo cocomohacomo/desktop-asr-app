@@ -1626,7 +1626,7 @@ export function MainEditor({
           <EditorCommandMenu
             document={session.document}
             at={caretMenu}
-            session={session}
+            session={{ run: runAfterDrafts, recognitionLocks: session.recognitionLocks }}
             bindings={bindings}
             paragraphs={paragraphs}
             activeSegmentId={activeSegmentId}

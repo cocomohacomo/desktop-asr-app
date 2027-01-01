@@ -3,7 +3,7 @@
 use domain::structure::{
     ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, extract_chunk,
     group_contiguous, is_one_chunk, join_into_chunk, join_paragraph, merge_chunks, merge_segments,
-    move_chunk_edge, move_segment_boundary, needs_estimated_split, set_paragraph,
+    move_chunk_edge, move_segment_boundary, needs_estimated_split, set_note, set_paragraph,
     set_paragraph_starts, split_segment,
 };
 use domain::testing::{
@@ -936,4 +936,17 @@ fn 切り出しの前の端だけが見積もりになっても知らせる() {
     let (cut, _, estimated) = extract_chunk(&d, at(1, 2), at(1, 4), &mut ids).unwrap();
     assert_eq!(texts(&cut), "ab|cd|ef");
     assert!(estimated);
+}
+
+#[test]
+fn 結合してメモが上限を超えるなら結合しない() {
+    // 上限を超えた印は .vdoc を読み直すときに捨てられ、保存の照合が合わなくなる。
+    let noted = |n: usize| {
+        [1, 2].into_iter().fold(standard(), |d, id| {
+            set_note(&d, s(id), None, Some("あ".repeat(n))).unwrap()
+        })
+    };
+    let merge = |n| merge_segments(&noted(n), &[s(1), s(2)], &mut SequentialIdSource::default());
+    assert!(merge(900).is_ok());
+    assert!(merge(1500).is_err());
 }

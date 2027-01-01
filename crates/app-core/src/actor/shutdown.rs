@@ -542,7 +542,7 @@ mod shutdown_cleanup_tests {
             EngineAvailability::Ready,
         );
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let recoveries = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(

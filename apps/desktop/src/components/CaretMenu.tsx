@@ -54,7 +54,7 @@ export function CaretMenu({ x, y, label, onClose, children }: CaretMenuProps) {
       );
     first?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
       closeRef.current();
     };

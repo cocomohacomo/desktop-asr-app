@@ -596,6 +596,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           metadata: { ...emptyMetadata(), title },
         });
       }
+      const before = closeState.current.status;
       const saved =
         importSavePath && (await session.run({ type: "SaveAs", path: importSavePath }));
       clearImport();
@@ -603,7 +604,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (!saved || saved.status !== "accepted") return;
       // 保存が済んだら、すぐに文字起こしを始める（保存中は始められない）。始められなければ、
       // 本文のカードに理由とボタンが残る。
-      const done = await waitForStatus(saveSettled());
+      const done = await waitForStatus(saveSettled(before));
       if (done.save.state !== "failed") await session.run({ type: "StartRecognition" });
     } finally {
       setImporting(false);

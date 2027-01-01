@@ -32,7 +32,7 @@ export function SettingsPanel({
         ? document.activeElement
         : null;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
         closeRef.current();
       }
       if (!isTab(event) || !ref.current) return;

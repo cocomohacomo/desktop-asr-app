@@ -9,6 +9,7 @@ import {
   parseReservation,
   rescueName,
   reservationDue,
+  saveSettled,
   startReserved,
   startTime,
 } from "./reservation.ts";
@@ -55,6 +56,27 @@ describe("録音の予約の時刻", () => {
   });
 });
 
+describe("頼んだ保存の終わり", () => {
+  const at = (state: string, lastSavedAt?: string) => ({ save: { state, lastSavedAt } }) as unknown as StatusView;
+
+  it("前の保存の結果が残っているうちは待つ", () => {
+    const failed = at("failed", "1");
+    const settled = saveSettled(failed);
+    expect(settled(failed)).toBe(false);
+    expect(settled(at("saving", "1"))).toBe(false);
+    expect(settled(at("dirty", "2"))).toBe(true);
+    // 取り込んだ直後の、まだ保存していない文書。
+    const fresh = at("saved");
+    expect(saveSettled(fresh)(fresh)).toBe(false);
+    expect(saveSettled(at("saved", "1"))(fresh)).toBe(false);
+  });
+  it("保存中を見ないまま終わっても分かる", () => {
+    const before = at("saved", "1");
+    expect(saveSettled(before)(at("saved", "2"))).toBe(true);
+    expect(saveSettled(before)(at("failed", "1"))).toBe(true);
+  });
+});
+
 describe("予約の時刻に始める", () => {
   const ok: CommandResult = { status: "accepted" };
   const no = (code: "UnsavedChanges" | "SaveLocationRequired" | "Locked"): CommandResult => ({
@@ -63,12 +85,13 @@ describe("予約の時刻に始める", () => {
   /** 保存していない文書。`path` が無ければ保存先を求める。 */
   const setup = (init: { dirty?: boolean; path?: boolean; saveFails?: boolean; job?: string; recording?: boolean; trimmed?: boolean }) => {
     const state = { ...init };
+    let saves = 0;
     const sent: string[] = [];
     const status = () =>
       ({
         recording: { state: state.recording ? "recording" : "idle" },
         asr: { state: state.job ? "running" : "idle", jobId: state.job, resumable: false },
-        save: { state: state.dirty ? (state.saveFails ? "failed" : "dirty") : "saved" },
+        save: { state: state.dirty ? (state.saveFails ? "failed" : "dirty") : "saved", lastSavedAt: `${saves}` },
       }) as unknown as StatusView;
     const run = async (command: Command): Promise<CommandResult> => {
       sent.push(command.type);
@@ -76,7 +99,10 @@ describe("予約の時刻に始める", () => {
       if (command.type === "TrimAudio") state.trimmed = false;
       if (command.type === "NewProject" && state.dirty) return no("UnsavedChanges");
       if (command.type === "Save" && !state.path) return no("SaveLocationRequired");
-      if (command.type === "Save" || command.type === "SaveAs") state.dirty = state.saveFails;
+      if (command.type === "Save" || command.type === "SaveAs") {
+        state.dirty = state.saveFails;
+        if (!state.saveFails) saves += 1;
+      }
       return ok;
     };
     const result = startReserved({

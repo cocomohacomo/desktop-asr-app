@@ -1,5 +1,6 @@
 // 録音の予約: 時刻の計算と、予約の時刻になったときの手順（画面に依らない部分）。
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
+import { saveFailedSince } from "./trimSave.ts";
 import { recordingActive } from "./windowStatus.ts";
 import { tr } from "../i18n.ts";
 
@@ -148,16 +149,25 @@ export async function startReserved(deps: ReservedStart): Promise<ReservedResult
 
 /** 保存して、終わるまで待つ。保存できたか。 */
 async function settle(deps: ReservedStart, command: Command): Promise<boolean> {
+  const before = deps.status();
   if ((await deps.run(command)).status === "rejected") return false;
-  return (await deps.waitFor(saveSettled())).save.state === "saved";
+  return (await deps.waitFor(saveSettled(before))).save.state === "saved";
 }
 
-/** 保存が終わったか（受け付けた直後の、まだ始まっていない状態では待つ）。 */
-export function saveSettled(): (status: StatusView) => boolean {
+/**
+ * 今回の保存が終わったか。`before` は保存を頼む前の状態。受け付けた直後は、前の保存の結果（保存済み・失敗）が
+ * まだ見えていることがあるので、それでは終わったとみなさない。
+ */
+export function saveSettled(before: StatusView | null): (status: StatusView) => boolean {
   let saving = false;
-  return ({ save }) => {
-    if (save.state === "saving") saving = true;
-    return save.state === "saved" || save.state === "failed" || (saving && save.state === "dirty");
+  return (status) => {
+    const { state, lastSavedAt } = status.save;
+    if (state === "saving") saving = true;
+    else if (saving) return true;
+    // 保存中の状態を見ないまま終わった。
+    return state === "saved"
+      ? Boolean(lastSavedAt) && lastSavedAt !== before?.save.lastSavedAt
+      : saveFailedSince(status, before);
   };
 }
 

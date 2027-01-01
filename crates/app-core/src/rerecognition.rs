@@ -817,10 +817,10 @@ fn within(result: RecognizedSegment, range: SampleRange, least: u64) -> Option<R
     let own = SampleRange::new(clamp(result.range.start().0), clamp(result.range.end().0))
         .or_else(|| {
             let first = clamp(chars.iter().find_map(time)?.0);
-            let last = clamp(chars.iter().rev().find_map(time)?.0 + least);
+            let until = clamp(chars.iter().rev().find_map(time)?.0 + least);
             SampleRange::new(
-                first.min(last.saturating_sub(least)).max(range.start().0),
-                last,
+                first.min(until.saturating_sub(least)).max(range.start().0),
+                until,
             )
         })?;
     (!Vec::is_empty(&chars)).then_some(RecognizedSegment {
