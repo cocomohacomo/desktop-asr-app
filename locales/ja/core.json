@@ -562,6 +562,7 @@
     "clearRange": "範囲の文字を消す",
     "newChunkShort": "新しいチャンクは {seconds} 秒以上の長さで作ってください。",
     "chunkNotHeard": "選んだ区間から文字は出ませんでした。文字を打って入れられます。",
+    "notHeard": "認識し直しても文字が出なかったので、元の文を残しました。",
     "newChunkRejected": "新しいチャンクを入れられません: {message}",
     "newChunkDone": "新しいチャンクを作りました。",
     "requestRerecognition": "再認識",
@@ -1047,9 +1048,7 @@
     "insertChunkOverlap": "文字のある所には、新しいチャンクを作れません。文字の無い所を選んでください。",
     "clearRangeEmpty": "選んだ範囲に文字がありません。",
     "insertChunkEmpty": "新しいチャンクに入れる文字がありません。",
-    "planRecognition": "再認識の対象が音声の範囲外です: {target}",
-    "checkPlan": "チャンクがありません: {id}",
-    "checkPlan2": "セグメントがありません: {id}"
+    "planRecognition": "再認識の対象が音声の範囲外です: {target}"
   },
   "domainSegment": {
     "normalized": "見出しに改行は入れられません。",

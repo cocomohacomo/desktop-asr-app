@@ -4,7 +4,8 @@
 //!   （`domain::recognition::plan_recognition`）、その範囲の音声だけを認識器へ渡す。
 //! - 実行中は範囲の Segment・Chunk をロックし、編集・Undo・再生を拒否する。範囲外は使える。
 //! - 途中の Partial・Final は文書へ反映しない。正常に終わったときだけ一括で置き換え、
-//!   1 つの Undo 単位にする。本文は、全体の文字起こしと同じく正文化・採用された補正の後の文にする。失敗・取り消しでは開始前の本文・Chunk・話者・時刻をそのまま残す。
+//!   1 つの Undo 単位にする。置き換えるのは対象の文字だけで、前・後は聞かせるだけにする（ADR-0002 I-12）。
+//!   本文は、全体の文字起こしと同じく正文化・採用された補正の後の文にする。失敗・取り消しでは開始前の本文・Chunk・話者・時刻をそのまま残す。
 //! - 認識器は 1 つ（ライブ用）を共有するので、録音中・ほかの認識中は始めない。
 //!   新しいセッションの話者番号は既存の話者へ対応づけず、置き換える本文の話者を同じ文字・時刻の所へ
 //!   引き継ぐ（ADR-0002 I-13）。引き継ぐ話者が無い発話は、後で声から判定する。
@@ -17,9 +18,8 @@ use contract::{
     RecognitionLockState, RecognitionWindowView, RejectCode, SamplePos, SampleSpan,
 };
 use domain::recognition::{
-    ContextSlot, RecognitionPlan, RecognitionWindow, RecognizedSegment, apply_recognition,
-    clear_range, insert_chunk, place_by_text, plan_recognition, recut_chunk, settle_head,
-    without_repeats,
+    ContextSlot, RecognitionPlan, RecognitionWindow, RecognizedSegment, clear_range, insert_chunk,
+    place_by_text, plan_recognition, recut_chunk, settle_head, without_repeats,
 };
 use domain::{
     ChunkId, ErrorKind, SamplePosition, SampleRange, Segment, SegmentId, SpeakerId, TimePrecision,
@@ -33,6 +33,7 @@ use crate::core::{Core, Outcome, reject_code};
 use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
 use crate::text_match::unchanged;
 use crate::text_stage::{clean, key, moved_starts, rewritten};
+use crate::unheard::keep_unheard;
 
 /// 前・対象・後の各区間の最短の長さ（秒）。短ければ隣の音声区間へ広げる（16.2, ADR-0002 I-11）。
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
@@ -44,7 +45,7 @@ const MAX_TAIL_SECONDS: u64 = 10;
 /// 再認識の結果の入れ方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReRecognitionKind {
-    /// 前・対象・後の Chunk を置き換える。
+    /// 前・後も聞かせて、対象だけを置き換える。
     Replace,
     /// 発話の無い所に新しい Chunk を作る（ADR-0002 I-26）。
     Create,
@@ -56,6 +57,8 @@ pub enum ReRecognitionKind {
 #[derive(Debug, Clone)]
 pub struct ReRecognition {
     pub plan: RecognitionPlan,
+    /// 結果を入れる範囲。
+    pub range: SampleRange,
     /// 認識器へ渡した音の範囲。
     pub input: SampleRange,
     pub kind: ReRecognitionKind,
@@ -228,13 +231,14 @@ impl Core {
                 };
                 rejected(code, e.message)
             })?;
-        let range = plan.window.input_range();
-        Ok(self.begin_rerecognition(plan, range, ReRecognitionKind::Replace, label))
+        let input = plan.window.input_range();
+        Ok(self.begin_rerecognition(plan, target, input, ReRecognitionKind::Replace, label))
     }
 
     fn begin_rerecognition(
         &mut self,
         plan: RecognitionPlan,
+        range: SampleRange,
         input: SampleRange,
         kind: ReRecognitionKind,
         label: &'static str,
@@ -244,6 +248,7 @@ impl Core {
         let job = self.new_job();
         self.recognition.rerecognition = Some(ReRecognition {
             plan,
+            range,
             input,
             kind,
             label,
@@ -333,7 +338,7 @@ impl Core {
                 .map(|s| s.id())
                 .collect(),
         };
-        self.begin_rerecognition(plan, input, kind, label)
+        self.begin_rerecognition(plan, range, input, kind, label)
     }
 
     /// 発話の無い `[from, to)` に、打った文字 `text` の発話を持つ新しい Chunk を作る。
@@ -435,10 +440,10 @@ impl Core {
         Ok(())
     }
 
-    /// 新しい Chunk の認識の終了。文字が出なければ何も変えない。
-    fn finish_new_chunk(&mut self, done: &ReRecognition) -> Vec<CoreEvent> {
+    /// 認識の正常な終了。文字が出なければ何も変えない。
+    fn finish_heard(&mut self, done: &ReRecognition) -> Vec<CoreEvent> {
         let mut events = vec![self.status_event(), self.lock_event()];
-        let range = done.plan.window.target();
+        let range = done.range;
         let rate = self.document().sample_rate().hertz();
         let speakers: Vec<Option<SpeakerId>> = done
             .finals
@@ -451,23 +456,27 @@ impl Core {
         let results: Vec<_> = heard.into_iter().filter_map(|r| within(r, range)).collect();
         let results = without_repeats(self.document(), range, results);
         if results.is_empty() {
+            let message = if done.kind == ReRecognitionKind::Replace {
+                tr!("appRerecognition.notHeard")
+            } else {
+                tr!("appRerecognition.chunkNotHeard")
+            };
             events.extend([
                 self.refresh_view(),
                 CoreEvent::Notice {
                     level: NoticeLevel::Info,
                     code: "chunkNotHeard".into(),
-                    message: tr!("appRerecognition.chunkNotHeard").into(),
+                    message: message.into(),
                 },
             ]);
             return events;
         }
         let current = self.document().clone();
-        let recut = done.kind == ReRecognitionKind::Recut;
-        let made = if recut {
-            self.recut(&current, range, results)
-        } else {
+        let made = if done.kind == ReRecognitionKind::Create {
             insert_chunk(&current, range, results, self.ids.as_mut())
                 .map(|(next, created)| (next, created, None))
+        } else {
+            self.recut(&current, range, results)
         };
         let (next, created, speaker) = match made {
             Ok(inserted) => inserted,
@@ -477,7 +486,16 @@ impl Core {
                     CoreEvent::Notice {
                         level: NoticeLevel::Error,
                         code: "reRecognitionRejected".into(),
-                        message: tr!("appRerecognition.newChunkRejected", message = e.message),
+                        message: if done.kind == ReRecognitionKind::Replace {
+                            let kept = tr!("appRerecognition.finishRerecognition");
+                            tr!(
+                                "appRerecognition.finishRerecognition4",
+                                message = e.message,
+                                kept = kept
+                            )
+                        } else {
+                            tr!("appRerecognition.newChunkRejected", message = e.message)
+                        },
                     },
                 ]);
                 return events;
@@ -496,12 +514,16 @@ impl Core {
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "reRecognitionDone".into(),
-            message: if recut {
-                tr!("appRerecognition.recutDone")
-            } else {
-                tr!("appRerecognition.newChunkDone")
-            }
-            .into(),
+            message: match done.kind {
+                ReRecognitionKind::Replace => {
+                    tr!(
+                        "appRerecognition.finishRerecognition5",
+                        count = created.len()
+                    )
+                }
+                ReRecognitionKind::Recut => tr!("appRerecognition.recutDone").into(),
+                ReRecognitionKind::Create => tr!("appRerecognition.newChunkDone").into(),
+            },
         });
         events
     }
@@ -514,7 +536,12 @@ impl Core {
         results: Vec<RecognizedSegment>,
     ) -> domain::DomainResult<(TranscriptDocument, Vec<SegmentId>, Option<SpeakerId>)> {
         let microphone = self.microphone_speaker();
-        let recut = recut_chunk(current, range, results, move_paragraphs, self.ids.as_mut())?;
+        let around = words_around(current, range);
+        let carry = |old: &[TranscriptChar], results: &mut [RecognizedSegment]| {
+            fill_unheard(old, results, &around);
+            move_paragraphs(old, results);
+        };
+        let recut = recut_chunk(current, range, results, carry, self.ids.as_mut())?;
         // 話者の決まらなかった発話は元の話者のままにし、後で声から判定する（マイクの話者は、
         // チャンネルで決まるので引き継がない）。
         let speaker = recut.speaker.filter(|s| Some(*s) != microphone);
@@ -677,69 +704,7 @@ impl Core {
             ];
         }
 
-        if rerecognition.kind != ReRecognitionKind::Replace {
-            return self.finish_new_chunk(&rerecognition);
-        }
-        let ReRecognition {
-            plan,
-            label,
-            finals,
-            texts,
-            ..
-        } = rerecognition;
-        let rate = self.document().sample_rate().hertz();
-        let speakers: Vec<Option<SpeakerId>> = finals
-            .iter()
-            .map(|event| self.channel_speaker(event))
-            .collect();
-        let mut results = recognized(&finals, &speakers, &texts, rate, plan.window.input_range());
-        let current = self.document().clone();
-        carry_paragraphs(&current, &plan, &mut results);
-        let replaced = current.segments().iter();
-        let replaced = replaced.filter(|s| plan.segments.contains(&s.id()));
-        let old = self.spoken_chars(replaced, |_| true);
-        carry_speakers(&old, results.iter_mut().map(|r| (r.range, &mut r.chars)));
-        let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
-            Ok(next) => next,
-            Err(e) => {
-                return vec![
-                    self.status_event(),
-                    self.lock_event(),
-                    self.refresh_view(),
-                    CoreEvent::Notice {
-                        level: NoticeLevel::Error,
-                        code: "reRecognitionRejected".into(),
-                        message: tr!(
-                            "appRerecognition.finishRerecognition4",
-                            message = e.message,
-                            kept = kept
-                        ),
-                    },
-                ];
-            }
-        };
-        let change = DocumentChange::compute(&current, &next);
-        let created: Vec<SegmentId> = change.segments_after().collect();
-        self.recognition.text.speaker.carry_chosen(&change);
-        let segment_ids: Vec<Id16> = change
-            .segments_after()
-            .map(|s| Id16(s.to_string()))
-            .collect();
-        let count = segment_ids.len();
-        let mut events = vec![self.status_event(), self.lock_event()];
-        events.extend(self.commit_recorded(label, change, next));
-        events.extend(self.suggest_for_rerecognized(&finals, &texts, &segment_ids));
-        self.queue_new_speaker_checks(&created, None);
-        events.push(CoreEvent::FinalCommitted {
-            doc_revision: self.revision(),
-            segment_ids,
-        });
-        events.push(CoreEvent::Notice {
-            level: NoticeLevel::Info,
-            code: "reRecognitionDone".into(),
-            message: tr!("appRerecognition.finishRerecognition5", count = count),
-        });
-        events
+        self.finish_heard(&rerecognition)
     }
 }
 
@@ -852,29 +817,42 @@ fn within(result: RecognizedSegment, range: SampleRange) -> Option<RecognizedSeg
     })
 }
 
-/// 置き換える発話の段落の始まりを、再認識の結果の同じ文字へ移す（時刻は使わない）。
-/// 先頭の段落の始まりは、結果の先頭に残す。
-fn carry_paragraphs(
-    document: &TranscriptDocument,
-    plan: &RecognitionPlan,
-    results: &mut [RecognizedSegment],
-) {
-    let mut before: Vec<&str> = Vec::new();
-    let mut starts: Vec<usize> = Vec::new();
-    for segment in document
-        .segments()
+/// `range` に掛からない、すぐ前とすぐ後ろの発話の文字。
+fn words_around(document: &TranscriptDocument, range: SampleRange) -> Vec<&str> {
+    let segments = document.segments();
+    let before = segments.iter().rfind(|s| s.range().end() <= range.start());
+    let after = segments.iter().find(|s| s.range().start() >= range.end());
+    let near = before.into_iter().chain(after);
+    near.flat_map(|s| s.chars().iter().map(|c| c.text.as_str()))
+        .filter(|text| text.chars().any(char::is_alphanumeric))
+        .collect()
+}
+
+/// 時刻順の `results` に、差し替える文字 `old` のうち結果から抜けたものを補い、発話の範囲も広げる。
+fn fill_unheard(old: &[TranscriptChar], results: &mut [RecognizedSegment], around: &[&str]) {
+    // チャンネルで決まった話者。決まっていなければ、ほかの文字と一緒に後で引き継ぐ。
+    let speakers: Vec<Option<SpeakerId>> = results
         .iter()
-        .filter(|s| plan.segments.contains(&s.id()))
-    {
-        let from = before.len();
-        if segment.marks().paragraph {
-            starts.push(from);
+        .map(|r| r.chars.iter().find_map(|c| c.speaker))
+        .collect();
+    let new = results.iter_mut().enumerate();
+    let new = new.flat_map(|(owner, r)| {
+        std::mem::take(&mut r.chars)
+            .into_iter()
+            .map(move |c| (owner, c))
+    });
+    for mut heard in keep_unheard(old, new.collect(), around) {
+        let result = &mut results[heard.owner];
+        if heard.kept {
+            if let Some(at) = heard.char.alignment.map(|a| a.start.0) {
+                let own = result.range;
+                let (start, end) = (own.start().0.min(at), own.end().0.max(at + 1));
+                result.range = SampleRange::new(start, end).unwrap_or(own);
+            }
+            heard.char.speaker = speakers[heard.owner];
         }
-        starts.extend(segment.paragraph_starts().iter().map(|at| from + at));
-        before.extend(segment.chars().iter().map(|c| c.text.as_str()));
+        result.chars.push(heard.char);
     }
-    results.sort_by_key(|r| (r.range.start(), r.range.end()));
-    place_paragraphs(&before, starts, results);
 }
 
 /// 差し替える文字 `before` の段落の始まりを、時刻順の `results` の同じ文字へ移す。

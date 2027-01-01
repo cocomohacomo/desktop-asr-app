@@ -1,9 +1,8 @@
 //! 3チャンク再認識（16.2, 16.18.3, 16.19.6, 7章）。
 //!
-//! - [`plan_recognition`] は対象区間から「前・対象・後」の認識コンテキストを決め、置き換える
+//! - [`plan_recognition`] は対象区間から「前・対象・後」の認識コンテキストを決め、再認識の間ロックする
 //!   Chunk・Segment を求める（ADR-0002 I-11〜I-13）。
-//! - [`apply_recognition`] は再認識の結果でそれらを一括で置き換える（正常完了時だけ呼ぶ）。
-//!   Chunk は前・対象・後の 3 つ（音声の無い側は作らない）に再構成し、ID は常に新規。
+//! - [`recut_chunk`] は再認識の結果で対象だけを置き換える（正常完了時だけ呼ぶ）。
 
 use messages::tr;
 use std::collections::{BTreeSet, HashSet};
@@ -86,13 +85,13 @@ impl RecognitionWindow {
     }
 }
 
-/// 再認識の計画: 認識コンテキストと、結果で置き換える Chunk・Segment。
+/// 再認識の計画: 認識コンテキストと、そこに掛かる Chunk・Segment（再認識中はロックする）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecognitionPlan {
     pub window: RecognitionWindow,
-    /// 置き換える Chunk（コンテキストの範囲に含まれるもの）。
+    /// コンテキストの範囲に掛かる Chunk。
     pub chunks: Vec<ChunkId>,
-    /// 置き換える Segment（コンテキストの範囲と交差するもの。文書順）。再認識中はロックする。
+    /// コンテキストの範囲に掛かる Segment（文書順）。
     pub segments: Vec<SegmentId>,
 }
 
@@ -103,7 +102,7 @@ pub struct RecognitionPlan {
 /// - 対象・前・後のどれかが `min_len` より短ければ、隣の音声区間へ広げる
 ///   （対象は音声の範囲内で後ろ、次に前へ。前・後は次の境界まで, I-11）。
 /// - コンテキストの端をまたぐ Segment があれば、それを含む境界まで広げる
-///   （Segment を途中で切って置き換えない, I-12）。
+///   （発話の途中で音を切らない, I-11）。
 pub fn plan_recognition(
     document: &TranscriptDocument,
     audio_frames: u64,
@@ -208,23 +207,6 @@ pub struct RecognizedSegment {
     pub chars: Vec<TranscriptChar>,
     pub precision: TimePrecision,
     pub language: Option<String>,
-}
-
-/// 計画の Chunk・Segment がすべて文書にあるか。
-fn check_plan(document: &TranscriptDocument, plan: &RecognitionPlan) -> DomainResult<()> {
-    if let Some(id) = plan.chunks.iter().find(|id| document.chunk(**id).is_none()) {
-        return fail(
-            ErrorKind::UnknownChunk,
-            tr!("domainRecognition.checkPlan", id = id),
-        );
-    }
-    if let Some(id) = plan.segments.iter().find(|id| !document.contains(**id)) {
-        return fail(
-            ErrorKind::UnknownSegment,
-            tr!("domainRecognition.checkPlan2", id = id),
-        );
-    }
-    Ok(())
 }
 
 /// 発話の無い `range` に新しい Chunk と、`results` の発話を入れる（ADR-0002 I-26）。
@@ -1020,110 +1002,4 @@ pub fn created_ids(document: &TranscriptDocument) -> HashSet<Id16> {
         }
     }
     created
-}
-
-/// 再認識の結果で計画の Chunk・Segment を一括で置き換える（16.18.3, 7章）。
-///
-/// 結果の時間はコンテキストの範囲に収める（外れて長さが無くなるものは使わない）。
-/// 計画の Chunk・Segment が文書に無ければ何も変えずに失敗する。
-pub fn apply_recognition(
-    document: &TranscriptDocument,
-    plan: &RecognitionPlan,
-    results: Vec<RecognizedSegment>,
-    ids: &mut dyn IdSource,
-) -> DomainResult<TranscriptDocument> {
-    check_plan(document, plan)?;
-    let outer = plan.window.input_range();
-    let mut reserved: Vec<Id16> = Vec::new();
-    let mut fresh = |ids: &mut dyn IdSource| {
-        let id = ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id));
-        reserved.push(id);
-        id
-    };
-
-    // Chunk: 前・対象・後（音声の無い側は作らない）。
-    let mut new_chunks = Vec::new();
-    for slot in [
-        plan.window.before(),
-        ContextSlot::Audio(plan.window.target()),
-        plan.window.after(),
-    ] {
-        if let ContextSlot::Audio(range) = slot {
-            new_chunks.push(Chunk {
-                id: ChunkId(fresh(ids)),
-                range,
-            });
-        }
-    }
-    let mut new_segments = Vec::new();
-    let mut results = results;
-    results.sort_by_key(|r| (r.range.start(), r.range.end()));
-    for result in results {
-        let clamp = |p: SamplePosition| p.0.clamp(outer.start().0, outer.end().0);
-        let Some(range) = SampleRange::new(clamp(result.range.start()), clamp(result.range.end()))
-        else {
-            continue;
-        };
-        let segment = Segment::new(
-            SegmentId(fresh(ids)),
-            range,
-            result.chars,
-            result.precision,
-            result.language,
-        )?;
-        new_segments.push(Arc::new(segment));
-    }
-
-    let replaced: Vec<&Arc<Segment>> = document
-        .segments()
-        .iter()
-        .filter(|s| plan.segments.contains(&s.id()))
-        .collect();
-    let insert_at = document
-        .segments()
-        .iter()
-        .position(|s| plan.segments.contains(&s.id()))
-        .unwrap_or_else(|| {
-            document
-                .segments()
-                .iter()
-                .position(|s| s.range().start() >= outer.end())
-                .unwrap_or(document.segments().len())
-        });
-    let mut segments: Vec<Arc<Segment>> = Vec::new();
-    for (i, segment) in document.segments().iter().enumerate() {
-        if i == insert_at {
-            segments.extend(new_segments.iter().cloned());
-        }
-        if !plan.segments.contains(&segment.id()) {
-            segments.push(Arc::clone(segment));
-        }
-    }
-    if insert_at >= document.segments().len() {
-        segments.extend(new_segments.iter().cloned());
-    }
-    let mut chunks: Vec<Chunk> = document
-        .chunks()
-        .iter()
-        .filter(|c| !plan.chunks.contains(&c.id))
-        .copied()
-        .collect();
-    chunks.extend(new_chunks.iter().copied());
-
-    let mut lineage = document.lineage().to_vec();
-    lineage.push(Arc::new(LineageRecord {
-        kind: LineageKind::ReRecognition,
-        source_ids: plan
-            .chunks
-            .iter()
-            .map(|c| c.0)
-            .chain(replaced.iter().map(|s| s.id().0))
-            .collect(),
-        result_ids: new_chunks
-            .iter()
-            .map(|c| c.id.0)
-            .chain(new_segments.iter().map(|s| s.id().0))
-            .collect(),
-    }));
-    document.with_parts(chunks, segments, lineage)
 }

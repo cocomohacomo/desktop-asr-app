@@ -35,6 +35,7 @@ use crate::rerecognition::recognized;
 use crate::speaker_check::SpeakerChecks;
 use crate::text_match::unchanged;
 use crate::text_stage::{key, moved_starts};
+use crate::unheard::keep_unheard;
 
 /// 分けた発話の音がこれより短ければ認識し直さない（ミリ秒。音が足りず、文字が欠けやすい）。
 const MIN_MILLISECONDS: u64 = 500;
@@ -343,6 +344,29 @@ fn heard_part(
             .position(|c| time(c).is_some_and(|at| at >= cut));
         matched.min(timed.unwrap_or(heard.len()))
     };
+    // 認識し直すと文字の時刻は少しずれる。選んだ文字と 2 文字以上続けて同じ所は、時刻が外でも落とさない。
+    let chosen_at = |i: usize| {
+        kept.get(i)
+            .copied()
+            .flatten()
+            .filter(|at| (from..to).contains(at))
+    };
+    let same = |i: &usize| {
+        chosen_at(*i).is_some_and(|at| {
+            let before = i.checked_sub(1).and_then(chosen_at);
+            chosen_at(i + 1) == Some(at + 1) || before.is_some_and(|before| before + 1 == at)
+        })
+    };
+    let mut start = (0..start).find(same).unwrap_or(start);
+    let mut end = (end..heard.len()).rfind(same).map_or(end, |i| i + 1);
+    // 文の終わりの句読点は前の文に付ける。
+    let is_mark = |c: &&TranscriptChar| !c.text.chars().any(char::is_alphanumeric);
+    if chosen.last().as_ref().is_some_and(is_mark) {
+        end += heard[end..].iter().take_while(is_mark).count();
+    }
+    if !chosen.first().as_ref().is_some_and(is_mark) {
+        start += heard[start..].iter().take_while(is_mark).count();
+    }
     start..end.max(start)
 }
 
@@ -1081,8 +1105,29 @@ impl Core {
         if chars.is_empty() {
             return None;
         }
-        let next = with_result(&now, &target.chars, chars)?;
+        // 結果から抜けた文字は、元の文字を残す。
+        let around = self.words_beside(&now, &target.chars);
+        let new = chars.iter().map(|c| (0, c.clone())).collect();
+        let heard = keep_unheard(&now.chars()[target.chars.clone()], new, &around);
+        let chars: Vec<TranscriptChar> = heard.into_iter().map(|h| h.char).collect();
+        let next = with_result(&now, &target.chars, &chars)?;
         (next.text() != now.text()).then(|| (now, Arc::new(next)))
+    }
+
+    /// 発話 `segment` の差し替えない文字と、隣の発話の文字。
+    fn words_beside<'a>(&'a self, segment: &'a Segment, range: &Range<usize>) -> Vec<&'a str> {
+        let segments = self.document().segments();
+        let beside = self.document().index_of(segment.id()).map(|i| {
+            let before = i.checked_sub(1).map(|i| &segments[i]);
+            before.into_iter().chain(segments.get(i + 1))
+        });
+        let beside = beside.into_iter().flatten().flat_map(|s| s.chars());
+        let own = segment.chars();
+        let own = own[..range.start].iter().chain(&own[range.end..]);
+        own.chain(beside)
+            .map(|c| c.text.as_str())
+            .filter(|text| text.chars().any(char::is_alphanumeric))
+            .collect()
     }
 
     /// 差し替えた発話を文書へ反映する。`label` が無ければ、発話を作った操作（改段落）の Undo に含める。

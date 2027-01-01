@@ -76,7 +76,7 @@ fn chunk_id(core: &Core, n: usize) -> Id16 {
 }
 
 #[test]
-fn 隣接chunkの再認識は3chunkを入力して結果で置き換えundoで戻る() {
+fn 隣接chunkの再認識は3chunkを聞かせて対象だけを置き換えundoで戻る() {
     let mut core = recognized_core();
     let before = texts(&core);
     let (job, input, events) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
@@ -109,8 +109,9 @@ fn 隣接chunkの再認識は3chunkを入力して結果で置き換えundoで�
         0
     );
     // セッションの 0 秒 = 入力の先頭（原本の 0 秒）。
-    core.apply_delivery(Delivery::Event(final_event("新A", (0.0, 3.0))));
-    core.apply_delivery(Delivery::Event(final_event("新B", (3.0, 6.0))));
+    core.apply_delivery(Delivery::Event(final_event("前", (0.0, 1.9))));
+    core.apply_delivery(Delivery::Event(final_event("新A", (2.0, 3.0))));
+    core.apply_delivery(Delivery::Event(final_event("新B", (3.0, 4.0))));
     assert_eq!(core.revision(), revision);
     assert_eq!(texts(&core), before);
 
@@ -118,16 +119,16 @@ fn 隣接chunkの再認識は3chunkを入力して結果で置き換えundoで�
     assert!(events.iter().any(
         |e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 2)
     ));
-    assert_eq!(texts(&core), ["新A", "新B", "元3"]);
-    let segment = &core.document().segments()[1];
+    assert_eq!(texts(&core), ["元0", "新A", "新B", "元2", "元3"]);
+    let segment = &core.document().segments()[2];
     assert_eq!(
         (segment.range().start().0, segment.range().end().0),
-        (3 * SEC + SEC / 10, 6 * SEC - SEC / 10)
+        (3 * SEC + SEC / 10, 4 * SEC - SEC / 10)
     );
     assert_eq!(core.view().locks.len(), 0);
     assert!(core.view().segments.iter().all(|s| !s.locked));
     assert_eq!(core.status().asr.state, AsrState::Idle);
-    // 3 つの新しい Chunk（0〜2, 2〜4, 4〜6）+ 範囲外の 6〜8。
+    // 前後の Chunk はそのまま。
     let chunks: Vec<(u64, u64)> = core
         .document()
         .chunks()
@@ -140,7 +141,7 @@ fn 隣接chunkの再認識は3chunkを入力して結果で置き換えundoで�
     assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
     assert_eq!(texts(&core), before);
     assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
-    assert_eq!(texts(&core), ["新A", "新B", "元3"]);
+    assert_eq!(texts(&core), ["元0", "新A", "新B", "元2", "元3"]);
 }
 
 #[test]
@@ -305,13 +306,74 @@ fn 範囲指定の再認識は境界でchunkを分ける() {
             (6 * SEC, 8 * SEC)
         ]
     );
-    // 入力（4 秒）の外へはみ出す時刻は入力の末尾で切る。
-    assert_eq!(texts(&core), ["元0", "全部", "元3"]);
-    let segment = &core.document().segments()[1];
+    // 範囲の外の文字は残し、結果の時刻は範囲に収める。
+    assert_eq!(texts(&core), ["元0", "元", "全部", "2", "元3"]);
+    let segment = &core.document().segments()[2];
     assert_eq!(
         (segment.range().start().0, segment.range().end().0),
-        (2 * SEC + SEC * 6 / 10, 6 * SEC)
+        (3 * SEC, 5 * SEC)
     );
+}
+
+/// 文字ごとの時刻のある Final。
+fn timed(text: &str, t: (f64, f64)) -> AsrEvent {
+    let count = u32::try_from(text.chars().count()).unwrap();
+    let step = (t.1 - t.0 - 0.2) / f64::from(count);
+    AsrEvent {
+        char_times: (0..count)
+            .map(|n| t.0 + 0.1 + f64::from(n) * step)
+            .collect(),
+        ..final_event(text, t)
+    }
+}
+
+/// 2〜4 秒の発話を「屋根からの落雪に注意。」にしてから、もう一度 `results` で再認識した Core と、
+/// 元に戻せたか。
+fn heard(results: &[(&str, (f64, f64))]) -> (Core, CommandResult) {
+    let mut core = recognized_core();
+    for results in [&[("屋根からの落雪に注意。", (2.0, 4.0))][..], results] {
+        let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+        for (text, t) in results {
+            core.apply_delivery(Delivery::Event(timed(text, *t)));
+        }
+        core.finish_job(job.id, None);
+    }
+    let undone = core.execute(&Command::Undo).0;
+    core.execute(&Command::Redo);
+    (core, undone)
+}
+
+/// 前後の発話は聞かせるだけで、そこの結果が違っても抜けても書き換えない。
+#[test]
+fn 再認識で前後の発話は変わらない() {
+    let (core, _) = heard(&[("違う", (0.0, 2.0)), ("屋根からの落石に注意。", (2.0, 4.0))]);
+    assert_eq!(
+        texts(&core),
+        ["元0", "屋根からの落石に注意。", "元2", "元3"]
+    );
+    assert_eq!(core.document().chunks().len(), 4);
+}
+
+#[test]
+fn 結果から抜けた言葉は元の文字を残す() {
+    for lacking in ["屋根からの", "落雪に注意。", "屋根に注意。"] {
+        let (core, undone) = heard(&[(lacking, (2.0, 4.0))]);
+        assert_eq!(texts(&core)[1], "屋根からの落雪に注意。", "{lacking}");
+        assert_eq!(undone, CommandResult::Accepted);
+    }
+}
+
+#[test]
+fn 何も出なければ元の文を残して知らせる() {
+    let mut core = recognized_core();
+    let before = (texts(&core), core.document().chunks().to_vec());
+    let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    let events = core.finish_job(job.id, None);
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::Notice { code, message, .. }
+            if code == "chunkNotHeard" && message.contains("元の文を残しました"))));
+    assert_eq!((texts(&core), core.document().chunks().to_vec()), before);
+    assert_eq!(core.view().locks.len(), 0);
 }
 
 // ---- アクター経由 ----
@@ -396,7 +458,7 @@ fn 再認識は音声全体で決まった入力の扱いを使う() {
         assert_eq!(
             handle.execute(Command::ReRecognizeRange {
                 from: contract::SamplePos(SEC),
-                to: contract::SamplePos(2 * SEC),
+                to: contract::SamplePos(3 * SEC),
             }),
             CommandResult::Accepted
         );
@@ -512,7 +574,7 @@ fn chunk結合は結合と再認識を1つのundo単位にする() {
         .map(|c| (c.range.start().0 / SEC, c.range.end().0 / SEC))
         .collect();
     assert_eq!(chunks, [(0, 2), (2, 6), (6, 8)]);
-    assert_eq!(texts(&core), ["結合後"]);
+    assert_eq!(texts(&core), ["元0", "結合後", "元3"]);
     assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
     assert_eq!(core.document().chunks().len(), 4);
     assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
@@ -553,12 +615,12 @@ fn 再認識の本文にも正文化と同音語の候補が入る() {
     let first = at(
         AsrEvent {
             raw_text: Some("あのきしゃが来た".into()),
-            char_times: (0..8).map(|n| 0.2 + f64::from(n) * 0.1).collect(),
-            ..final_event("あの、きしゃが来た", (0.0, 3.0))
+            char_times: (0..8).map(|n| 2.1 + f64::from(n) * 0.1).collect(),
+            ..final_event("あの、きしゃが来た", (2.0, 3.0))
         },
         100.0,
     );
-    let second = at(final_event("新B", (3.0, 6.0)), 103.0);
+    let second = at(final_event("新B", (3.0, 4.0)), 103.0);
     for event in [&first, &second] {
         core.apply_delivery(Delivery::Event(event.clone()));
     }
@@ -567,16 +629,16 @@ fn 再認識の本文にも正文化と同音語の候補が入る() {
     assert!(events.is_empty(), "完了まで見せない: {events:?}");
 
     core.finish_job(job.id, None);
-    assert_eq!(texts(&core), ["きしゃが来た。", "新B", "元3"]);
+    assert_eq!(texts(&core), ["元0", "きしゃが来た。", "新B", "元2", "元3"]);
     // 残った文字は時刻を保つ（文末の「。」だけ時刻なし）。
-    let segment = &core.document().segments()[0];
+    let segment = &core.document().segments()[1];
     let timed: Vec<bool> = segment
         .chars()
         .iter()
         .map(|c| c.alignment.is_some())
         .collect();
     assert_eq!(timed, [true, true, true, true, true, true, false]);
-    let shown: Vec<String> = core.view().segments[0]
+    let shown: Vec<String> = core.view().segments[1]
         .suggestions
         .iter()
         .map(|s| s.replacement.clone())
@@ -610,15 +672,16 @@ fn 再認識しても段落の始まりは同じ文字に残る() {
         }],
     };
     assert_eq!(core.execute(&command).0, CommandResult::Accepted);
-    let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
-    core.apply_delivery(Delivery::Event(final_event("元0、元1", (0.0, 4.0))));
+    let (job, _, _) = core
+        .request_rerecognition(&[chunk_id(&core, 1), chunk_id(&core, 2)])
+        .unwrap();
+    core.apply_delivery(Delivery::Event(final_event("新元1", (2.0, 4.0))));
     core.apply_delivery(Delivery::Event(final_event("元2。", (4.0, 6.0))));
     core.finish_job(job.id, None);
-    assert_eq!(texts(&core), ["元0、元1", "元2。", "元3"]);
+    assert_eq!(texts(&core), ["元0", "新元1", "元2。", "元3"]);
     let segments = core.document().segments();
-    assert_eq!(segments[0].paragraph_starts(), [3]);
-    assert_eq!(segments[1].paragraph_starts(), [1]);
-    assert!(segments.iter().all(|s| !s.marks().paragraph));
+    assert!(segments[1].marks().paragraph);
+    assert_eq!(segments[2].paragraph_starts(), [1]);
 }
 
 /// マイクの話者はセッションが替わっても同じ人。元の話者が無ければ、声の番号からは決めない（ADR-0002 I-13・I-23）。
@@ -627,8 +690,8 @@ fn 再認識してもweb_会議のマイクの話者は残る() {
     let mut core = recognized_core();
     let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
     for (speaker, event) in [
-        ("microphone", final_event("自分", (0.0, 3.0))),
-        ("spk_0", final_event("相手", (3.0, 6.0))),
+        ("microphone", final_event("自分", (2.0, 3.0))),
+        ("spk_0", final_event("相手", (3.0, 4.0))),
     ] {
         core.apply_delivery(Delivery::Event(AsrEvent {
             speaker: Some(speaker.into()),
@@ -636,11 +699,11 @@ fn 再認識してもweb_会議のマイクの話者は残る() {
         }));
     }
     core.finish_job(job.id, None);
-    let speakers: Vec<_> = core.document().segments()[..2]
+    let speakers: Vec<_> = core.document().segments()[1..3]
         .iter()
         .map(|s| s.chars()[0].speaker)
         .collect();
-    assert_eq!(texts(&core)[..2], ["自分", "相手"]);
+    assert_eq!(texts(&core)[1..3], ["自分", "相手"]);
     let microphone = speakers[0].map(|id| id.to_string());
     let named = &core.view().speakers;
     assert!(
@@ -715,7 +778,8 @@ fn 再認識しても話者は同じ文字と時刻の所に残る() {
     let (mut core, [a, b]) = two_speakers();
     let [a, b] = [Some(a.0), Some(b.0)];
     // 0〜6 秒（甲・甲・乙）を、区切りも文字も違う 4 つの発話にする。
-    let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    let chunks = [0, 1, 2].map(|n| chunk_id(&core, n));
+    let (job, ..) = core.request_rerecognition(&chunks).unwrap();
     for (text, t) in [
         // 文字が変わった所も、前後と同じ話者。
         ("ええと、あいうえか", (0.0, 1.5)),

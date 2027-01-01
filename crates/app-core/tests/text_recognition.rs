@@ -435,7 +435,7 @@ impl Recognizer for Gate {
             })
             .unwrap();
         if *self.cancelled.lock().unwrap() == cancelled {
-            (self.sink.lock().unwrap())(Delivery::Event(spoken("新しい文", 0.0)));
+            (self.sink.lock().unwrap())(Delivery::Event(spoken(&"新しい文".repeat(5), 0.0)));
         }
         Ok(())
     }
@@ -799,12 +799,31 @@ fn アクターは改段落の後に自動で始め_利用者の再認識には�
     assert_eq!(*recognizer.cancelled.lock().unwrap(), 1);
     *recognizer.open.lock().unwrap() = true;
     recognizer.opened.notify_all();
-    // 本人の再認識（前のチャンクになった右側も作り直す）が先で、残った左側がその後に続く。
+    // 本人の再認識が先で、分けた両側がその後に続く。
     let wait = |pred: fn(&CoreEvent) -> bool| {
         while !pred(&rx.recv_timeout(Duration::from_secs(5)).unwrap()) {}
     };
     wait(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "reRecognitionDone"));
     wait(|e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 1));
+}
+
+/// 認識し直すと文字の時刻は少しずれる。選んだ範囲の端の文字を、そのたびに落とさない。
+#[test]
+fn 選択の再認識をくり返しても端の文字は減らない() {
+    let mut core = core();
+    let all = texts(&core);
+    for shift in [0.2, 0.3, 0.2] {
+        let (job, _) = select(&mut core, (0, 0), (0, 10)).unwrap();
+        // 隣の発話の文字は、聞き違えて前の文と区切れない。
+        let mut event = spoken("あいうえおかきくけこ。ラリル", 0.0);
+        for at in &mut event.char_times {
+            *at += shift;
+        }
+        core.apply_delivery(Delivery::Event(event));
+        core.finish_job(job, None);
+        assert_eq!(texts(&core)[1], all[1]);
+        assert!(texts(&core)[0].starts_with(&all[0]), "{:?}", texts(&core));
+    }
 }
 
 /// 改段落の直後に別の文書を開いても、読み込みの間に裏の再認識が始まって断られることはない。

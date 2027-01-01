@@ -57,6 +57,7 @@ mod text_match;
 mod text_recognition;
 mod text_stage;
 mod trim;
+mod unheard;
 mod voiceprint;
 mod voiceprint_backup;
 
