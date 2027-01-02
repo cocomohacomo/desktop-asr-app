@@ -4877,3 +4877,49 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Responsive CSS | 900px/600px layout transitions and overflow handling | 200/400% zoom, high contrast, narrow-window acceptance |
 
 **結論:** AsrSettingsPane全域、SettingsPanel、InputDevicePanel/RecordingSourcePicker、UI prefs/settings search/localPref、EngineDetailsと関連CSS・テスト・input-device contract/Core/Mock境界を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3は **RES-P3-084**（SetBackupIntervalのUI入力がstep/rangeをcommit時に検証せず、rejected resultを無視してdraftを破棄）と **RES-P3-085**（dictionaryLive unavailable時にhotwordsLive用の誤ったremedyを表示）2件。その他、settings command rejectionの一貫したinline feedback、InputDevicePanel/RecordingSourcePickerのtransport rejection handling、rapid channel toggleのstale projection、responsive/zoom/a11y acceptanceを候補として記録。コード修正なし。テスト/CI/axe/実機検証未実行。mainへのマージなし。次Batchは計画書の未レビュー一覧と照合し、残るMenuEditors/Project/Metadata/Settings integrationやアプリ起動・権限エラー表示を重複なく分割する。
+
+## Batch 70: メニュー配置エディタ / プロジェクト情報・メタデータ（2027-01-02）
+
+### 対象と境界
+- `apps/desktop/src/components/MenuEditors.tsx` / `MenuEditors.module.css`。
+- `apps/desktop/src/app/editorCommands.ts` / `menuLayout.ts` / `editorCommands.test.ts`。
+- `apps/desktop/src/components/ProjectInfoPanel.tsx` / CSS、`SideMenu.tsx` の InfoPanel 組み込み・SetProjectMetadata dispatch。
+- `apps/desktop/src/app/projectMetadata.ts` / test、`apps/desktop/src/backend/mock/projectOps.ts` の SetProjectMetadata、`useDocumentSession.ts` の command rejection transport wrapper。
+- `packages/contract-ts/src/generated/ProjectMetadataView.ts`、`crates/contract` から生成されるメタデータ契約、`crates/app-core/src/project_metadata.rs`、`crates/app-core/src/project.rs` の trim metadata flow、`crates/vdoc/src/metadata.rs` の永続化検証。
+- Batch69で確認したuiPrefsの永続化・parse境界は、メニュー配置エディタからの呼出し契約に限定して再確認。Batch67のImportReviewやBatch69の設定画面本体は再レビュー対象にしない。
+
+### 1回目: contract / state / dataflow
+- MenuEditorsのOrderedListはitemsの順序を表示し、上/下移動・削除・追加を提供。QuickMenuEditorはleft/center/rightの3領域に同一MenuCommandIdを重複配置しないよう、全領域のused集合からunusedを算出。placeCommandは全領域から対象IDを除去してから指定先末尾へ追加する。SideMenuEditorはSIDE_ITEMSに含まれるIDのみを表示・配置し、PlayerChooserはPLAYER_COMMANDSの既定値と異なるbooleanのみを保存する。
+- editorCommands.tsはMenuCommandId / SideItemId / EditorCommandIdを分離。parseQuickLayout/parseSideItemsは未知IDと重複IDを除去し、既知の順序を保持。PLAYER_COMMANDS、MENU_COMMANDS、SIDE_ITEMSのID重複をテストで検査する。
+- ProjectInfoPanelはProjectMetadataViewをdraft/latest/sent/echoesに分け、800ms debounceまたはfocus離脱でSetProjectMetadataを送る。入力中の録音時刻だけのCore更新はdraftの他フィールドを保持し、外部プロジェクト更新はdraft全体を置換する。送信した値のechoを識別して入力中draftを上書きしない。
+- SideMenu.InfoPanelはproject.metadataをProjectInfoPanelへ渡し、onSaveをrun(SetProjectMetadata)へ接続。useDocumentSession.runはBackend.invokeのPromise rejectionをcatchし、FeatureUnavailableのrejected CommandResultへ変換するため、UIは通常のCommandResultとして処理できる。
+- projectMetadata.tsは1行200文字、複数行4000文字、参加者/タグ/custom各100件をUI側で検査し、tidyMetadataで空白と空項目を正規化。Coreは同じ上限をvdoc::check_metadataで検査し、unknown metadata extraを保持する。
+- 音声trim時、Project::trimmed系の生成経路はproject_metadata::trimmed_timesを呼び、録音開始時刻にhead秒を加え、録音終了時刻からtail秒を引く。Rust側delayedはYYYY-MM-DDTHH:MM[:SS]形式を解析し、days_from_civil/civil_from_daysで日時を移動する。
+
+### 2回目: keyboard / focus / async race / failure / resource
+- OrderedListはnative ol/li/selectとbuttonベースのIconButtonを使用し、並べ替え・追加・削除はキーボードから操作可能。端の移動ボタンはdisabled。QuickMenuEditorの移動先selectは現在位置をvalueにし、変更時にplaceCommandを通す。CSSは項目名をellipsisで省略し、配置selectを行内に収める。
+- QuickMenuEditor/SideMenuEditor/PlayerChooserはuseUiPrefsのsnapshotを読み、updateUiPrefsが同期的にcurrentを置換してlistenerへ通知する。複数操作を同一snapshotから合成する箇所はあるが、通常のReact discrete eventごとに外部store更新が同期通知される。今回の静的証拠だけでは実害のある更新消失を確定できない。
+- ProjectInfoPanelのcommitは送信前にsentを更新し、CommandResult rejected時にはechoを除去しsentを以前の値へ戻す。実際の呼出元はuseDocumentSession.runで、backend.invokeのtransport rejectionもrejected結果へ正規化される。したがって、onSave Promise rejectionが未処理になるという仮説は実際の本番呼出経路では成立せず、指摘にしない。
+- ProjectInfoPanelのunmount cleanupはcommitRef.current()を呼び、残っているtimerをclearしてから有効draftを送信する。Promiseの完了をcleanupからawaitはできないため、ウィンドウ終了直前のflushは実機/統合テストで確認すべき候補。ただし通常のパネル切替ではBackendが存続し、Command invokeは継続する。現状ではデータ損失の確定条件を示せないためP2/P3の確定指摘にしない。
+- ProjectInfoPanelはreadOnly時に編集コントロールをdisabled化し、commitもreadOnlyで停止する。metadataProblemが存在する場合は送信しない。送信中にdraftが進んだ場合、古い応答はsent.current一致時だけsentをrollbackする。
+- Rust delayedのvalid条件はyear 1..=9999、month 1..=12、day 1..=31、hour/minute/secondの範囲を検査する一方、月ごとの日数・閏年を検査していない。days_from_civilはdayが月末を超えた値も隣月へ正規化する。Coreのcheck_metadataは日時文字列をline_okで検査するだけで、暦日妥当性を拒否しない。UIのrecordedPartsはDate.UTCによる実日付チェックを行うが、metadataProblemは暦日妥当性をcommit拒否条件にしていないため、警告表示のある不正日付も保存可能。
+- Rust delayedのseconds加算はtrim head/tailから供給される。通常の音声長に対する整数演算は余裕があるが、巨大duration境界の追加検証は別途必要。今回の指摘は月日妥当性に限定し、整数overflowを根拠なく同じ問題へ統合しない。
+
+### 3回目: counterexamples / false positives / test gaps
+- **RES-P3-086** counterexample: metadata.recorded_atに `2026-02-30T10:00:00` を設定する。UIのrecordedParts/recordedClockは実日付として解釈できず注意表示を出すが、metadataProblemは改行/文字数のみを検査するためSetProjectMetadata送信を止めない。Coreのvdoc::check_metadataもline_okのみで受理する。後に音声の先頭を1秒trimすると、delayedはday=30を有効範囲1..31として受理し、days_from_civilが2月30日を3月2日相当へ正規化して `2026-03-02T10:00:01` を生成する。ユーザーが入力した不正な自由記述日時が、trim操作によって別の日時へ黙って変化する。末日を超える日付（例: 4月31日）でも同型。月ごとの日数と閏年を検証してから補正するか、日時として妥当でない値は元文字列を保持する必要がある。回帰テストは2月30日、4月31日、平年2月29日、閏年2月29日、通常の月跨ぎ/年跨ぎを含める。確度: confirmed（静的コード経路と入力条件が一致）。優先度P3。
+- False-positive exclusions: onSave transport rejectionの未処理説は、useDocumentSession.runがinvoke rejectionをCommandResultへ正規化するため除外。メニュー配置の重複/未知IDはparseQuickLayout/parseSideItemsで除去され、moveItemはID未存在・端位置でno-op。readOnlyのcommitも停止される。これらを不具合として登録しない。
+- UIとCoreの検証差: metadataProblemは参加者/タグの重複をtrim前の文字列で判定する一方、送信値はtidyMetadataでtrimされるため、`[" a ", "a"]` のような入力はUIの事前検証を通過しCoreで重複拒否される。またUIのsingle-line検証はCR/LFのみだがCoreのline_okは全制御文字を拒否し、description/custom valueも制御文字許可範囲に差がある。いずれもrejected結果がProjectInfoPanelのerrorへ表示されdraftは保持されるため、現時点ではUX/validation parityの改善候補とし独立指摘にはしない。
+- Test gaps: editorCommands.test.tsはmenu IDの重複、parse、順序、未知ID除去を確認するが、MenuEditorsの操作イベント・複数領域間移動・rapid successive changes・keyboard/focus・狭幅表示はcomponent testで確認していない。ProjectInfoPanelの専用component testは見当たらず、debounce/blur/unmount commit、echoと録音時刻更新の競合、CommandResult rejection後の再送、readOnly、custom key候補の登録/削除、project switchを統合して検証していない。project_metadata.rsのdelayed testsは正常な月末/年跨ぎを確認するが、月日不正・閏年境界を検査していない。vdoc metadata testsは文字数/改行/重複/未知項目保持を確認するが、暦日妥当性は仕様として検証していない。テスト/CI/axe/実機は未実行。
+
+### Batch 70 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| MenuEditors / layout | ID whitelist・重複除去・native controls | component操作/keyboard/focus/rapid event tests |
+| ProjectInfoPanel commit | debounce/blur/unmount flush、echo保護、rejection rollback | unmount/close/project-switch統合試験 |
+| Metadata validation | 文字数/制御文字/重複のUI-Core差が一部残る | trim後の重複判定・control validation parity |
+| Metadata time trim | 月日妥当性の検査なしで暦日を正規化 | RES-P3-086 |
+| Responsive / a11y | CSS overflow/ellipsis、native inputs、aria labels | zoom/long locale/high contrast/screen reader acceptance |
+
+**結論:** MenuEditorsとeditorCommands/menuLayout、ProjectInfoPanel/SideMenuの保存配線、projectMetadata.ts、TypeScript contract、Mock、Rust Core/VDocのmetadata validationおよび音声trim時の日時補正を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3は **RES-P3-086**（不正な暦日がmetadataとして受理され、trim時に別の有効日時へ暗黙正規化される）。UI/Core検証差、ProjectInfoPanelのunmount flush、メニュー操作の統合テスト不足は候補・受入項目として記録。コード修正なし。テスト/CI/実機検証未実行。mainへのマージなし。次Batchは残存ファイル棚卸しと照合し、起動・権限・エラー表示、未確認CSS/テスト、build/package/docs/lockfileを重複なく分割して継続する。
+
