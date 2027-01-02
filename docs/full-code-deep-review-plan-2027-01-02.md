@@ -2974,3 +2974,67 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | existing project and general MockBackend tests statically reviewed | Vitest execution and missing command parity tests |
 
 **結論:** Mock project/recovery/filesystemの6モジュール全体とMockBackend dispatch/test関連範囲を3passで静的Deep Review。新規P2としてRES-P2-018（read-only project renameのCore command境界チェック欠落）を登録。Mockの検索遅延/復元簡略化はpreview fidelity gapとして記録し、製品バグには昇格しない。テスト実行なし。コード修正なし。mainへのマージなし。次段階はMock batch/settings/edit/input modulesまたはASR adapter/batch remaining modulesへ継続。
+
+
+## Stage 1 追加バッチ42: Mock Backend batch/settings/input-device operations（2027-01-02）
+
+### 対象と取得範囲
+
+以下を全範囲取得し、Mock command validation、state transition、event ordering、timer lifecycle、Core実装との契約差分を3passで確認した。
+
+- apps/desktop/src/backend/mock/batchOps.ts
+- apps/desktop/src/backend/mock/settingsOps.ts（930行）
+- apps/desktop/src/backend/mock/settingsState.ts
+- apps/desktop/src/backend/mock/inputDevices.ts
+- apps/desktop/src/backend/mock/MockBackend.batch.test.ts
+- apps/desktop/src/backend/mock/MockBackend.settings.test.ts
+- apps/desktop/src/backend/mock/MockBackend.inputDevices.test.ts
+- Cross-check: crates/app-core/src/key_bindings.rs、先行レビュー済みのbatch/input-device Core implementation and contract
+
+### 1回目: command contract・validation・state invariants
+
+- BatchBundleはBatchViewとinterval timer collectionを保持。EnqueueBatchは空pathを拒否し、queued jobsを生成してpauseされていなければ先頭をrunningへ移す。Cancel/CancelJob/Retry/RetryFailed/Relocate/Removeの状態条件とUnknownItem応答を確認。
+- batch summaryはcancelledをtotalから除外し、completedのみをcompletedへ算入。StatusView.batchはrunning/queued数とdeterminate progressをBatchViewから再計算。advanceRunningBatchはrunningをcompletedにし、次のqueued jobをrunningへ進める。
+- Pause/Resume/Cancelでpaused/throttle状態を変更。RemoveBatchJobはrunning/publishingを拒否。RetryBatchJobはfailed/interruptedだけを受理。unavailable時はbatch command群をFeatureUnavailableで拒否。
+- SettingsBundleはASR settings/voiceprints/dictionaries/terms/categories/features/serial/keybindingsを分離。settingsSnapshotEventsは各viewをstructuredCloneし、辞書語一覧はDictionaryTerms要求時に別イベントで返す。
+- Dictionary extrasはunknown dictionary、同一辞書へのtransfer、空transfer、category空白/重複、CSV parse errorを検証。Transfer move/copyはmergeTermsを通し、移動元削除はmoveのみ。CSV importはreplace/mergeを区別。
+- ASR設定はproject overrideとeffective値をrecomputeEffectiveで再計算。主言語のavailability、英語モデル利用不可、known speakers/dictionariesのavailable表示、hotword BMP制約、voiceprint profile存在、backup passphrase最低長、common dictionary rename/delete禁止を確認。
+- InputDevice Mockは固定デバイス、meeting ID parser、selectedMissing、channel selection、level-test lifecycleを確認。meeting modeはchannel override不可、device changeはchannels reset、invalid deviceはUnknownItem、channel indexはdevice channel countを超えられない。
+- keyBindingsProblemは最大256 bindings/4 keys per action/64文字/action uniqueness/同一action内key重複を確認。Rust key_bindings::checkと同じく、異なるaction間の同じkeyはUI contextが競合判定するため許容される。
+- このpassではMock preview implementationとCore persistent/native behaviorを分離し、mockのexport/importが実ファイルを読まないことを製品機能の欠陥と扱わない。
+
+### 2回目: concurrency・timers・state isolation・event sequencing
+
+- Batch timerはMockBackend batch scenarioで2秒間隔にadvanceRunningBatchを呼び、clearBatchTimersは全intervalをclearする。batch completionはemitBatch経由でBatchChanged/StatusChanged/Noticeをまとめて送る。pause時はadvanceを停止し、最後のjob完了時はthrottleをfullへ戻す。
+- EnqueueBatchのIDはDate.now()+index。別々のenqueue commandが同一ミリ秒に同じ件数で実行されるとIDが重複し得る。重複時はfind(jobId)系commandが先頭jobだけを対象にし、UI key identityも衝突する。Mock-onlyだが再現可能なtimer/rapid interaction edge。
+- SetProjectDictionariesはengine=applyingを通知後、900ms timeoutでappliedへ変更する。連続設定変更にgeneration tokenがないため、古いtimeoutが新しい設定のpending期間中にappliedを早出しする可能性がある。実Core engine lifecycleの証拠ではなくMock status fidelity issue。
+- SetAsrSettings/SetHotwordsはapplying/waitingForIdleとappliedを同期呼び出し中に連続emitするため、実際の非同期エンジン完了待ちを模擬しない。UIの状態表示確認用として許容するが、競合/失敗の検証には使えない。
+- Voiceprint workingは同一handler呼び出し内でtrue/falseの両方をemitする同期Mockで、実native storeの並行busy期間/失敗を模擬しない。RestoreVoiceprintsはbackup存在を確認するが実データを復元せず、Noticeと現在stateを再emitするpreview stub。
+- ExportAudioは1秒無音WAVをmockWriteFileへ渡し、300ms後にNotice。ExportSettings/ExportKeyBindings/ImportSettings/ImportKeyBindingsは実ファイル内容の読み書きを行わず固定イベントを返す。これは明示的Mock limitationであり、本番export pathのレビュー結果とは分離。
+- Input level testは開始前に既存intervalをclearし、device change/channel change/録音開始時もstopTestを通る。MockBackend instance teardown時にlevelTest timerを明示終了する公開disposeは見当たらず、component lifecycleがinstanceを破棄した場合のtimer残存はMock test/runtime fidelity gap。
+- settingsStateのeditorName/recordChangesはmodule-level stateで、同一browser module内の複数MockBackend間で共有される。アプリ共通設定のプレビューとしては一貫する一方、unit test isolationは明示的resetを持たないため、テスト順序依存が生じないか注意。
+- Testsはbatch enqueue、recognition lock、ASR settings/effective mode、dictionary add/update/delete/categories/CSV/transfer、voiceprint short passphrase、input device list/selectを静的に確認。timer collision/stale timeout/voiceprint restore data/timer teardownは直接テストされていない。
+
+### 3回目: counterexample・Core parity・false-positive review
+
+- Rust key_bindings::checkもaction uniquenessと同一action内key duplicateを検証し、異なるaction間の重複キーはUI contextに委ねる。Mockのlocal keys Setはこの仕様に一致し、cross-action collisionを欠陥として扱わない。
+- Batch job id collisionは同じDate.now millisecond内に同じindexを生成する二つのEnqueueBatchを並行/連続投入すれば成立する。Mock UIでのjob操作とReact key identityに影響するため **RES-P3-057** として登録。Mock-only、実Coreのjob identityには波及しない。
+- Project dictionary timeout raceはt0でA、t0+800msでBを設定すると、A timeoutがB設定から100ms後にengine=appliedを送る。Bはまだ反映待ちでも表示がappliedとなり得るため **RES-P3-058** として登録。Mock-onlyであり、実Coreのengine generation handlingを別途確認する。
+- Input device timer teardownはMock backend objectの破棄時に明示cleanupを持たない可能性があるが、現在のBackend interfaceにdispose contractはなく、ブラウザpreviewでは画面寿命と同じwindow lifetimeである。独立P3にはせずMock lifecycle test gapとして残す。
+- Module-level mock change history stateはアプリ共通のプレビュー設定を意図した可能性が高く、単純にinstance isolation defectとは断定しない。test setup/resetの有無を今後のtest infrastructure reviewで確認する。
+- RestoreVoiceprints/ImportSettings/ExportSettings等はコメント/設計上Mock stub。実処理を行うと誤認させるテストはない。製品P2/P1へ昇格しない。
+- 3回目の反証で新規P0/P1/P2なし。P3-057/058のみ追加。Core key binding validationとの不一致はなし。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Batch lifecycle | enqueue/pause/resume/cancel/retry/relocate/remove/progressを確認 | RES-P3-057 rapid enqueue ID collision |
+| Settings validation | ASR/voiceprint/dictionary/CSV/keybinding constraintsを確認 | native settings integration and persistence tests |
+| Dictionary operations | categories/transfer/merge/replace/term count/event shapeを確認 | malformed category/large import property tests |
+| Voiceprint mock | enroll/rename/active/delete/backup/restore stateを確認 | real store busy/failure/restore behavior reviewed in native layer |
+| Input devices | device existence/channel selection/level test stop-startを確認 | timer teardown test and real device hotplug |
+| Async status | project dictionary delayed apply and export notice timersを確認 | RES-P3-058 stale timeout generation |
+| Tests | 3 MockBackend test files reviewed statically | Vitest execution and timer race tests |
+
+**結論:** Mock batch/settings/input-device 4 modules plus settingsState and 3 test filesを3passで静的Deep Review。新規P0/P1/P2なし。Mock-only P3としてRES-P3-057（rapid enqueue ID collision）とRES-P3-058（project dictionary apply timer stale completion）を登録。テスト実行なし。コード修正なし。mainへのマージなし。次段階はMock edit/recognition/speaker/text modulesと残るASR adapter/batch modulesへ継続。
