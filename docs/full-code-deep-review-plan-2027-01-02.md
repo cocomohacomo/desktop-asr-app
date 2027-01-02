@@ -1392,3 +1392,48 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Mailbox ordering | Final→InputModeUsed→JobFinishedをtest codeで確認 | full ASR queue stress |
 
 **結論:** Actor recognition lifecycleの1276行について、durable start/terminal contract、worker/cancellation/memory、stale identity/rollback/反証の3passを実施。新規P0/P1/P2なし。partial replay failure rollbackとfailed start binding cleanupを追加確認候補として記録。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ16: Actor maintenance・backup scheduling・leftover recovery（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/actor/maintenance.rs 全541行を3分割で取得して確認した。関連するvdoc BackupStore/restore/recover_leftover/find_leftovers、Actor shutdown/Save/Backup message、Maintenance stateを照合した。テスト実行なし。
+
+### 1回目: persistence marker・backup state・restore contract
+- save_startedはpending-saves内へtarget pathを含むJSON markerを書き、save_endedで削除。起動時scan_leftoversはmarkerからtarget parentを特定し、vdoc::find_leftoversでtemp候補を探し、inspect_leftoverでmanifestを検査してLeftover viewを作る。
+- attach_data_dirはapp DB open/recovery、vdoc BackupStore、AudioCache、retired peaks cleanup、pending save scan、backup timerを順にattach。directory creation failureは設定DB unavailable noticeへ伝播。
+- Backup workerはstore.create_until(path, project, stop)を専用threadで実行し、automatic成功時だけcompact_until。BackedUp messageでstate更新。save/rename前はautomatic backupへstop flagを立て、manual backupは完了を待つ。
+- tickはrecording tail retry、autosave、backup dueを処理。start_first_backupは新規project/保存後にbackup世代が無い場合やinterrupted backup後に再開。exit backupはworker完了を待ち、current project pathの最新backupを作る。
+- restore_backupはbackup IDをcurrent backup listで照合し、save markerを作成、BackupStore.restore後にopen_project。recover_leftoverはID照合/project switch guard/problem check後にvdoc::recover_leftoverし、open_project。discard_leftoverはvdoc::discard_leftover後に一覧から削除。
+- このpassで新規P0/P1 backup corruption/restore contract欠陥は確定しなかった。
+
+### 2回目: worker lifecycle・I/O・crash recovery
+- backup_worker JoinHandleはMaintenanceに保持。save前にyield_backup_to_saveでtakeし、rename pathでjoinしてWindows共有フォルダのread lockを解放。backup_interruptedを立て、保存後start_first_backupで再作成。
+- shutdown backup_on_exitはworkerをjoinしてからproject pathを再取得し、store.createで最後の世代を確保。CoreHandle側のshutdown waitはboundedであり、actor thread自体が期限超過した場合はdetachされる。
+- scan_leftoversは別threadで実行し、Actor startupを止めない。markerが壊れている場合はskipして残す。temp候補は重複pathを排除し、inspect failureはproblemとしてUIに見せる。
+- Marker fileのtarget pathはsave commandで指定した実際のtargetであり、scan時はparent folderを調べる。recover/discardは利用者が選んだLeftover IDをCore側で照合してから実行する。vdoc::recover_leftover/discard_leftover側のpath safety contractは別レビュー済み境界と照合。
+- **RES-P3-028**: backup_on_exitはMaintenance.backup_worker.join()を無期限に待つ。CoreHandle.shutdownの外側にはwait timeoutがあるためUI shutdownはboundedだが、期限超過後もActor threadとbackup workerはdetach状態で動き続ける。プロセスが生き続ける環境ではresource/threadが残る可能性。shutdown時にbackup_stopを立て、bounded join後はstartup recoveryへ委譲する方針を確認する。
+- BackupStore::create_until stop tokenはautomatic backup yield用。shutdown pathはbackup_stopを立てず、joinを続ける。保存中はWindows lockの都合でmanual backupをjoinする設計。manual operationとshutdown policyを分ける必要性は確認候補。
+- save_started marker writeはsync_allを呼ばず、power lossでmarkerだけ失われる可能性。ただしmarkerはrecovery補助で、vdoc save itselfはatomic/durable save pathを持つ。marker lossだけでtarget破損にはならない。
+- 性能/large backup/大量marker/long shutdown backupは未測定。
+
+### 3回目: corrupt marker・path traversal・failure semantics
+- scan_leftoversはmarker JSON deserialize failureをskipし、markerを削除しない。壊れたmarkerが残り続けるが、誤ったtemp recoveryを行わないfail-closed behavior。
+- marker.target parentを直接scanするため、改変markerが任意directoryを指すとそのdirectoryのvdoc temp candidatesを表示する可能性。recover_leftoverはtemp/targetのmanifest/owner/hash validationをvdoc layerで行う必要。vdoc helperの契約は既存review対象で、ここで新規の任意file overwriteを確定しない。
+- restore_backup/recover_leftoverは復元前にproject switch guardを確認。recover_leftoverはrecovery後にopen_projectが失敗してもtempはtargetへ移動済みなのでLeftover一覧から削除する。ファイル自体の回収は完了しているため整合する。
+- backup_finishedはinterrupted backup errorをbackup_stoppedへ変換し、backup stateを再作成可能にする。worker resultの遅着/duplicate completionを抑止するgeneration tokenはないが、BackupState running guardとsingle backup worker制約で通常同時実行はない。
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-028を登録。
+
+### 追加指摘
+- **RES-P3-028**: crates/app-core/src/actor/maintenance.rs::backup_on_exit。shutdown pathでbackup workerをunbounded joinし、backup_stopを立てない。CoreHandle側はwait timeoutでactor workerをdetachするが、actor/backup threadはprocess終了まで継続し得る。shutdown cancellation + bounded join/recovery handoffを確認。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Save marker | marker create/remove/startup scanを確認 | marker fsync・malformed path fixture |
+| Backup worker | create/compact/stop/yield/restartを確認 | shutdown stop token・bounded join |
+| Backup restore | ID/project guard/restore/open/noticeを確認 | filesystem fault injection |
+| Leftover recovery | marker scan/inspect/recover/discardを確認 | malicious marker target/path contract |
+| Shutdown | CoreHandle outer waitとactor backup joinを照合 | process remains alive after timeout test |
+| Timer/autosave | due/tick/first backup/retry logicを確認 | long backup/large project benchmark |
+
+**結論:** Actor maintenanceの541行について、marker/backup/restore contract、worker lifecycle/I/O/crash recovery、corrupt marker/path/failure反証の3passを実施。新規P0/P1/P2なし。RES-P3-028を登録。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
