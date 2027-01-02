@@ -4706,3 +4706,64 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | SideMenu auto-hide / resize | pin/overlay/besideとpointer/focus制御を確認 | overlay ownership / focus integration tests |
 
 **結論:** CaretMenu/PopoverButton、SideMenu/useSidePanel/ProjectInfoPanel、NoticeStack/NoticeBadge/noticeQueue、StatusBar/StartupStatus/RecordingSourcePickerを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-032**（PopoverButtonがTab keydownでfocus中のportal panelをunmountし、既定Tab移動先が不定となるkeyboard focus-order欠陥）1件。新規P3は **RES-P3-078**（CaretMenu close後のeditor focus復帰なし）と **RES-P3-079**（NoticeBadge panel内からEscape/outside closeした際にtriggerへfocus復帰なし）2件。ProjectInfoPanel連続保存応答順、global popover ownership、nested live-regionの読み上げは候補/テスト不足として留める。コード修正なし。テスト/CI/axe/実機スクリーンリーダー未実行。mainへのマージなし。次Batchは残存UI components / overlays / OS error and permission presentation、未レビューのCSSとcomponent integrationを依存グラフで棚卸しして継続する。
+
+
+## Batch 67: Home / media import / batch screen / libraries / workspace shell（2027-01-02）
+
+### 対象と境界
+- `AppShell.tsx` の media selection/import flow: `placeFor`、`acceptMedia`、`chooseMedia`、file-drop、save-path selection、`runImport`。
+- Home UI: `HomeScreen.tsx`、`HomeNewProject.tsx`、`ImportReview.tsx`、recent project search / open / recovery entry points、`ProjectCare.tsx`。
+- Batch UI: `BatchScreen.tsx`、queue controls、retry/relocate/remove/cancel actions、confirm flow。
+- Library UI: `LibrariesScreen.tsx`、dictionary create/edit/import/export、voiceprint backup/restore/actions、feature/settings status presentation。
+- Shared workspace shell: `WorkspaceShell.tsx` / CSS、navigation, progress, responsive layout.
+- Batch62のbatch worker/cancel backend、Batch65/66のgeneric dialogs/notice/popover internalsは再レビュー対象外。Batch59/66で記録済みのpath delimiter issueも再登録しない。
+
+### 1回目: component contract / state / dataflow
+- AppShellはHome/Editor/Libraries/Batchを単一screen stateで切替。open/new/restoreはrunGuarded経由で未保存確認、Workspace navigationはreturnScreenを更新。native launch filesはsubscribe後takeで取りこぼしを防ぎ、openPathRefで最新callbackを参照する。
+- media選択はOS choosePathsまたはPrompt fallbackからraw path listを得て、newline/comma/semicolonで分割しacceptMediaへ渡す。acceptMediaはHomeへ遷移、source folder writable確認、temp dir取得、paths/title/batch/path state設定。single fileはInspectAudio、multiple/batchはoutput folderをセット。file-dropも同じacceptMediaRef経由。
+- ImportReviewはsingleとbatchを分け、singleはinspection verdictがsupported/environmentDependentの場合のみImport enabled。title lengthをMETA_LINE_MAXで検証し、save pathとfallback表示を行う。selection後scrollIntoViewを実行。
+- runImport batch pathはEnqueueBatch accepted後にreview stateをclearしてBatchへ遷移。single pathはImportAudio accepted、任意のSetProjectMetadata、SaveAs、Editorへ遷移し、saveSettled status後にStartRecognition。finallyでimporting解除。
+- HomeScreen recent projectsはname/folder filter、2文字以上で300ms debounce SearchProjects。結果はprojectSearch.queryが現在queryと一致する場合だけ表示。recent rowはavailable/readOnly/unavailableでopen/refreshを分岐。RecoveryBanner/LeftoverBannerはapply/defer/delete/recover/discard commandへ接続。ProjectCareはrevision/backup restoreとBackupProjectを提供。
+- BatchScreenはBatchViewを表示。queue-level pause/resume/cancel/retry-failed、job-level retry/relocate/cancel/remove、unconfirmed resultのdiscard confirmationを持つ。state/progress/detail labelはstate unionとprogress kindを分岐して表示。
+- LibrariesScreenはvoiceprints/dictionaries/settings tab。dictionary selectionはactive dictionary snapshotからchecked stateを同期。terms requestはtab/selectedDict変更時。CSV exportは対象dictionary terms eventを待ち、native writeFileまたはbrowser download。create dictionaryはCreateDictionary accepted後に新しいIDがdictionariesへ届くのをpollし、initial terms/CSVを適用。voiceprint backup/restoreはpassphrase prompt後command。
+- WorkspaceShellはheader/navigation/pageの3領域。960px以下でicon rail、600px以下で横スクロールnavigationへ切替。active page nav itemはaria-current=pageかつclick無効。FileProgressはuseShownProgress経由で表示。
+
+### 2回目: keyboard / focus / async race / failure / resource
+- **acceptMediaの非同期選択競合:** acceptMedia(paths)はplaceFor(first)のdirectoryWritable/tempDir await前にscreen=homeへ遷移するが、呼び出し単位のrequest sequence/cancellation guardがない。複数のchooseMedia/dropが重なると、後から選んだBのplaceForが先に完了してBを表示した後、先行AのplaceForが遅れて完了するとAがimportPaths/importPath/importSavePath/importBatchを上書きし、InspectAudio(A)を発行する。ユーザーの最後の選択が古い処理に上書きされる。ImportReviewはその時点のstateをそのまま表示し、runImportも同stateを実行するため、誤ったファイルを意図せず取り込む可能性。**RES-P2-033**として登録。
+- acceptMediaはdirectoryWritable/tempDirのrejectをcatchしない。onDrop callbackはvoid acceptMediaであり、chooseMediaのasync IIFEも呼出し元でcatchしないため、path access/temp directory query failureでunhandled rejectionとなり、review stateは更新されず利用者向け理由も表示されない。directoryWritable/tempDirが通常失敗し得るかの実装・OS条件を確認し、現状はP3候補。
+- placeForはsource folderがwritableでもtempDirを必ずawaitする。tempDir取得が失敗した場合、source folderを使えるケースまでimport reviewを止める。tempDirはfallbackが必要なときだけ要求できるため不要なfailure coupling。実装上のtempDir failure頻度が不明なためP3候補。
+- runImport singleはImportAudio accepted後、SetProjectMetadataのCommandResultを確認せず、SaveAsへ進む。title設定がrejectedでも保存/recognitionへ進み、入力したproject titleが反映されない可能性。UI側でtitle lengthは制限するが、Core側拒否や状態変化は残る。保存前のmetadata rejectionを扱うテストが見当たらずP3候補。
+- runImport singleはSaveAs rejectedでもclearImportしてEditorへ遷移し、保存/recognitionは中止する。音声自体はImportAudioで文書へ入っているため失われないが、review panelと入力したtitle/save destinationを消す。SaveAs失敗後はユーザーが再試行できる画面状態を維持するべきであり、**RES-P3-080**として登録。
+- runImport batchはEnqueueBatch rejectionならclearImportしないので再試行可能。finallyでbusyを必ず解除。single ImportAudio rejectionもclearImport前なのでreview維持。ImportAudio accepted後のSaveAs rejectionだけclearImportが先行する非対称性を確認。
+- single importでSetProjectMetadataがrejectedでもSaveAsへ進むため、上記P3候補と関連する。StartRecognitionはsaveSettled後に呼ばれ、save failedなら開始しない。save waitはstatus predicateで解決される。
+- startRecordingはNewProject accepted後にStartRecordingをawaitするが、StartRecordingのCommandResultを検査せずsetScreen(editor)する。録音開始拒否でもEditorへ遷移し、録音が開始したと誤認する可能性。状態バーで拒否理由が見える場合があり、画面遷移自体はデータ破壊なし。P3候補。
+- HomeScreen search requestはqueryごとに300ms debounceしcleanupでtimerをclear。response orderはbackend側で最後の結果が遅れて到着する可能性があるが、projectSearch.query照合により別queryの結果は現query panelへ表示しない。古いquery結果が最後に保存されると現queryの検索結果が到着するまでloading表示が続くが、誤った結果を表示しない。
+- HomeScreen highlightはsnippet.split(query)のcase-sensitive literal split。backend検索がcase-insensitive/normalization searchの場合、hit自体は返ってもcase差がある抜粋は強調されない。検索結果の欠落ではなく表示品質でありP3未満。
+- LibrariesScreen createDictionaryはCreateDictionary accepted後、新規dictionary IDがlatestDictionariesへ現れるまで25ms間隔×40回（最大約1秒）poll。期限切れ時のerror/notice/retryはなくsilent return。実際のCore event→React projectionが1秒を超えるとdictionary自体は作成済みだが、initial terms/CSVのSetDictionaryTerms/ImportDictionaryCsvが実行されず、作成時に入力した用語/CSVが失われる。MockはDictionariesChangedを同期emitするため通常テストでは遅延を再現しない。**RES-P3-081**として登録。
+- createDictionaryはSetDictionaryTerms/ImportDictionaryCsvの後続CommandResultを検査しない。後続commandがrejectしてもdialogは既にcloseし、作成済み辞書に初期用語が入らない/CSV未取り込みとなる。Core validation failure時にNoticeが出る場合はあるが、UIは成功/失敗を区別していない。P3候補。
+- Dictionary exportはexporting single stateを使い、selected dictionary terms eventのidentity changeとdictionaryId matchでCSV化。連続exportは最後のexporting requestのみを待つ設計で、先行要求のresponseはid mismatchで無視される。古いrequestが最後に到着しても新しいexportのtermsを上書きしない。response identityが変わらないevent pathは追加確認候補。
+- Voiceprint restoreはpassphrase prompt後RestoreVoiceprintsをawaitするが、UIで結果を直接表示せずbackend Notice/lastResultに依存。passphrase cancelは何もしない。RenameVoiceprintはwindow.promptで空文字/Cancelを無視、whitespace-onlyはcommandへ渡る。Core validation側で拒否される前提。Backup/restore actionsにbusy disableが一部なく、rapid repeated commandはCore busy rejectionをnoticeで扱う。
+- BatchScreen queue controlsはbatch null/emptyでもPause/Resume/Cancel/RetryFailedを常時表示し、無効状態をbutton disabledで表現しない。commandはCore側が状態を検証するためデータ破壊は未確認。job-level stateに応じactionを出し分け、publishing中はremove/cancelを出さない。既存P2-029 bulk cancel raceと重複するUI defectは確認せず。
+- RecoveryBanner delete dialogはpending idを現在のrecoveriesから再解決し、対象が消えればdialogも消える。LeftoverBannerはverified=falseでrecover disabled、discardは可能。ProjectCare restore commandsはHomeScreenからAppShellのrunGuarded wrapperへ渡され未保存確認を経由。
+- WorkspaceShell active nav itemはclickを無効化、responsive navigationは横scroll。CSS grid/pageはmin-height:0とoverflow:autoで本文scrollを分離。狭幅時topbar/header controlsのoverflowは視覚的な実機検証が必要だが静的な確定不具合なし。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P2-033 counterexample: chooseMedia(A)を実行し、AのdirectoryWritable/tempDirが遅延。直後にchooseMedia(B)を実行しBのplaceForが先にresolve。BのImportReviewが表示された後にAのplaceForがresolveするとAが全import stateを上書きし、InspectAudio(A)も発行される。最後に操作したBをimportするつもりでprimary actionを押してもAが対象になる。file-dropからも同じacceptMediaへ並行流入可能。request generation idを発行し、最新selectionだけがstate/InspectAudioへ反映されることをdeferred promise testで確認する必要。
+- RES-P3-080 counterexample: single file importでImportAudio accepted、SetProjectMetadataを実行し、SaveAsがrejected (permission denied/disk full/path conflict)。runImportはsaved resultを確認する前にclearImport()とsetScreen(editor)を実行するため、review UIとtitle/save destinationを失う。document/audio自体はImportAudioで保持されるためデータ全損ではないが、save retryに必要な入力が消える。batch pathはenqueue rejection時にreviewを維持するため挙動が非対称。SaveAs rejectionをdeferred/rejected commandで検証し、retry pathを保つ必要。
+- RES-P3-081 counterexample: CreateDictionary returns accepted but DictionariesChanged event/projection is delayed longer than 1 second. Poll loop exhausts and returns silently. The dictionary later appears but initial terms and CSV are never sent. Mock emits synchronously so current MockBackend tests cannot expose the timing boundary. Replace bounded blind polling with an event-backed waiter with timeout surfaced to UI, or retryable state; test delayed projection >1s and rejected follow-up commands.
+- false-positive exclusions: HomeScreen projectSearch.query check prevents stale query results from appearing as current query; acceptMedia uses acceptMediaRef to avoid stale callback closure but does not solve overlapping async invocation order; runImport batch keeps review on enqueue rejection and always clears busy in finally; single ImportAudio rejection also retains review; RecoveryBanner re-resolves pending id before render; LeftoverBanner disables recovery for unverified items; ProjectCare restore actions are wrapped by AppShell unsaved confirmation; WorkspaceShell active nav button is not re-fired; BatchScreen hides job cancellation/removal in publishing state.
+- Test gaps: No focused AppShell/acceptMedia deferred-promise tests for overlapping file selection/drop and placeFor failure; no single-import SaveAs rejection test that asserts review/title/path retention; no metadata rejection test after ImportAudio; no delayed DictionariesChanged projection test beyond 1s for DictionaryCreateDialog initial terms/CSV; no follow-up SetDictionaryTerms/ImportDictionaryCsv rejection tests; no export dictionary response-order tests; no rapid voiceprint backup/restore and device/passphrase error UI tests; no BatchScreen empty/paused/active-state command enablement tests; no responsive WorkspaceShell 960/600px layout and keyboard nav integration test. Existing MockBackend.settings.test.ts covers basic dictionary operations and CSV command behavior but not LibrariesScreen create polling. Tests/CI/axe/screen-reader/device verification not executed in this batch.
+
+### Batch 67 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Media selection/import | import flow and verdict gate are clear; overlapping placeFor completions can overwrite latest selection | RES-P2-033 |
+| Single import save failure | document remains imported, but review metadata/path are cleared on SaveAs rejection | RES-P3-080 |
+| Dictionary create with initial data | fixed 1s polling can silently skip initial terms/CSV | RES-P3-081 |
+| Home project search | query identity guard prevents stale result display | deferred search response tests |
+| Batch queue UI | state-gated job actions; queue-level controls remain enabled in empty states | empty-state command tests |
+| Library voiceprint/dictionary flows | command/event flow mostly clear; follow-up rejection and async event delays under-tested | delayed projection / command rejection tests |
+| Workspace shell | responsive navigation and content scroll separation | 960/600px visual and keyboard acceptance |
+
+**結論:** AppShell media import, Home/HomeNewProject/ImportReview, BatchScreen, LibrariesScreen, ProjectCare, RecoveryBanner/LeftoverBanner, WorkspaceShellと関連CSSを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-033**（acceptMediaの非同期placeFor完了順により古いファイル選択が新しい選択を上書きし、誤ったファイルをimportする可能性）1件。新規P3は **RES-P3-080**（single importのSaveAs rejection時にreview/title/pathをclearして再試行情報を失う）と **RES-P3-081**（CreateDictionary後の新規ID検出を最大1秒pollし、timeout時initial terms/CSVをsilent skip）2件。SetProjectMetadata rejection/follow-up command rejection、placeFor failure、startRecordingのStartRecording rejectionは候補として残す。既存P3-069 path delimiter問題は再登録しない。コード修正なし。テスト/CI/axe/実機確認未実行。mainへのマージなし。次Batchは残存UI/CSSの棚卸しを続け、error/permission surfacesと未レビューの画面・統合境界を分割して確認する。
