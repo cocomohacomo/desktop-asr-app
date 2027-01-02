@@ -6067,7 +6067,7 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 | 新規P3 | RES-P3-104 | playback highlightが同一IDのDOM置換に追従しない |
 
 ### Phase 0 path coverage update
-- Batch91の10 pathをbaseline blob SHA付きで明示。947-path baselineとの再照合で、計画書のBatch対象節に現れるunique pathは暫定426から**436**へ増加見込み。docs 70/97、non-docs 366/850、未照合docs 27・non-docs 484（計511）。次のcoverage再照合で重複・境界を再計算する。
+- Batch91の10 pathをbaseline blob SHA付きで明示。947-path baselineとの再照合で、計画書の全Batch対象節をbaseline treeと完全path境界で再照合した結果、unique pathは**435/947**。内訳はdocs 70/97、non-docs 365/850、未照合docs 27・non-docs 485（計512）。今回の10 pathのうち1 pathは過去の対象節にも既出であり、新規uniqueは9件。
 - Batch91はapps/desktop/src/appの10ファイル。MainEditor.tsxは関連呼出元としてspot-checkしただけで、3-pass対象・coverageには加算しない。
 - 3-passは静的レビュー。Vitest、frontend typecheck/build、実機再生中編集シナリオは実行していない。
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchは同じapp配下の未照合ファイルから、編集/選択/履歴・保存・Timelineの関連実装とテストを小ブロックで続ける。
