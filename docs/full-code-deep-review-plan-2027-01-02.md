@@ -4703,3 +4703,6 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Recording source signal | metering lifecycle cleanup、signal state discrete | rapid command ordering / device hotplug acceptance |
 
 
+| SideMenu auto-hide / resize | pin/overlay/besideとpointer/focus制御を確認 | overlay ownership / focus integration tests |
+
+**結論:** CaretMenu/PopoverButton、SideMenu/useSidePanel/ProjectInfoPanel、NoticeStack/NoticeBadge/noticeQueue、StatusBar/StartupStatus/RecordingSourcePickerを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-032**（PopoverButtonがTab keydownでfocus中のportal panelをunmountし、既定Tab移動先が不定となるkeyboard focus-order欠陥）1件。新規P3は **RES-P3-078**（CaretMenu close後のeditor focus復帰なし）と **RES-P3-079**（NoticeBadge panel内からEscape/outside closeした際にtriggerへfocus復帰なし）2件。ProjectInfoPanel連続保存応答順、global popover ownership、nested live-regionの読み上げは候補/テスト不足として留める。コード修正なし。テスト/CI/axe/実機スクリーンリーダー未実行。mainへのマージなし。次Batchは残存UI components / overlays / OS error and permission presentation、未レビューのCSSとcomponent integrationを依存グラフで棚卸しして継続する。
