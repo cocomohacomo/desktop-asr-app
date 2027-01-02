@@ -5750,3 +5750,56 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了ではない。** 既存Batchのpath-level対象を再構成し、未レビュー文書を優先してからapps/desktop、crates、packages、tools、.github、locales、rootの各pathへ3-pass証跡を割り当てる。
 
 **結論:** Batch85は3文書・計1,198行を3-pass静的レビュー。新規P0/P1/P2/P3なし。過去のR22〜R30 findingを現baselineへ誤継承せず、後続RES/実装記録へ照合。コード修正なし、テスト/CI/実機再実行なし、mainマージなし。
+
+
+## Batch 86: Rust library five-stage review・GPT 3-pass product review・R22〜R24 fix recordの3-pass再監査（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `docs/library-five-stage-deep-review-2026-12-28.md`（457行、blob `532cf6edc9f7c0a173491e2bb74f1d9959426600`）
+- `docs/gpt-three-pass-product-review-2026-12-18.md`（257行、blob `b05314b431cada6a61e7f066b4e81fd749dc3772`）
+- `docs/gpt-review-fixes-r22-r24.md`（72行、blob `0653fb634a8685041131d92d7e513d6a8fa9905e`）
+- 合計786行。全範囲を読み、関連する後続Batch/RES/implementation notesとの整合を照合した。過去記載のCI/bench/device runを今回再実行したものではない。
+
+### Pass 1: scope and technical completeness
+- library five-stage review: 12 Rust crates / 136 Rust source filesのinventory、Stage 1〜5（contract/invariants、invalid input/recovery、concurrency/shutdown、CPU/allocation/peak memory、tests/CI/device gate）、P1-01〜05、P2-01以降、P3候補、implementation order、acceptance matrix、未実施条件、2026-12-28以降の修正追記を確認。
+- GPT three-pass product review: HEAD 05fc862時点の対象範囲（Rust core/ASR/events/persistence/FFI/editing/recording/Windows distribution/CI/docs、UI source excluded）、第1〜3巡の確認観点、GPT-REV-001〜011、prior finding status、remediation chronology、release/device acceptance limitsを確認。
+- R22〜R24 fix record: edit journal replacement atomicity、recording journal overlap PCM equality、EventPump panic isolation、CI preflight and explicit remaining R22〜R30 backlog、acceptance gatesを確認。
+- いずれも履歴文書であり、対象HEADと追記日が異なる。3文書を現baseline source pathの3-pass証明と同一視しない。
+
+### Pass 2: implementation chronology / existing RES reconciliation
+- library reviewのP1-01 Span checked_add、P1-02 no-clobber publish、P1-03 project open worker cap/cancel、P1-04 EngineTurn hard limit、P1-05 Clippy failuresについて、§12の2026-12-28対応記録と後続レビューのRESを照合。過去の「未修正」状態を現状へそのまま継承しない。
+- library reviewのP2-02/03 VDoc open/save peak memory、P2-04 Segment text concat、P2-06 chunk speaker summary、P2-07 JournalWriter capacity、P2-08 gap metadata bounds、P2-09 voiceprint schema、P2-10 batch numeric conversion、P2-11 output device timeout、P2-12 EventPump estimate等の後続対応記録を確認。性能測定値はLinux/containerの記録でありWindowsのUI/実機性能保証ではない。
+- library reviewの§13〜15は公開後のdirectory sync、cancelable Open、unconfirmed publication state、cleanup ownership、old-version recovery等の後続修正を時系列で追記。§15の「公開先を中身にかかわらず消さない」方針が§13の古いprefix matching cleanup案を置き換えることを確認。
+- GPT three-pass product reviewのGPT-REV-001〜006は後続実装記録（SpilledRun、256件/20ms bounded wake、shutdown_wait、capacity-aware estimate、projection diff、single-pass block apply）で状態更新。初期レビューの未解決findingと後続のImplemented表を同時点の状態として混同しない。
+- GPT-REV-007/008の文言・WebView2 policyは利用者決定/文書更新の範囲。完全オフライン導入を保証するものではなく、WebView2 Runtime未導入PCでは別途Runtime取得が必要という境界を維持。
+- GPT-REV-009のRelease workflowは初期レビュー時点の未実行記録に対し、後続記録で2026-12-18手動実行run 50156085589の初回artifact pipeline成功を追記。実配布物のWindows実機起動・実ASR DLLロードはDIST-DEVICE-01等の別ゲートとして残る。初期状態と後続runを分離。
+- GPT-REV-010/011はWindows directory durabilityと実配布DLL ABI確認が未完了。通常CI成功やRelease artifact生成成功でdevice acceptanceへ昇格させない。
+- R22〜R24 fix recordはR22/R23/R24の選択したP0修正のみを記録し、R22 DB restore、R23 gaps/parts、R24 multi-process lock/Actor shutdown等のR22〜R30残作業は明示的に別項目として残す。タイトルにR22〜R24とあっても全領域完了を意味しない。
+- 既存RES-P2-020/029/034、RES-P3-087/092等および既存のjournal/Actor/EventPump/device findingsとの重複を確認。新規P0/P1/P2はなし。
+
+### Pass 3: adversarial contradictions / evidence boundaries
+- library reviewは「136 Rust source filesを5段階確認」とする一方、同じ文書でRust以外のfrontend/tools/外部native library/OS driverを対象外と明記。136件はRust source inventoryだけであり947 tracked blobs全体の完了根拠ではない。
+- library reviewの§12/13/14/15は同一のpublish/recovery論点について修正案を更新している。§15が後続の最終方針であり、§13の途中案を現行のcleanup仕様として引用しない。
+- library reviewの§12「4 workerまで」および§13「4 workers concurrently」のピーク約1.3GBは、当該テストfixture/環境の記録。現在の全入力・全OSに対するメモリhard boundを証明するものではない。
+- GPT product reviewの初期GPT-REV-001/002等は3巡のレビュー時点での指摘で、後半の是正表が後続状態を記録。是正表のImplementedは実装記録であり、当該コミット/CI以降のbaselineで再試験した証明ではない。
+- GPT-REV-009は「Release初回実行成功」と「配布DLLを用いたWindows実機受入未完了」を区別。Release workflowの成功だけで実インストール/ASR E2EをPASSにしない。
+- R22〜R24 fix recordの[x]項目は当時のCI投入前レビューであり、同文書自身がfmt/clippy/test/Windows rename CIを未実施チェックとしている。チェック項目を実行済みCIと読み替えない。
+- 文書間の時系列・証拠境界を分離した結果、新規独立P0/P1/P2/P3は確認しなかった。古いfindingは既存RES/後続修正記録へ紐付ける。
+
+### Batch 86 判定
+| 文書 | 判定 | 留意点 |
+|---|---|---|
+| Rust library five-stage review | 457行3-pass | 136 Rust sourceのみ。frontend/tools/native/deviceは別範囲 |
+| GPT three-pass product review | 257行3-pass | UI source excluded。Release/device evidenceは別ゲート |
+| R22〜R24 fix record | 72行3-pass | 選択的P0修正記録。R22〜R30全体の完了ではない |
+| 新規P0/P1/P2/P3 | なし | 既存RESと重複する再起票なし |
+
+### Phase 0 path coverage ledger update
+- Baseline inventoryは947 tracked blobs、docs 97（tree truncated=false）。Batch86で上記3 docs pathsをbaseline blob SHA付きで明示し、3-pass対象として記録。
+- 過去Batchの「文書名が計画書に登場した」だけの一致はcoverageに数えない。Batchごとの対象path・baseline blob SHA・レビュー範囲・Pass 1/2/3を明記した証跡だけを確定対象とする。
+- docsの正確な残数は、Batch 1〜86の対象pathを重複排除し、baselineの97 docsと1:1照合するまで確定しない。暫定の74/97・77/97は正式進捗値として使わない。
+- 947全pathについてはsource/test/config/fixture/generated/binary/assets/docsを区別したcoverage ledgerが未完成。特にfrontend 442、crates 231、packages 118、tools 34、.github 6に対するpath-level 3-pass証跡の再構成が必要。
+- Design 6件のうちPen 2画像の全画面/全レイヤー/asset参照検査とassets placeholderの扱いは未完。PNG比較画像4点はピクセル/画面内容の検査を別途実施する必要がある。
+- **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは未監査のdocs/ADR/POC・画像資産を続行し、並行して各Batchのpath-level証跡を再構成する。
+
+**結論:** Batch86は3文書・計786行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード修正なし、テスト/CI/実機/benchmark再実行なし、mainマージなし。
