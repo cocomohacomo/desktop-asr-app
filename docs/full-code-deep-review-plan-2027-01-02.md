@@ -991,3 +991,62 @@ events/pump.rs は既存レビューで確認済みのため、今回の主眼�
 | panic/error | odd frame/overflow/reopen cancellation経路確認 | native/OS fault injection・テスト未実行 |
 
 **結論:** Audio残領域・Meeting/Echo・Event generation関連13ファイルについて、契約/データ整合性、lifecycle/メモリ/速度、panic/error/反証の3passを実施。新規P0/P1/P2確定指摘なし。RES-P3-011/012を登録し、RES-P3-013を確認候補として記録。Echoのper-hop allocationは測定待ち候補。今回テスト/benchmark/実機検証は未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ9: Contract wire・Store DB・Domain/Editing test support（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下17ファイルを全範囲取得して確認した。command.rs、event.rs、store/src/lib.rs、editing testsは行範囲指定で分割取得し、u64 wire fieldの注釈も全ファイル横断で照合した。
+
+- crates/contract/src/command.rs、common.rs、document.rs、event.rs、lib.rs、status.rs、wire.rs
+- crates/contract/tests/contract.rs、wire_integers.rs
+- crates/messages/src/lib.rs
+- crates/store/src/lib.rs、tests/store.rs
+- crates/editing/src/lib.rs、tests/text_edit.rs、tests/undo_session.rs
+- crates/domain/src/lib.rs、testing.rs
+
+contract/src/bin/export-ts.rs、contract tests、store testsはコードとして確認したが実行していない。Tauri IPCの実際のシリアライズ/生成TypeScriptとの実機照合は未実施。
+
+### 1回目: wire契約・schema・永続化境界
+- Commandはserde tagged enumでUI→Coreの操作を表し、document mutationにはbaseDocRevisionを付ける。CoreEventはtagged enumでDocumentSnapshot/Patch、Partial/Final、Status、Project、device、dictionary、batch等を表現。DTO自体は入力値の業務検証をせず、Core側で検証する責務分担。
+- SamplePosはu64をJS numberへ写す際にMAX_SAFE_INTEGERをserialize/deserialize両方で拒否。Progress、DocumentView/Patch、Partial、recovery generation、eventのoptional u64 fieldsを横断検索し、すべてjs_safe/js_safe_optの注釈が付くことを確認。未注釈u64 wire fieldは今回の範囲で見つからない。
+- Id16はwire上のString wrapperであり、16文字/ASCII制約をcontract deserializer自体では強制しない。Core/domainのtyped ID境界で検証する前提を確認。UIから不正IDが来た際の変換経路はCore command handler横断レビューで継続確認。
+- DocumentView/SegmentViewは書記素offset、speaker spans、paragraph starts、suggestion、reviewed、notes、chunk links等を明示。DocumentPatchはbaseRevision/docRevisionと連続Segment block/Chunk blockを持ち、UIが不一致時に再同期する契約。
+- StatusViewは録音取得境界と永続化境界を別々に持ち、保存失敗・engine状態・batch progressを分離。Progressのu64はJS-safe wrapperを経由。
+- Store DBはWAL、foreign_keys ON、synchronous NORMAL、quick_check、schema version checkを実施。version1→2はcategory列追加で、VACUUM INTOによる移行前backup後に単一transactionでmigrate。新しいDB版は変更せず拒否。
+- Storeのdictionary/category/term件数・文字数・alias数・boostを制限し、全体置換/import/transferはtransaction内で検証後commitする。common辞書削除禁止、dictionary ID衝突回避、同じ語の位置維持mergeを確認。
+- このpassで新規P0/P1 wire契約破損・DB transaction欠陥は確定しなかった。
+
+### 2回目: メモリ・計算量・migration・test coverage
+- Storeのterm_positionsはHashMapで既存語を索引化し、merge/importでincomingごとに全件線形検索しない。MAX_DICTIONARIES=100、MAX_TERMS=20,000、MAX_ALIASES=16、MAX_CATEGORIES=500の上限がある。
+- set_terms/write_termsは全語をtransaction内で置換。transfer_terms/importはsource/targetを読み、検証後に書き、途中エラーはtransaction rollback。import settingsも同一transaction内なので辞書検証失敗時に設定だけ残らない。
+- all_dictionariesは辞書ごとにterms queryを行うN+1構造だが、辞書数100上限であり、今の規模で重大性能問題とは判断しない。
+- backup_fileはread-only connectionからVACUUM INTOし、verify_fileはintegrity_check/schema version/summaryを確認。migration backupは初回のみ保持し、移行失敗時も元DBをrollback。
+- contractは多数の型・optional/default/rename rulesを持つが、TS exportは生成物のため、生成差分とRust wire serialization testを同一CIで確認することが重要。今回のテストコードにはcommand/event roundtrip、JS safe integer境界、契約形状の比較が存在する。
+- editing testsはUnicode段落境界、randomized text edit、undo/redo stale revision、ASR Final到着、scope差分の整合を確認するコードがある。domain testing helpersはtest-support feature限定で、production exportに含めない。
+- 性能/DB大規模データ/peak RSS/移行中kill試験は未実施。
+
+### 3回目: malformed DB・wire境界・反証
+- js_safeは2^53-1を超える値をserialize/deserialize双方で拒否し、js_safe_optはnullをNoneとして保持。contract内u64 field検索でannotation漏れは見つからなかった。
+- Store::check_textは空/前後空白/文字数超過/control charを拒否。読みはひらがな/カタカナ、boostはfiniteかつ0超〜10、aliasは16件以内、term重複は拒否。カテゴリも重複・空・制御文字・500件超を拒否。
+- **RES-P3-014**: Store::terms / terms_inはdictionary_terms.aliasesをserde_json::from_str(...).unwrap_or_default()で読む。DB内のaliases JSONが不正なら、エラーにせず空配列へ置換して返す。後続のterms編集や辞書importでwrite_termsされると、不正JSONに残っていた可能性のあるalias情報を空として確定保存する。SQLite quick_checkはJSON意味検証をしないため、DBの意味的破損を検出できない。通常はStore自身が有効JSONを書き込むため発生頻度は低いが、破損DBを静かに正常データへ変換する挙動としてP3登録。read pathでStoreError::Corrupt/Sqlへ返すか、DB整合性検査でJSONを検証する方針が必要。
+- Store::settingも不正JSONをNoneへ落とすが、schema shape mismatchを既定値扱いする明示契約であるため、aliasesの破損時dropとは区別し新規指摘にしない。
+- Store::verify_fileはschema version1を許容し、version2で追加されたcategory列をsummary_ofでは参照しない。古いbackupの検査後にStore::openでmigrationする用途と整合するため欠陥とはしない。
+- Store migration backupはbackup.exists()確認後にVACUUM INTOするため、複数プロセスが同時に初回migrationする場合にbackup作成競合の可能性がある。単一インスタンス制約/SQLite lockで防げるかはアプリ起動側の確認が必要で、今回P2には昇格しない。
+- command/event DTOは長いVec/Stringをserde段階で上限拒否しないが、業務上限はCore handlerで検証する設計。Core command handlerのすべての入力上限は別バッチで照合する。
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-014を登録。
+
+### 追加指摘
+- **RES-P3-014**: crates/store/src/lib.rs::Store::terms / terms_in。aliases JSON parse failureをunwrap_or_defaultで空配列に変換し、後続保存でalias情報を失う可能性。破損DBの意味検証・エラー伝播を追加する必要。確度: probable / requires malformed DB fixture.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Command/Event wire | enum/DTO/rename/optional/defaultを確認 | Core handler全commandの入力上限横断 |
+| JS integer safety | 全u64 fieldを検索しsafe wrapper付与を確認 | TS生成artifactとの実CI照合 |
+| Document projection | Segment/Chunk/Patch/Status schemaを確認 | UI patch applyの全分岐 |
+| Store validation | term/category/name/boost/alias/件数制限を確認 | malformed DB semantic validation |
+| Store transaction | set/import/transfer/migration/backupを確認 | concurrent app instance migration・disk-full kill |
+| Memory/performance | HashMap indexing・件数上限を確認 | 20k terms/100 dictionaries benchmark |
+| Test support | domain/editing/contract/store test codeを確認 | tests未実行・fuzz/property未実行 |
+
+**結論:** Contract/Store/Domain・Editing test supportの17ファイルについて、wire/DB契約、メモリ/transaction/test設計、malformed input/error/反証の3passを実施。新規P0/P1/P2なし。RES-P3-014を登録。テスト/benchmark/TS生成比較は未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
