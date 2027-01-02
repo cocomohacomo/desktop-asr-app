@@ -3408,3 +3408,76 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | 5 test filesを静的確認 | bodyClipboard/bodyKeys/caretTime専用tests、Vitest未実行 |
 
 **結論:** 本文clipboard/keyboard/text helper、caret time、replacement/caret mapping、changed point、center segmentの8実装ファイルと5テストファイルを対象に3 passの静的Deep Reviewを実施。RES-P3-066（movedOffset/carriedPointがUTF-16位置を返し、combining graphemeの内部へキャレットを置くためselectionSpanがnullとなり復元に失敗する）を追加。新規P0/P1/P2なし。コード変更なし。Vitest/Playwright/browser/IME実行なし。mainへのマージなし。次はMainEditor/AppShellおよびTranscript/Timeline/SegmentTextのコンポーネント群をサイズ別に分割し、呼出契約と実装を3 passずつレビューする。
+
+
+---
+
+## Batch 47: Transcript本文コンポーネント・話者編集・本文メニュー（2027-01-02）
+
+### 対象ファイル
+
+完全取得した実装:
+- `apps/desktop/src/components/SegmentText.tsx` (344 lines)
+- `apps/desktop/src/components/TranscriptParagraph.tsx` (401 lines)
+- `apps/desktop/src/components/paintTextRuns.ts` (122 lines)
+- `apps/desktop/src/components/SpeakerNameEditor.tsx` (162 lines)
+- `apps/desktop/src/components/EmptyTranscript.tsx` (97 lines)
+- `apps/desktop/src/components/EditorCommandMenu.tsx` (258 lines)
+
+完全取得した関連UI:
+- `apps/desktop/src/components/Transcript.tsx` (641 lines)
+- `apps/desktop/src/components/Transcript.module.css` (452 lines)
+
+テストを完全取得・静的確認:
+- `EmptyTranscript.test.tsx` (36 lines)
+- `SpeakerNameEditor.test.tsx` (32 lines)
+
+### 1回目: React lifecycle・編集契約・DOM ownership
+
+- SegmentTextのcontentEditable DOM ownership、useLayoutEffectによるpaint、dirty/pending/inflightの状態遷移、draft registryのregister/unregister、blur時のflush、onCommit failureを追跡。
+- TranscriptParagraphのstableActions ref delegation、memo境界、segment identity、paragraph block virtualizationのintrinsic size estimate、speaker label/name edit、notes/review markersのNON_TEXT_ATTRを確認。
+- paintTextRunsのdeterministic DOM build、sameBody/key shortcut、selection/caret snapshot、replaceChildren、movedOffsetによるselection復元を確認。
+- SpeakerNameEditorのone-shot early typed input、done guard、blur/escape/enter/tab、candidate cycling、known/new/unassigned candidate生成を確認。
+- EditorCommandMenuからsegmentCommands/CommandMenuへのreadOnly・targets・revision・onClose/onLeaveの接続、suggestion apply/dismiss、trim、export、voiceprint blockerを確認。
+- Transcriptのdraft flushとsuggestion apply、API ref lifecycle、selection/caret operations、follow tail、virtualized paragraph list、partial text reveal、readOnly focusをcross-check。
+
+### 2回目: Unicode・競合・性能・異常系レビュー
+
+- **RES-P2-023候補**: SegmentText.extendAcrossEdgeはShift+Arrowで隣segmentへ選択を伸ばす際、forwardはtext node offset=1、backwardはtarget.length-1を固定指定する。これはUTF-16 code unit位置であり、最初/最後のgraphemeが複数code unitの場合に内部境界へ入る。例えば隣segmentが `😀`（surrogate pair）、`か\\u3099`、variation selector付き絵文字、ZWJ family、flagの場合、offset=1等がgrapheme内部となる。CrossSelectはselection pointをdocument TextSpanへ変換する際にgrapheme boundaryを要求するため、selection conversion/後続編集が失敗する経路を構成可能。既存RES-P2-021のstepPointとは別の実装経路だが、同じ種類のユーザー可視障害。
+- SegmentText.sendDraftの5回上限後にtrueを返す問題はBatch45/RES-P2-022に既登録のため重複登録しない。pending/dirtyの再描画条件とinflight single-flightも再確認。
+- paintTextRunsのselection restoreはbefore DOM textとsegment.textをmovedOffsetへ渡し、anchor/focusのend semanticsを維持する。grapheme interiorへの丸めは担保されず、Batch46/RES-P3-066と同じoffset mapping境界の横断的な課題。
+- TranscriptParagraph lineCountは文字数ベースの高さ推定で、実測と異なる場合はcontent-visibility placeholder高さに誤差が出るが、実表示後の実測高さに更新される。重大なデータ/機能障害とはしない。
+- Transcript.tsxのparagraphBlocks/reuseParagraphs、segmentList map、useMemo、memoにより長文書での不要再描画を抑制。各paragraph segment arrays/suggestion filters/markedTextRunsは描画時に生成されるが、表示範囲のcontent-visibilityを含む既存設計上、今回の証拠だけでは性能P2へ昇格しない。
+- SpeakerNameEditor候補配列はspeakers数に比例するが、話者数はドメイン上の集合であり、入力ごとにspeakerCandidatesを再計算する。候補上限/実測不足のため性能findingにはしない。
+- EditorCommandMenuはnames Map/segmentCommandsをrenderごとに生成する。メニュー表示中の限定範囲であり、データ整合性の問題は確認しない。
+- EmptyTranscriptのdisabled判定はblocked !== undefined。空文字列blockedはdisabledとなるが、契約上undefinedが利用可能を示すため仕様どおり。
+- Suggestion applyはdraft flush成功後に最新doc revisionで実行。dismissは独立commandでflushを待たないが、text base revisionを要求しない操作のため未保存本文との競合は立証されない。
+- Transcript API refはeffectごとに最新closureを差し替え、cleanupでnull化する。親が同じapiRefを複数Transcriptに共有する契約は見当たらないため競合なし。
+- CSS content-visibility/contain-intrinsic-block-size、reduced-motion、IME proxy、focus outline、speaker/heading stylesを静的確認。ブラウザ別layout/IME挙動は実行未確認。
+
+### 3回目: counterexample・反証・test gap
+
+- **RES-P2-023を確定**。根拠: `SegmentText.tsx::extendAcrossEdge` のtarget offsetが `forward ? 1 : target.length - 1`。offsetはDOM text nodeのUTF-16 code unit offsetである。
+  - Counterexample A: 次segmentの最初のtext nodeが `"😀x"`。Shift+ArrowRightでtarget offset=1となり、😀のsurrogate pair内部を指す。
+  - Counterexample B: 前segmentの最後のtext nodeが `"x😀"`。Shift+ArrowLeftでtarget.length-1=2となり、😀のsurrogate pair内部を指す。
+  - Counterexample C: `"か\\u3099x"`、variation selector、skin-tone modifier、ZWJ family、regional-indicator flagも複数UTF-16 code unitのgraphemeで同様。
+  - 影響: segment境界をまたぐShift+Arrow選択がgrapheme内部へ入り、CrossSelect/documentSelectionのgrapheme boundary validationでTextSpanへ変換できず、編集・再認識等の後続操作で選択を扱えない。本文データの破損は立証されないが主要編集操作の失敗のためP2。RES-P2-021とは別経路として追跡し、共通のgrapheme-aware boundary helperへ統合する修正が望ましい。
+  - 修正方向: forwardは最初のgrapheme長、backwardは最後のgrapheme開始codeUnitを利用。text nodeの分割位置とDOM node offsetを混同せず、複数text node/inline wrapper/empty nodeを含むhostTexts順で境界を求める。絵文字・結合文字・異体字セレクタ・ZWJ・flagを含むShift+Arrow両方向テストを追加。
+- Existing tests: EmptyTranscript tests cover card variants and disabled reasons; SpeakerNameEditor tests cover SSR option list and inputMode. No dedicated SegmentText/TranscriptParagraph/paintTextRuns/EditorCommandMenu integration tests were found in this component directory. Existing app utility tests cover grapheme conversions but not extendAcrossEdge DOM offsets.
+- Add integration tests for cross-segment Shift+Arrow with multi-code-unit graphemes, dirty draft while commit is in flight and user continues typing, unmount during dirty draft, selection restoration after run changes, suggestion popover stale callback lifecycle, and paragraph virtualized height correction.
+- False-positive review: no second new P0/P1/P2 beyond RES-P2-023. RES-P2-022 and RES-P3-066 are pre-existing plan findings and not duplicated. No evidence in this batch of persistent listener leak: paintTextRuns replaces DOM nodes, so event listeners on detached suggestion marks become collectible; current host nodes retain their listeners.
+- Tests were statically inspected only. Vitest/Playwright/Chromium/WebKitGTK/IME were not run.
+
+### Batch 47 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| SegmentText draft lifecycle | dirty/pending/inflight、registry、commit routingを確認 | RES-P2-022は別バッチ既登録。継続入力raceのintegration test |
+| Segment boundary keyboard | cross edge、vertical selection、join、pasteを確認 | RES-P2-023 grapheme-aware offset |
+| TranscriptParagraph | memo/stable actions、paragraph blocks、speaker labels、notesを確認 | virtualized height correction browser test |
+| paintTextRuns | DOM painting、suggestion marks、selection restoreを確認 | grapheme-safe restore、callback lifecycle test |
+| SpeakerNameEditor | early input、candidate/keyboard/blur/escapeを確認 | keyboard/IME interaction tests、accessibility active descendant |
+| EditorCommandMenu | command target/readOnly/revision/close routingを確認 | command-level integration tests |
+| Transcript/CSS | hook composition、draft/suggestion flow、partial/follow-tail、content-visibilityを確認 | browser/IME/runtime test |
+
+**結論:** Transcript本文コンポーネント6実装、Transcript本体とCSS、関連テスト2ファイルを静的に3 passレビュー。RES-P2-023（SegmentText.extendAcrossEdgeがShift+Arrow境界でUTF-16 offset=1/length-1を使い、emoji/combining/ZWJ/flagのgrapheme内部へ入る）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次はTimeline/TimelineEdit/TimelineNewChunk/TimelineTrimを分割し、pointer/keyboard gesture、audio time mapping、commit/undo、virtualization、CSSを3 passでレビューする。
