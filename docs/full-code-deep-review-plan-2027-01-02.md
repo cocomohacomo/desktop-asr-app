@@ -1724,3 +1724,53 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Performance | bounded context/Vec/LCS/lock projectionを静的確認 | long audio/large chunk benchmark |
 
 **結論:** Re-recognition range planning・result merge・speaker carryの1022行について、range/lock/recognition contract、memory/alignment/error path、overflow/speaker/transaction反証の3passを実施。新規指摘なし。長文/大規模chunkの性能計測待ち。テスト/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ23: Background text recognition・selection replacement・undo integration（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/text_recognition.rs 全1216行を分割取得して確認した。editing::UndoHistory::amend_segment/record_result、DocumentChange、Core edit/undo/redo、TextStage、Unheard、speaker_check、rerecognition recognized/carry helpersと照合した。test codeは静的確認、実行なし。
+
+### 1回目: target selection・text/time mapping・manual edit preservation
+- TextRecognitionsはbackground waiting VecDeque、user selection、running, replaced history, Originals map, SpeakerChecksを保持。別documentでclearし、background recognitionはuser recognition/recordingへ順番を譲る。
+- is_machine_textはSegment precisionかつnot edited/not reviewed。user-requested selection/explicit operationはmanual edited/reviewedも対象。
+- sound_ofは単独segmentのChunkならChunk全体、そうでなければsegment range。sound_of_charsは端の文字alignmentを近傍から補い、audio.with_contextで認識器へ前後音を渡す。
+- rerecognize_selectionはbase revision/engine/job/recording/trim/audio/segment/offsetを検証し、複数Segment targetを順番にqueue。全targetの結果が揃ってから1 DocumentChange/Undo unitでcommit。
+- heard_partはbefore/selected/after textとASR resultのunchanged mapping、time midpoint、2文字連続一致、句読点規則で選択範囲だけを切り出す。without_echoは隣接segment端と2..12文字の一致でoverlap echoを除く。
+- text_resultは待機開始時と同じsegment ID/text/rangeか確認し、途中にuser edit/undo/replaceが入ったtargetは破棄。結果から抜けた元文字はkeep_unheardで保持。with_resultはsame textへspeakerをcarryし、alignmentをsegment rangeへclamp、paragraph startsをunchanged mappingで移す。
+- このpassで新規P0/P1 text/time/speaker invariant欠陥は確定しなかった。
+
+### 2回目: queue・memory・history atomicity・performance
+- Background split recognitionはMIN_MILLISECONDS=500ms未満をskipし、user-asked targetはmanual/reviewed textを含め認識。Extracted chunkがundoで消えた場合はskip。Selectionは全件完了後にcommit。
+- text_resultはFinals/Text eventsを保持し、same_sideでmeeting microphone/other channelを混ぜない。Normalized/Correctionのsettled textを適用し、empty/unchanged resultsはno-op。
+- **RES-P2-009**: commit_text_resultsはresults.iter().all(|(old,new)| history.amend_segment(old,new))でamend可能か判定するが、amend_segmentはhistory entryをその場で変更する副作用を持つ。先頭segmentのamendが成功し、後続segmentのamendがfalseになった場合、allはfalseで終了する一方、先頭のhistory entryは既に更新済み。その後、同じ全resultsのDocumentChangeをrecord_resultで新しいUndo entryとして追加するため、同一segmentが過去entryと新entryの両方に反映され、Undo/Redo順序・expected Arc stateが不整合になる可能性。事前に全segmentのamend可否をpure preflightするか、amend成功分をrollbackしてからrecord_resultへ進む必要。P2登録。
+- Originals mapはmanual edit時に旧文字列をSegmentIdごとに保存し、split時にどちら側が未編集か判定する。mapはproject clear時に全消去するが、segment delete/merge/undo後のstale entry cleanupや上限がない。長時間編集で削除済みsegmentのoriginal textを保持し続けるため **RES-P3-030** としてmemory retention候補を登録。
+- unchanged text mapping/LCSはoriginal × current charsに比例する。segment単位なので大半は小さいが、長文/selectionのworst-case allocation/timeを未測定。
+- KEPT_REPLACED=64はrestore_replaced_text用のbefore/after Segment Arcを制限。UndoHistory itself 256/64MiB cap。Originalsは別mapで上限外。
+- speaker carry uses same text sequence and near time fallback. paragraph starts use moved_starts. channel speaker from meeting is kept and voice speaker carry only where speaker None. no new speaker mismatch found.
+
+### 3回目: Undo counterexample・selection boundaries・failure paths
+- UndoHistory::amend_segmentはmatching undo entryをrpositionで探し、後続entryが同segmentをbeforeに持つ場合はfalse。成功時はreplace_after/rebase_redo/renumberでhistoryを即時mutate。これによりRES-P2-009のpartial side effectが実在する。
+- commit_text_resultsのallはshort-circuitなので、amend成功した前半を元へ戻さず、後半false時にrecord_resultへ進む。複数segment selectionやsplit targetが混在する場合に再現可能なコード経路。test fixture未実施。
+- restore_replaced_textもseen全件にamend_segmentを実行するが戻り値を無視し、Documentを戻してcommitする。amend不可のentryがある場合Undo entryとの同期を失う可能性がある。Core edit conflict pathと併せて追加確認候補。
+- rerecognize_selectionはfrom/to offsetsをsegment lengthへclampし、empty targetはskip。first index > last indexはempty rangeとなりstart_text_recognitionがNoneを返してreject。sound_of_charsは非empty rangeだけに呼ぶ。
+- same_side meeting filterはspeaker known時だけmicrophone sideを分け、speaker unknown時は全Finalsを保持。without_echoのMAX_ECHO_CHARS上限、heard_partのtime/unchanged fallbackを確認。
+- text_result failure/cancelは元本文を保持。選択範囲の一部targetでerrorが起きた場合はselectionをclearし、done resultsをcommitせず全targetの一括性を維持。
+- 3回目の反証で新規P0/P1なし。RES-P2-009/RES-P3-030を維持。
+
+### 追加指摘
+- **RES-P2-009**: crates/app-core/src/text_recognition.rs::commit_text_results。UndoHistory::amend_segmentに副作用があるのにIterator::allで順次実行し、後半false時に前半のmutationが残ったまま全体をrecord_resultへ追加する。複数segment結果のUndo/Redo chainを壊す可能性。pure preflight/transactional amend/rollbackが必要。確度: code path confirmed / mixed amend eligibility fixture required.
+- **RES-P3-030**: crates/app-core/src/text_recognition.rs::Originals map。project clearまで削除済みSegmentのoriginal textを保持し、entry/byte上限やpruneがない。長時間編集のmemory retentionを測定し、segment removal/merge/undo時にpruneする必要。
+- restore_replaced_textでamend_segment戻り値を無視する経路は追加確認候補。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Background queue | split target eligibility/yield/retryを確認 | queue growth/latency stress |
+| Selection recognition | revision/range/context/multi-target atomic commitを確認 | long selection/multi-segment tests |
+| Text/time mapping | heard_part/without_echo/keep_unheard/alignment clampを確認 | multilingual overlap corpus |
+| Manual edits | edited/reviewed preservation/Originals mappingを確認 | Originals memory pruning |
+| Undo integration | amend/record_result/replaced historyを照合 | mixed amend eligibility regression test (RES-P2-009) |
+| Speaker/paragraph | same text carry/paragraph starts/meeting channel splitを確認 | large text LCS benchmark |
+| Failure paths | cancel/error/empty/stale target no-opを確認 | partial worker failure stress |
+
+**結論:** Background text recognition・selection replacement・undo integrationの1216行について、target/text mapping、queue/memory/history、undo counterexample/selection failureの3passを実施。新規P2はRES-P2-009、P3はRES-P3-030。テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
