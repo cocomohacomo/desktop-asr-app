@@ -2147,3 +2147,67 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Memory | fixed DSP history/task buffers + temporary allocationsを確認 | 1h meeting RSS/CPU |
 
 **結論:** Audio meeting mix・echo cancellation・video AAC extraction・source adaptersの8ファイルについて、source/meeting/format contract、DSP/performance/buffer bounds、device/malformed/counterexampleの3passを実施。新規P0/P1/P2なし。RES-P3-037〜041を登録。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+
+## Stage 1 追加バッチ30: Actor crash/restart・shutdown hang・linked recovery integration tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下5ファイルを全範囲取得し、fixture setup/cleanup、process boundary、assertion、timeout、fault injection pointを確認した。
+
+- crates/app-core/src/actor/asr_recovery_kill_tests.rs（293行）
+- crates/app-core/src/actor/hung_shutdown_tests.rs（188行）
+- crates/app-core/src/actor/linked_recovery_tests.rs（351行）
+- crates/app-core/src/actor/restart_recovery_tests.rs（1173行）
+- crates/app-core/src/actor/save_durability_tests.rs（246行）
+
+参照した実装: actor/shutdown, child_process, fault, edit_journal, recovery, project save, lock, maintenance, ASR recovery, vdoc persistence. 実行は行わず、test codeの静的レビューのみ。
+
+### 1回目: test scenario coverage・process/fixture contracts
+
+- ASR recovery kill matrixはboundary save、project save write、final saveの3点で子プロセスを停止・killし、journal bytes/owner sidecar保持、cursor上限、再起動後のInterrupted lifecycle、terminal cursor、二重適用なし、再試行idempotencyを検査する。
+- Hung shutdownはSource::readとRecognizer::feed_live/finishをそれぞれparkさせ、shared shutdown deadline後もactive markerを保持すること、子プロセス内で呼出し時間を測ることを確認。
+- Linked recoveryは音声journalとEditJournal metadataのproject/time/range/link条件を組み合わせ、1件への統合、誤リンク防止、旧journal保持、Later/Deleteの両ファイル操作、音声open失敗時の分離fallbackを検査。
+- Restart recoveryは子プロセスで実際のkill/releaseを行い、最後の正常journal generation、復旧後save前kill、save中kill、save後cleanup前kill、再復旧/重複なしを検査。read-only lock contention、複数project同時保存、2 process lock race、cross-project recovery isolationも含む。
+- Save durability testはDirectorySyncUnavailable/Unconfirmedをtarget directory nameでinjectし、前者は認識継続とCompleted binding保存、後者は認識開始拒否と空Documentを検査。Windows shared-folder testは環境変数がない場合skip相当で終了する。
+- fixturesはOS temp directory/child process/data dirを分離し、testごとにremove_dir_allを呼ぶ。timeoutはevent受信・状態pollに設定され、基本的に固定sleepのみで同期していない。
+
+### 2回目: concurrency・isolation・test reliability・resource behavior
+
+- Child process harnessによりhung thread/OS kill/lock ownerを親プロセスから観測し、テストプロセス自体の永久停止を避ける。restart scenarioでは古いPID/project ID/base revision/snapshot identityを再検査。
+- Multi-instance testsは同じdata directoryで異なるproject lock/Recovery journalを作り、read-only sideのSave拒否とfile bytes不変、writer終了後のownership handoffを確認。別projectは並行save/shutdown後もmetadata/journalが混ざらない。
+- Stress cyclesは環境変数で増やせる。thread leak/RSS testはLinux /procだけで実施し、他OSではskipする設計。RSS許容値に固定32MiB + cycleあたり64KiBの余裕を設ける。
+- Startup candidate SLO testは200件/1秒、500件/3秒を3回中2回で判定し、shutdown後late eventが届かないことを検査。測定はCoreHandle attachからeventまでのwall-clockで、fixture journal生成時間を含まない。
+- **RES-P3-042**: save_durability_tests.rsのtranscribeは3回目のsaved通知で終了を判定し、asrStartNotSaved/asrFailedでもbreakする。通知順序/duplicate saved eventが将来変わった場合、終端保存完了前にtestが抜ける可能性がある。現状は開始通知・terminal save通知のコード順に依存し、assert_transcribedのCompleted bindingが未完了を検出するため完全なfalse positiveにはならないが、phase/job IDを追って終了境界を識別する方が堅牢。P3のtest reliability候補。
+- **RES-P3-043**: restart_recovery_tests::repeated_start_edit_shutdown_does_not_leak_threadsはcycle後に200ms sleepしてthread/RSSを測るが、非同期OS/allocator解放の静穏化を時間だけに依存。遅いCIや遅延reaperの完了前に計測してflakeまたは本当のleakを隠す可能性。explicit quiescence/worker count telemetryを使う候補。
+- linked_recovery_tests::old_journal_is_linked...では2回目のApp::start(...).linked()の戻り値Appを保持しないが、CoreHandleはDropでshutdownする設計。temporary dropを通しており、リークとは判定しない。
+- save_durability_tests::transcribeは最後にhandleをdropしてCore shutdownを通す。通知受信後の200ms quiet periodで同じcommandからの追加Noticeを集める設計。deadlineは全体15秒。
+- 重大なtest-only P1/P2欠陥は確定しなかった。
+
+### 3回目: boundary/counterexample・cleanup・false positive反証
+
+- ASR kill testのWAV fixtureはframes * 2をu32計算するが、呼出しは32,000 frames固定。production inputには使わず、テストfixture境界の問題は現時点で登録しない。
+- Linked recovery fixtureはtext_end.checked_add_signed(extra)を用いてframe数を計算し、負のaudio lengthをwrapさせない。unrelated/misaligned casesはseparate itemsへfallbackし、apply後saveまでsource recording/edit fileを保持。
+- Restart recovery restart_and_recover_untilのstop-after-apply pathはjournal tickを1時間に設定し、recover直後/save前のmarkerで親がkillする。save中killでは元VDoc bytesの完全一致、save後cleanup前killではsaved metadataの保持と次回Deleteを確認。
+- Lock race testは2 childがready後、同じgo fileで同時にacquireし、exactly one Ownedを要求。両者終了後に親がreacquireできることを検証。競争の直前まで同期するため時間依存の競合を適切に誘発する。
+- Repeated thread testはprocessごと測るので別testのthread数に影響されない。/proc/self/task未対応OSはskip。現状のsleep依存はP3 test reliability候補として残す。
+- save_durability_tests::injectはtarget.parent().file_name()で注入条件を判別し、target directory名のみを使う。同期結果以外を改変せず、実共有フォルダケースは実環境変数があるWindowsだけで実行される。
+- No test was run; review conclusions are static only. No test false positive or production P0/P1/P2 issue was confirmed in this batch. RES-P3-042/043 are retained as test robustness improvements.
+
+### 追加指摘
+
+- **RES-P3-042**: crates/app-core/src/actor/save_durability_tests.rs::transcribe。saved noticeの通算件数でphaseを判定して終了し、保存通知の順序/重複に暗黙依存。save ID/ASR job IDとterminal binding lifecycleを追う方が堅牢。
+- **RES-P3-043**: crates/app-core/src/actor/restart_recovery_tests.rs::repeated_start_edit_shutdown_does_not_leak_threads。200ms sleep後のthread/RSS計測が遅延reaper/allocator releaseを同期しない。explicit quiescence/worker telemetryが望ましい。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| ASR restart kill | 3 crash points・cursor・owner・idempotency assertionsを確認 | test実行/OS kill実測 |
+| Shutdown hang | Source/Recognizer hangを分離し期限とactive markerを検証する設計 | test実行/Windows driver |
+| Linked recovery | time/range/project match・keep/delete/fallbackを確認 | test実行/境界fixture |
+| Edit journal restart | kill/release/save/cleanup/lock race/multiprocessを確認 | test実行/長時間cycles |
+| Save durability | unavailable/unconfirmed/shared folder分岐を確認 | Windows shared folder実機 |
+| Test robustness | timeout/cleanup/child isolationを確認 | RES-P3-042/043の同期改善 |
+
+**結論:** Actor fault-injection/restart integration testの5ファイルを3passで静的レビュー。新規production P0/P1/P2なし。test robustness候補RES-P3-042/043を登録。テスト実行・実機検証なし。コード修正・mainへのマージなし。全コードレビュー継続中。
