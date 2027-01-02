@@ -16,6 +16,8 @@ try {
   foreach ($o in $Old.Split('|')) { Say "前の版を入れる $(Split-Path $o -Leaf) $(Go $o '/S')"; [void](Show '前の版') }
   Say "候補を上書き $(Go $New '/S')"; $d = Show '上書き後'
   $app = (Get-ChildItem app -Directory)[0].FullName; $same = (Get-FileHash "$d\desktop-asr.exe").Hash -eq (Get-FileHash "$app\desktop-asr.exe").Hash; $asr = (Get-ChildItem $d -Recurse -Filter sherpa_embed_asr.dll | Select-Object -First 1).DirectoryName
+  $df = 'const f=require("fs"),[a,b]=process.argv.slice(2).map((p)=>f.readFileSync(p)),d=[];if(a.length===b.length)for(let i=0;i<a.length;i++)if(a[i]!==b[i])d.push(i);console.log(a.length,b.length,"違うバイト",d.length,d.length?a.toString("latin1",d[0]-24,d[0]+8).replace(/[^ -~]/g,".")+" / "+b.toString("latin1",d[0]-24,d[0]+8).replace(/[^ -~]/g,"."):"")'
+  Set-Content -Encoding UTF8 df.cjs $df; Say "本体の比べ $((& node df.cjs "$d\desktop-asr.exe" "$app\desktop-asr.exe") -join ' ')"
   $miss = @(Get-ChildItem "$app\asr" -Recurse -File | Where-Object { $x = $_.FullName.Replace("$app\asr", $asr); -not (Test-Path -LiteralPath $x) -or (Get-FileHash -LiteralPath $x).Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash }).Count; Say "本体が持ち運び版と同じ=$same 音声認識の違い=$miss 件"
   $env:INSTALLED = $d; & powershell -NoProfile -ExecutionPolicy Bypass -File rc.ps1 -Run $Run -Tests 'INSTALLED' -From c1; $r = Get-Content "$Run.log" -Encoding UTF8 -Tail 4; Say "起動の試験 $r"
   if (Get-Process desktop-asr -EA 0) { throw '試験のアプリが残っている' }
