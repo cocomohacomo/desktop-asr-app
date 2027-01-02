@@ -6133,3 +6133,59 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchではapp配下の未照合UI/編集hookと、crates/editing等のUndo/selection coreをpath単位で選び、実装と対応テストを分割レビューする。
 
 **結論:** Batch92は7ファイル・845行を3-pass静的レビュー。新規findingなし。既存RES-P2-024の時間順前提とテスト不足を再確認。コード修正なし、テスト/CI/実機再検証なし、mainマージなし。
+
+
+## Batch 93: body selection / caret lifecycle / IME proxy / name editing / editing crate manifestの3-passレビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/useBodySelection.ts`（192行、blob `5cde0edb7c07811bb87bad082a39f5e5a9ae6808`）
+- `apps/desktop/src/app/useCaretKeeper.ts`（123行、blob `cf0034601967d45eca69c74074e1714298d19bbd`）
+- `apps/desktop/src/app/useCaretOperation.ts`（151行、blob `f2b207fe205aa852ff1999f60ba206129a5b3901`）
+- `apps/desktop/src/app/useNameEditing.ts`（99行、blob `6d5c8da6074ab75ff11aabbdd2bdacfaf3bc70ff`）
+- `crates/editing/Cargo.toml`（20行、blob `dcb027a26e89720646603c779a0e2d60bfec68c8`）
+- 合計5ファイル、585行。すべてbaseline refから取得し、過去の対象節には未掲載であることを確認。今回は新規unique path 5件。
+- 関連契約の追跡として `heldOperation.ts`、`carriedCaret.ts`、`bodyCaret.ts`、`useCrossSelection.ts`、`useSelectionLoop.ts`、`useDocumentUpdates.ts` を参照。これらは過去Batchで対象節に既出のもの、または呼出関係を追うための限定参照であり、今回の新規coverageに加算しない。
+- `crates/editing/src/{change,session,text_edit,undo}.rs` と対応testsは過去Batchの対象節に既出のため、実装本体の再レビューとして加算せず、Cargo manifestの依存/lint構成との整合を確認。
+
+### Pass 1: 制御フロー・状態遷移・API契約
+- useBodySelection: 文書離脱時のmodule-scope snapshot（segments/selection/scrollTop/visible）、再入場時のID重複による同一文書判定、carriedSelectionによる差し替え追従、selectionchange/focusout listener、lostHost回復、readOnly切替時の選択退避/復帰を追跡。
+- useCaretKeeper: document capture listenerでmousedown/pointer/keyboard/focusout/changeを監視。ボタン/ラベル等のmousedown既定動作抑止、入力/slider/combobox除外、popup中のcaret復帰抑止、timeline cursor優先、MutationObserverでfocus target除去を検知し、lastSelectionをcarryして復元する経路を確認。
+- useCaretOperation: heldOperationで構造操作とIME composition終了を待ち、hidden textareaへ入力を集約。成功/拒否/例外時のcaret復元、nameEdit遷移、改行文字の分割・挿入、IME確定時のonComposed、画面unmount時のComposition.endを追跡。
+- useNameEditing: F2 nonce requestからparagraph特定、showSpeakers guard、Shift+Enter直後のparagraph/revision/back point保存、Escape相当revert時のrevision一致確認、閉じた後のrequestAnimationFrameによるfocus/caret復帰を確認。
+- crates/editing/Cargo.toml: workspace edition/rust-version/license/publish/lintsを継承。messages/domain依存、test-support feature、rand dev-dependencyの宣言を確認。manifest単独では依存featureの実際の有効化/lock解決/target条件は保証しない。
+
+### Pass 2: race / lifecycle / IME / stale state / resource safety
+- useBodySelection: module-scope `left` は画面遷移をまたぐ保存領域で、cleanupで次のmountへ引き継ぐ。単一editor画面遷移を前提とする実装。複数editorが同時mountする構成ではsnapshotの上書き競合があり得るが、アプリ構成が単一mountであることを今回の対象だけで独立確認できないためfindingにしない。IDの偶然一致による別文書復元もID生成契約の確認が必要で断定しない。
+- useCaretKeeper: pointerDown中のfocusoutはpointerup後に再評価し、pointercancelも同じ経路。timerはeffect cleanupでclear、MutationObserver/listenersはすべてdisconnect/remove。change handlerの0ms timeoutは独立してcancelされないが、同じtick内の遅延であり、unmount後にbringが実行される可能性はある。callbackはlatest refを参照し、bodyRef/holding/lastSelectionのcurrent値を読む。unmount後にDOM focusを奪う実害はこの静的証拠だけでは確定せず、findingにしない。
+- useCaretOperation: heldOperationはop例外とcomposition wait例外を捕捉し、finallyでholding=false。画面unmount時はcomposition.endで待機を解放。proxy切断後のreturnでもheldOperationのfinallyが先に実行される。op Promise自体が永久pendingの場合のtimeout/cancelはないが、文書コマンドの完了契約に依存するため本ファイルだけで欠陥認定しない。
+- proxyEvents: compositionend/input/keydown/blurの到着順が異なる場合の二重commitを、textareaを空にする呼出側とholding状態で抑制する。composition中に別focusへ移った際の確定文字保持、229/isComposing判定を確認。IME実機/各OS入力メソッドの順序は未検証。
+- useNameEditing: F2 request effectはrequest identityを依存値とし、readOnly/showSpeakers変更を直接依存しない。request nonceの更新を前提とする設計で、同一request objectを保持したままreadOnlyだけ解除される経路があるかは呼出元依存。実際の再要求でrequestが更新される契約を今回の範囲で完全追跡できないためfindingにしない。revertはparagraphIdとdocRevisionの両方を照合し、別編集後の誤revertを抑制。
+- Cargo manifest: workspace dependency feature/unification、randの必要性、MSRVとの依存crate互換性、Cargo.lockの解決結果はmanifest単独から断定しない。cargo metadata/check/testは実行していない。
+- 新規findingなし。
+
+### Pass 3: cross-file / false-positive / regression / coverage
+- useBodySelection → carriedCaret → documentSelection/bodyCaretの位置変換を追跡。Segment replacement時に同じ文字位置へ運び、失われたhostはDOM再描画後に復帰。既存RES-P3-066のgrapheme vs surrogate point問題、RES-P3-076等のfocus restoration issuesと比較し、同一の確定欠陥は追加検出しなかった。
+- useCaretKeeper → useBodySelection.lastSelection/carry/restore → useCrossSelectionの経路を照合。popupが開いている間は復元しないことでdialog focusを奪わず、timelineカーソルがある場合はtimelineを優先する。RES-P2-030（modal focus trap）、RES-P3-076（汎用modal opener復帰）、RES-P3-078/079（個別popover/notice focus）を解決済みと誤認しない。
+- useCaretOperation → heldOperation/Composition/proxyEvents → useNameEditingのnameOpening/takeTyped連携を追跡。IME確定文字と構造操作の入力順序を静的に確認したが、OS別IME、長時間変換、unmount、拒否/遅延を含むE2Eは未実施。
+- useNameEditingのShift+Enter revertはdocRevision guardにより別操作後の取り消しを避ける。name editorの実DOM focus/keyboard動作は別UIコンポーネントに依存し、今回のhook静的レビューだけでは保証しない。
+- crates/editing Cargo manifestは実装とテストが同crate内にある構成を確認。Rustコードの全パスレビューを今回再実施したものではない。
+- 新規P0/P1/P2/P3なし。既存RESとの重複findingなし。
+- Vitest、TypeScript typecheck/build、cargo metadata/check/test/clippy、実ブラウザIME、Windows/macOS/Linuxのフォーカス挙動は実行していない。
+
+### Batch 93 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| useBodySelection.ts | 3-pass | navigation snapshot / replacement carry / focus recovery |
+| useCaretKeeper.ts | 3-pass | document listeners / popup / MutationObserver lifecycle |
+| useCaretOperation.ts | 3-pass | held operation / IME proxy / cancellation boundary |
+| useNameEditing.ts | 3-pass | F2 / Shift+Enter revert / revision guard |
+| crates/editing/Cargo.toml | 3-pass | workspace dependencies / test-support / lint inheritance |
+| 新規P0/P1/P2/P3 | なし | 静的根拠で確定する新規欠陥なし |
+
+### Phase 0 path coverage correction and update
+- 947-path baseline tree（recursive tree、truncated=false）に対し、過去の全「### 対象」節をbaseline treeの完全pathと照合し直したところ、Batch93直前のunique明示pathは**440/947**（docs 69/97、non-docs 371/850）だった。Batch92末尾に記載した442/947（docs70・non-docs372）は、この厳密な再集計と一致しないため、coverage ledger上は本項の440を訂正値として採用する。過去の集計を証跡として遡及的に書き換えず、この訂正を明示する。
+- Batch93で新規5 pathを追加し、unique明示pathは**445/947**（docs 69/97、non-docs 376/850）。未照合は**502 path**（docs 28、non-docs 474）。
+- これは「### 対象」節にpath名が明示された数であり、3-pass証跡の完全性を自動保証しない。過去Batchの対象欄で複数pathを一括列挙した箇所、baseline blob SHA、pass別レビュー記録を引き続き照合する。対象欄に出ないコード、tests、config、fixtures、assets、generated filesは未検査/未証跡扱い。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでは未照合のapp hooksとcrate modulesを優先し、実装/テストの関連単位で分割する。
+
+**結論:** Batch93は5ファイル・585行を3-pass静的レビュー。新規findingなし。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
