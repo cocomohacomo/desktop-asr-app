@@ -4101,3 +4101,80 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Extract/Pulse/host | AAC remux verification、monitor format/host separationを確認 | write fault, real server/device and codec corpus |
 
 **結論:** Audio journal format/writer/reader/recovery/merge、FileAudio codec seek/decode、RF64、resampler/channel converter/source adapters、MeetingSource、EchoRemover、extract/Pulse/hostを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はMeeting lane reopen worker spawn/disconnect時の永久復帰停止と、RF64 WAVE_FORMAT_EXTENSIBLE GUID検証不足の2件。既存RES-P2/P3の重複は避けた。コード修正なし。テスト未実行。mainへのマージなし。次はAudio playback/output/player、VDoc audio slice integration、audio export/replace周辺の境界と関連UIをレビューする。
+
+
+## Batch 57: Audio playback/output/player・VDoc audio slice integration・audio export/replace・Playback UI
+
+### 対象ファイル
+- crates/audio/src/output.rs
+- crates/audio/src/player.rs
+- crates/audio/src/playback.rs
+- crates/audio/src/reader.rs（AudioSource / SliceFile / source_media / open_source）
+- crates/vdoc/src/read.rs（AudioEntry / audio_entry / source）
+- crates/vdoc/src/model.rs（AudioMeta）
+- crates/vdoc/src/write.rs（AudioPayload / write_audio / Trimmed / export_audio）
+- crates/app-core/src/playback.rs
+- crates/app-core/src/actor.rs（playback command dispatch / PlayerReport / shutdown）
+- crates/app-core/src/actor/audio_export.rs
+- crates/app-core/src/actor/project_io.rs（prepare_open / local_audio / cache fallback）
+- crates/app-core/src/audio_cache.rs
+- crates/app-core/src/replacing.rs
+- apps/desktop/src/app/usePlaybackCommands.ts
+- apps/desktop/src/app/useFollowPlayback.ts
+- apps/desktop/src/app/playbackMode.ts / playbackMode.test.ts
+- apps/desktop/src/components/PlayerBar.tsx / PlayerBar.module.css
+- 各ファイル内 unit tests と audio cache / replacing 関連テスト（静的確認のみ）
+
+### 1回目: 契約・状態遷移・データ整合性
+- OutputSink契約: sample rate/channels/free frames、interleaved push、flush後に旧queueを鳴らさない、played_frames単調増加、volume即時反映、failure/reopen後のrate/channels/counter再取得を追跡。
+- DeviceOutputはCPAL streamを専用worker threadが所有し、callbackはring buffer read/volume/sample convert/silence fill/atomic counterのみ。callback内に明示的なallocation/lockなし。flush request/done handshakeでflush以前のqueueだけを破棄。open timeoutとclose timeoutはDeviceWorkers枠で追跡。
+- Playerはbounded/coalescing ControlMailbox（最大5件）でPlay/Stopが古いseek/rangeを無効化し、rate/volumeは維持。Workerはsink failure検知→halt→Failed report、次Play時reopen、flush後Renderer再構築。出力format変更に合わせRendererを作り直す。
+- RendererはAudioReader.read_atで現在位置周辺のみ読む。range clamp、seek、speed 0.1..10 clamp、loop modulo、線形補間、channel map、WSOLAの先読み・重ね合わせ・未再生分巻き戻し、range変更時の先読み破棄を確認。Playerのmarksは出力frameとsource位置/stepの対応からplayed_frames基準で現在位置を推定。Endedはdraining完了後のみ送る。
+- Core PlaybackStateはmode/loopMode/cue/position/segment/span/rate/volumeを分離。Stop/Pause/Play、text位置→sample位置、segment/range loop、A-B点、seek、編集後retarget、音声差替え/reset、device/read failure/Endedの状態反映を追跡。ActorはPlaybackActionをPlayerへ送り、PlayerReportをactor mailboxで反映。停止中はresting_positionをStreamへ通知。
+- VDoc AudioEntryはManifest必須/Stored/sha256/サイズ/AudioMeta sample_rate/channelの整合性を検査し、entry data offset+lenをByteSliceにする。open時のAudioTrack::open_recordedで実decoderのsample_rate/channels/framesを照合。AudioCacheはsliceをsha256照合してアプリ管理領域へコピーし、以後はローカルsourceを使う。cache作成失敗時はnoticeを出して元のsliceへfallback。
+- SliceFileはファイル内byte sliceをMediaSourceとして公開し、readはslice.lenで上限をかけ、source_mediaはmetadata sizeに対してoffset+len checked_add。seekはslice先頭からのpositionを持ち、Symphoniaへ部分ファイルとして渡す。
+- Audio exportは録音中/別export中/trim中/音源無し/OS非対応形式を拒否し、threadでvdoc::export_audio→同一directory temp→file sync→rename。既存targetは書込み完了まで維持。ActorのAudioExportedでaudio_exporting解除とNotice。replace_withはcreate_new temp、identity検証、write/sync/rename、失敗時は自分のtempだけcleanup。Windows AACの場所ベースwriterも識別handleで検証。
+- PlayerBarはPlaybackViewとstream positionを分離し、seek/play/stop、loop/A-B、rate、volumeをCommand経由で操作。usePlaybackCommandsは再開時のsegment/cue/A-B範囲、rewind preference、typing pause、loop cycleを処理。useFollowPlaybackはstale positionを避けてfollow開始、ユーザーscroll away、held/resize/pps変更を扱う。
+
+### 2回目: failure・concurrency・resource・境界値
+- DeviceOutput open worker spawn/open timeout/late completion、DeviceWorkers reserve/orphan、stream drop、failure callback、ring buffer容量、channel alignment、flush timeoutを確認。open timeout時はstop senderのdropで後からopenしたstreamを閉じる。DropはCLOSE_TIMEOUT内でjoinし、超過workerは枠に残す。
+- Player mailbox close→worker loop終了→sink.flush→joinの順序。Workerは5ms polling中にfailureを監視し、playing/draining時にのみsink failureを処理。read_at/render failureはhalt+Failed。Play時のreopen failureはhalt後にFailed。SetRange/Seekはflush後にpositionを維持/変更。Volume/SpeedのcoalescingとStop/Playの優先関係を確認。
+- Player worker thread自体はPlayer::DropでJoinHandle::joinを直接呼び、join deadline/cancel tokenを持たない。workerがRenderer::render→AudioReader::read_at、またはOutputSink::reopen等で戻らない場合、Dropは無期限待機しうる。Actor shutdownはPlayerをdropしてからjournal/lock cleanupへ進むため、停止しないreader/device backendではactor workerがshutdown budget後もdetach状態で残り、project lock/cleanup完了が遅延する。ローカル通常ファイル/CPAL DeviceOutputは通常戻るが、cache失敗時の共有/ネットワーク .vdoc sliceや応答しないfilesystem等は境界。P3 lifecycle candidate。
+- Player::current_position marksのpop、played/pushed差分saturating、source positionのstep換算、loop wrap、draining Ended判定を確認。marksはqueue分の少数に収まる設計。極端なu64 frame/step arithmetic、output callbackの長時間停止、reopen中のcontrol burstを追加検証候補とする。
+- Renderer ensure/read buffer、read_at 0/short read、loop end、empty range、range change、WSOLA pending input、grain/search/discard、channel mapを追跡。reader channels=0はopen_sourceのFileAudio/Journal/RF64で拒否されるが、public AudioReader traitを直接渡すRendererではsource channelsを再検証せずmap_channelsのchunks_exact(0)に到達し得る。外部実装/不正Readerに限る契約防御候補。Rendererのout_rate/out_channels=0は拒否。
+- SliceFile::readはremainingでsliceを超える読込みを防ぐ。source_mediaは最初にoffset+lenとfile sizeを照合する。一方SliceFile::seekはStart/End/Currentからtargetを算出するがtarget<=slice.lenを確認せず、基底offset+targetもchecked_addせずにseekする。正常なSymphonia seekは範囲内だが、敵対的/壊れたcontainer parserが極端なseekを要求すると整数overflow/panicまたはslice外位置へのseekを招きうる。read側はposition>lenなら0なので通常のbyte disclosureは確認されない。P3 boundary-hardening candidate。
+- VDoc AudioCacheのcopyはslice length分だけ読み、SHA256を比較してからsync+rename。open時のsource hashをキャッシュ側でも照合し、same-size corrupted cacheは再構築。cache容量2GiB上限/OS lock/in-process gate/TTL cleanupを確認。cache failure時fallbackは通知されるが、その後の外部file mutationに対して直接slice playback時の再hashはしない。共有フォルダ利用時のfallback/外部置換の再現テスト候補。cache成功時はlocal copyで外部変更から分離。
+- VDoc AudioMetaはrate/channels/framesとproject sample rateを確認し、AudioTrack open時に実音源shapeを照合。ByteSlice境界はmetadata file sizeとchecked_add。AudioSource.slice自体はimmutable metadataとして保持されるが、FileAudioを開く時点で再度slice boundsを確認。
+- Audio export workerはJoinHandleを保持せず、Actor shutdownでjoin/cancelしない既存RES-P3-004を再確認。temp fileはwrite/sync/renameでtargetを保護し、thread結果通知を失っても不完全tempがtargetになる経路は確認されない。replace_withのparent directory fsync不足は既存RES-P3-034と重複するため再登録しない。
+- Core playback commandはActor単一writer順序で処理。Play actionでopen_sourceに失敗したらplayer.stop + playback_failed。編集後のretarget、project switch/import/recordingのstop_after、lock range中のsegment loop停止を追跡。Actor shutdownではPlayer dropを行うが、Player::Dropのjoinはtimeoutなし。
+- UI async commandsはsession.runの結果を見てrejectionをnotifyする箇所とfire-and-forget箇所が混在。A-B点/seek/rate/volumeはCore側で再検証。follow scrollはstore subscribe/ResizeObserver cleanupとuser-scroll awayを確認。
+
+### 3回目: counterexample・false positive・test gap
+- 新規P0/P1/P2なし。RES-P3-004 audio export worker lifecycle、RES-P3-034 parent-directory sync、RES-P3-007/009等の既存境界指摘と重複しないよう整理。
+- 新規P3候補: Player::Dropがworker JoinHandleを無期限joinする。AudioReader::read_at/OutputSink::reopenにキャンセル契約・timeoutがなく、応答しないfilesystem/ネットワークslice/backendにworkerが入るとPlayer dropとActor shutdown後処理が完了しない可能性。DeviceOutput自身はopen/closeにworker deadlineを持つが、Player worker全体にはない。reader/sinkのblocking fault injection、Drop/shutdown deadline、project lock release/marker cleanupの検証を推奨。
+- 新規P3候補: SliceFile::seekでtargetのslice内検証とoffset+target checked_addがない。通常のreadはslice.lenで止まり、source_media初回boundsも検査するため、現時点でslice外byteのread成功は確認していない。極端なseekでoverflow/panicやdecoderの異常終了を誘発する境界硬化課題として登録候補。u64::MAX近傍、Start beyond EOF、End positive、Current overflow、ZIP entry adjacent bytesを含むproperty/fuzz testが必要。
+- 検討したが正式課題にしない点:
+  - Player mailboxはstate-like controlsをcoalesceし、Play/Stopが古いseek/rangeを消しつつrate/volumeを残す仕様。bounded 5件はunbounded command growthではない。
+  - DeviceOutput callbackはlock/allocationなしのring read/convert/silence fill。flush request/doneのhandshakeとplayed counterは設計意図どおり。
+  - Renderer WSOLAの先読みはpending_inputで巻き戻し、speed/range変更時に未再生分を保持する既存回帰テストあり。短いloop wrap/連続操作のtestも確認。
+  - AudioCache fallback時はcache failure noticeを表示し、direct slice利用は明示されたfallback。外部mutationの再hash不足は環境依存のtest gapとして扱い、既存データ破損の実証なし。
+  - set_playback_volumeはCoreでfiniteかつ0..=1を検証（NaNもRange contains false）。UI range inputも0..100。
+  - SliceFileはseek後のreadをslice.lenで制限するため、seek targetがslice外でも直ちに隣接entryを返すわけではない。P3 hardeningに留める。
+- 既存unit testsで確認: Player range playback/Ended/position、device loss/reopen/volume/stop、loop target flush、mailbox coalescing/bounds。Renderer loop/non-loop/rate/channel mapping/WSOLA pitch/length/position continuity/speed change/range shrink/short loop/near-only read。DeviceOutput timeout/worker limit/drop close。AudioReader codec seek/damaged gaps/RF64、AudioCache hash/corrupt cache/slice copy/locking、replacing temp identity/failure/concurrent replacement。これらは静的確認であり実行していない。
+- 追加テスト不足: Player drop while blocked read_at/reopen, panic in on_report callback, sink flush stall, worker spawn failure integration; Output callback error/underrun/format edge and real device unplug/reopen; Renderer AudioReader channels=0, malformed read_at contract, extreme u64 positions/rate, non-finite float PCM, randomized WSOLA chunk/speed/range operations; SliceFile seek beyond slice/u64 overflow and concurrent vdoc replace/truncate; cache-full/cache permission fallback then external source mutation; VDoc audio entry offset/length against ZIP64/extreme file sizes and actual codec corpus; Actor shutdown while playback read blocks and project lock retention; UI hook race from rapid play/pause/seek/loop changes, stale stream snapshot, PlayerBar accessibility/keyboard and full integration tests; export worker actor shutdown/result notification, parent directory durability and Windows AAC cancellation/fault injection.
+- Static review only. cargo test/clippy, Vitest, CPAL device runtime, unplug/reopen, long-duration playback, network filesystem stall, codec fuzz/property tests, actual OS shutdown and Windows AAC runtime were not executed.
+
+### Batch 57 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Output / DeviceOutput | ring buffer callback、flush、device worker期限を確認 | real device failure/callback fault injection |
+| Player lifecycle | bounded mailbox、position marks、Ended/failure/reopenを確認 | Player Dropの無期限join (P3 candidate) |
+| Renderer / WSOLA | loop/seek/rate/channel/continuityを確認 | malformed AudioReader、extreme positions、nonfinite samples |
+| VDoc audio slice | AudioMeta/Manifest/hash/cache/source shape/boundsを確認 | SliceFile seek overflow/range validation (P3 candidate) |
+| AudioCache | hash verify、atomic copy、quota、fallbackを確認 | fallback後の外部mutation test |
+| Core / Actor playback | command/state/event/retarget/shutdown連携を確認 | blocked playback shutdown integration |
+| Playback UI | seek/loop/rate/volume/follow/scroll lifecycleを確認 | rapid async command integration/accessibility |
+| Audio export / replace | temp/write/sync/rename/identityを確認 | detached worker (RES-P3-004)、directory sync (RES-P3-034) |
+
+**結論:** Audio output/player/renderer、VDoc AudioEntry→ByteSlice→AudioSource→AudioCache→AudioReaderの統合、Core/Actor playback、PlayerBar/UI、Audio export/replaceを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はPlayer::Drop無期限joinとSliceFile::seek境界検証不足の2件。既存RES-P3-004/034は再確認のみ。コード修正なし。テスト未実行。mainへのマージなし。次はTauri command/event/backend bridge、起動・終了・window lifecycle、全UIの統合境界を対象にレビューする。
