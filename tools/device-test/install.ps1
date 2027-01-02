@@ -13,7 +13,7 @@ try {
   if (Entry) { throw '既にインストール版がある。触らない' }; if (Get-Process desktop-asr -EA 0) { throw 'VDoc が開いている' }
   if ((Test-Path $data) -and -not (Test-Path userdata-backup)) { Copy-Item -Recurse -LiteralPath $data userdata-backup }
   $s0 = Snap; Say "利用者データ $(@($s0 -split "`n").Count) 件"
-  Say "前の版を入れる $(Go $Old '/S')"; [void](Show '前の版')
+  foreach ($o in $Old.Split('|')) { Say "前の版を入れる $(Split-Path $o -Leaf) $(Go $o '/S')"; [void](Show '前の版') }
   Say "候補を上書き $(Go $New '/S')"; $d = Show '上書き後'
   $app = (Get-ChildItem app -Directory)[0].FullName; $same = (Get-FileHash "$d\desktop-asr.exe").Hash -eq (Get-FileHash "$app\desktop-asr.exe").Hash; $asr = (Get-ChildItem $d -Recurse -Filter sherpa_embed_asr.dll | Select-Object -First 1).DirectoryName
   $miss = @(Get-ChildItem "$app\asr" -Recurse -File | Where-Object { $x = $_.FullName.Replace("$app\asr", $asr); -not (Test-Path -LiteralPath $x) -or (Get-FileHash -LiteralPath $x).Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash }).Count; Say "本体が持ち運び版と同じ=$same 音声認識の違い=$miss 件"
