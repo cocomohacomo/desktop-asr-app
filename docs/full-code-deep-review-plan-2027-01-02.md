@@ -420,3 +420,62 @@
 3. **Stage 3: Tauri/Script/Config/Dependency** — Tauri全command/capability/CSP、全workflow、package scripts、PowerShell/shell/python、manifest/lockfile/localeを確認。
 4. **Stage 4: 横断反証** — 保存/復旧、録音/ASR、予約、編集、exportの各経路を呼出元から永続化まで追跡。重複指摘を統合し、全ファイルのレビュー状態を確定。
 5. 上記Stage完了後に本計画書の全コードレビュー完了条件を再判定する。修正はその後も別工程とし、ユーザーの明示指示なしに行わない。
+
+
+## Stage 1 Rust分割レビュー追記（2027-01-02）
+
+### 対象と実施状況
+
+- 対象基点: `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`。
+- Git treeからRustファイル225件を再抽出。Tauri 12件、app-core本体/テスト/例、ASR adapter、audio、batch、contract、domain、editing、events、messages、os-process、startup-splash、store、vdoc、tools/pocを含む。
+- 今回の追加ラウンドでは高リスク実装25ファイルを直接再取得し、行数・panic候補・unsafe/FFI・thread/lock・I/O・境界検査を確認した。これは225件全ファイルの精読完了ではない。
+- 対象ファイル: `app-core/actor/{project_io,shutdown,asr_lane,edit_journal,recording}.rs`、`audio/{recorder,journal,reader,capture,playback}.rs`、`asr-adapter/{live,journal,engine}.rs`、`vdoc/{write,read,backup}.rs`、`batch/{publish,staging}.rs`、`events/pump.rs`、Tauri `lib.rs` / `export_file.rs` / `alarm.rs`、`domain/{structure,recognition}.rs`、`store/lib.rs`。
+- 3 passは同じ対象の単純な読み直しではなく、(1)データ契約/境界、(2)並行性/寿命/メモリ、(3)unsafe/エラー経路/既存テストによる反証、に分けた。
+
+### 1回目: API契約・データ境界
+
+- project I/Oは世代/revisionを伴う非同期worker結果の反映、失敗通知、lock ownershipの切替を確認。startup recovery inspectionはactor thread外で実行し、結果をproject ID/revision付きmessageで戻す。
+- audio recorder/journalは「まず録音journalへ渡す」構造、永続化境界、CRC/length/checked arithmeticを確認。readerは全音声を一括ロードせず要求位置近傍を読む設計。
+- VDoc read/writeはZIP directory/entry上限、CRC/SHA、manifest/JSON/参照整合性、同一フォルダtemporary、fsync、read-back検証、renameの契約を確認。
+- Batch staging/publishはowner stamp・identity/hash/sizeを照合する既存対策を再確認。
+- このpassで新規のP0/P1確定指摘なし。
+
+### 2回目: 並行性・寿命・メモリ
+
+- app-core actorはASR wakeを1回256 item/20ms目安で処理し、ASR mailboxの件数/byte上限・pending統計を持つ。project open workerは上限4本とgeneration管理を持つ（既存結果と整合）。
+- shutdownは30秒の呼出側上限と20秒の依存worker join budgetを持つ。unfinished save/recording/journal/markerがある場合にproject lockを保持し、遅延writerが次プロセスのprojectを上書きする競合を防ぐ。
+- audio captureの入力callbackは変換とring buffer投入に限定し、allocation/lockを避ける設計。recorder workerとdevice stream ownershipを分離。
+- ASR liveはengine worker、command queue、delivery/event pumpを分離。partialを最新値slotでcoalesceし、確定イベントはjournal経由の復旧経路を持つ。
+- `retry_until_durable`、marker cleanup、recording tail persistenceは永続化不能時にbackoff再試行を続ける。これはデータ保持優先の明示設計であり、shutdownの待機上限・プロセス終了後のmarker/journal recoveryと一体で評価する。単独で無限loopバグとは判定しない。
+- 新規のメモリ/速度P1/P2確定指摘なし。RSS/heap/latencyの新規計測は未実施。
+
+### 3回目: unsafe/FFI・panic/error・反証
+
+- `asr-adapter/engine.rs` のunsafeはnative ASR API呼出しとcallback pointer境界に集中。Engineはraw pointerを保持しSendにせず、LiveEngineの専用threadへ閉じ込める。CallbackContextはEngine所有Boxで保持し、native destroy後に解放する設計。callback panicはcatch_unwindでC ABI境界を越えない。
+- `vdoc/read.rs` のunsafeは不正ZIP名等を表す内部error helper名であり、実際のunsafe blockではない。ZIPのoffset/size計算にはchecked arithmeticとdirectory上限がある。
+- 主要ファイルで観測したunwrap/expect件数の大半はtest module内。件数だけでpanic欠陥と扱わず、production経路の到達可能性で分類する。
+- project I/Oのthread spawn失敗はrecovery inspection failure eventへ変換される。shutdownではwriterが未完了ならlockを保持する。これらは前回レビューの安全策と整合。
+- ABIの構造体size/offset確認はwrapper側で行われるが、配布native DLL内部のメモリ安全性・callback停止保証はRustソースのみでは証明できない。DLL version/hashと実機stressの継続検証が必要。
+- 3回目の反証でも新規P0/P1/P2確定指摘はなし。native callback teardown、長時間worker retry、OS audio device切断は実機/故障注入試験未実施のためPASS扱いしない。
+
+### Rust Stage 1の暫定判定
+
+| 観点 | 判定 | 未完了事項 |
+|---|---|---|
+| API/データ契約 | 重点25ファイル確認 | 残りRustファイル200件のファイル単位確認 |
+| 境界値/整数/形式 | VDoc・journal・audio・batch重点確認 | 全crateの全public function/deserialize境界 |
+| 並行性/ライフサイクル | actor/ASR/audio/shutdown重点確認 | 全worker/lock/channelの全経路と故障注入 |
+| unsafe/FFI | ASR engine/VDoc parse周辺確認 | 全unsafe block・native dependency全件台帳 |
+| メモリ/速度 | allocation/queue/reader/callback構造の静的確認 | 全hot path計測、peak RSS、長時間試験 |
+| panic/error | 重点ファイルのunwrap/expectとerror経路を抽出 | 全225ファイルのproduction panic到達性 |
+| tests | 関連テストの存在・設計を照合 | 今回のテスト実行、mutation/故障注入再実行 |
+
+### Rust全域での次の作業
+
+1. 225件すべてを crate/file単位で台帳化し、未読/確認中/確認済み/テストのみ/生成物を区別する。
+2. 重点25件以外のRust実装・build.rs・examples・integration testsを分割して精読する。
+3. `unsafe` 全件を検索結果だけで終わらせず、各blockのSAFETY根拠・pointer lifetime・thread affinity・callback teardownを確認する。
+4. production codeのunwrap/expect/panicをテストコードと分離し、呼出条件とユーザー影響を確認する。
+5. 既存指摘RES-P1-001〜RES-P3-002はFrontend/Tauriとの横断指摘として保持し、重複計上しない。
+
+**結論:** Rustの高リスク25ファイルに対する3観点レビューを追加した。新規の確定指摘はなし。ただしRust 225件全域の精読・全unsafe台帳・実行試験は未完了であり、Stage 1は「重点レビュー済み、全域レビュー継続中」とする。コード修正・テスト実行・mainへのマージは行っていない。
