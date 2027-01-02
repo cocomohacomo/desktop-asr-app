@@ -5650,3 +5650,55 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の5文書を全文確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは未レビューの残りMarkdown/非Markdown docsを続け、並行してsource/test/configのpath-level coverage mappingを進める。
 
 **結論:** Batch83の5文書（計1,429行）を3-pass静的レビュー。旧指摘は現行コード/後続RESへ照合し、新規P0/P1/P2/P3なし。コード変更なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 84: 全プロジェクト5段階レビュー・アーキテクチャ統合台帳・UX次工程文書の3-pass再監査（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の3文書を全文確認:
+- `docs/full-project-five-stage-deep-review-2026-12-28.md`（748行）
+- `docs/gpt-architecture-deep-review-2026-12-22.md`（581行）
+- `docs/ux-next-steps.md`（72行）
+- 合計1,401行。文書内に記載されたコード、テスト、CI、実機証跡は記録の整合性確認に用いた。今回これらの過去CI/実機テストを再実行したものではない。
+
+### Pass 1: 全体範囲・レビュー方法・証跡境界
+- full-project reviewの対象HEAD、850/851件のtree inventory、661/624件のcode/source系集計、5段階のレビュー方法、最新HEADで重点確認したbatch publish/recovery/DB/Actor/audio/VDoc/ASR/UI実装、P1/P2指摘、修正要件、受入条件、CI/実機ゲート、後続追記を確認。
+- 同文書が「全661コードファイルを1行ずつ再読したものではない」と明記し、Rust 12 crate/136 sourceの先行監査、最新差分の重点再読、フロントエンド全域/ネイティブ依存/実機固有挙動を区別していることを確認。これを現baselineの947 tracked blobsの全path 3-pass証跡に数えない。
+- §18は旧§17以前より新しい現状判定として、staging所有権stamp・専用workspace退避・照合後削除、Unconfirmed破棄順序、VDoc Span checked_add、Project Open worker上限、ASR Engine保持上限、close commit timeout、IME proxyEvents、AAC境界、DB互換、export replacement等のコード/自動テスト状態を記載。§19〜21のWindows CI失敗と後続修正履歴を含め、各記載の対象SHAと未確認CI状態を分離。
+- gpt architecture reviewの全ブロックA〜K、finding register、P1/P2/P3/VERIFY定義、refactor候補、削除承認方針、5段階実装roadmap、closure evidence、CI記録を確認。Historical / candidate / device verification / fixed の区分を保持。
+- ux-next-stepsのA〜E、UX-04〜17、2026-12-11/19時点の完了メモ、実機受入項目、関連正本への参照を確認。チェックマークを現baselineでの再試験完了と解釈しない。
+
+### Pass 2: 時系列・実装・既存RESとの整合
+- full-project reviewの§3にあるP1 staging path無条件削除/SHAのみの所有権判定は初期レビュー時点の指摘。§18が後続のstaging_id/file stamp照合・不一致時保持・安全な片付け・専用回帰テストを明示しており、§18.2は現行コードで確認できる未着手P0/P1/P2なしと判定。旧P1-01/02を現行未解決として再掲しない。
+- 同文書§18〜21の記載は、§17の旧CI #1569実行中/失敗記録を後続修正と再試験で更新している。§19のb8a4f2dc修正はWindows AAC共有違反を解消した証拠ではなく、§20/21での再評価を優先する。§21.1では属性読み取り専用ハンドルと実File IDの両立、Windows CI #1572〜#1579の失敗・修正経緯を時系列として保持。§21.2の「コードと自動試験で閉じられるP0〜P2なし」は2026-12-29時点の当該ブランチ記録であり、現baselineのCI/実機PASSへ継承しない。
+- full-project reviewのP2性能候補は測定結果と構造的推測を区別。Linuxの100k utterance/Core p95やASR RSSをWindows UI/録音性能の証拠にしない。対象Windows長時間録音、IME/WebView、AAC実エンコード、loopback/device loss、NTFS/SMB、クリーン環境の回復試験は実機ゲートとして維持。既存RES-P2/P3と重複する項目は再起票しない。
+- architecture reviewのD-01/E-01/E-02/B-01/G-01/R-01等の状態を、同文書内の本文・finding register・roadmap・旧retry table間で照合。D-01/E-01/E-02/G-01の修正証跡と、R-01のRelease run未実施、K-04のWindows soak未実施を区別。
+- architecture reviewは自ら「歴史的状態を現行mainへ自動継承しない」と明記。baseline SHAが2026-12-22であるため、現行コード欠陥を示す根拠として単独利用しない。
+- ux-next-stepsのA1〜A5/B1〜B3/C1〜C13の「済」は2026-12-11/19の作業記録。EのWindows実機受入項目が別枠で未完了と明示される。後続のacceptance ledger/現行UI契約を正本とし、古い作業手順を現行仕様へ昇格させない。
+- 新規P0/P1/P2はなし。文書内の状態不整合を次のP3へ記録。
+
+### Pass 3: adversarial / contradictory status / false-positive
+- architecture review §4 E-01は `writer_spawn_failure_is_notified_once_backed_off_and_recovers` を直接のspawn-failure注入回帰として「Fixed」と記録する一方、§5 Previous journal retry findingsのR-23は「direct injection test remains missing」と記載する。両方を同時に現行状態として読むことはできない。§4/§5の他の記述に照らし、R-23の旧文を更新し、同じテストの証跡を一箇所へ集約する必要がある（RES-P3-098）。
+- architecture review §4 D-01/§5 finding registerはD-01をFixedとするが、§7 Gate 1の手順は「Revalidate and, if present, fix D-01」と現行未解決を前提にしたまま。ロードマップの古い手順を完了済みに更新する必要がある（RES-P3-099）。
+- architecture review §5 R-01は「Fixed」としながら、ZIP/MSI/NSISを実Release runで未実施と注記する。実装・workflow内検査の追加と、実Release artifactを検証した状態を分け、現状は少なくとも「実装済み・Release run未検証」と表記する必要がある（RES-P3-100）。
+- full-project reviewの旧P1 staging指摘は§18で解決したと明示され、§21の最終状態にも矛盾しないため新規P1として復活させない。逆に§21の「自動試験で閉じた」はそのブランチ/対象SHAの記録であり、本レビューで再実行した試験として扱わない。
+- ux-next-stepsの「済」は日付付き履歴と実機ゲートの明示があるため、現行仕様/受入完了との混同を避ける。新規指摘なし。
+- false-positive排除後、新規P0/P1/P2なし。新規P3はRES-P3-098〜100の3件。
+
+### Batch 84 判定
+| 文書/領域 | 判定 | 残作業 |
+|---|---|---|
+| full-project five-stage review | 748行3-pass | §18〜21の対象SHA/CI/実機境界を維持。現baseline全path監査とは別 |
+| GPT architecture deep review | 581行3-pass | RES-P3-098〜100の台帳内矛盾/古いroadmap状態を修正 |
+| UX next steps | 72行3-pass | 日付付き実装履歴として保持。実機受入はacceptance ledgerで継続 |
+| 新規P0/P1/P2 | なし | 既存RESと実機ゲートを維持 |
+| 新規P3 | RES-P3-098〜100 | architecture ledger内のR23/E01、D01 roadmap、R01 release evidenceの整合 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97ファイル（Markdown 80、その他17）。
+- Batch84で上記3文書をファイル単位で3-pass確認。前回までのdocs確認済み71/97に加算し、**docs確認済み74/97、残り23ファイル**。残りにはADR/実装計画/POC JSON/比較画像等を含む。重複パスの最終機械照合は継続。
+- design/6件のうち本文3件は既存Batchで確認済み。Pen 2資産の全画面/全レイヤー・視覚内容・参照asset・出典検査、assets/.gitkeepの台帳処理は未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのsource/test/config/fixture/generated/binaryについて、過去Batchのレビュー証跡と各pathの1:1対応が必要。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りdocsの非Markdown資産とADR/POC、さらにsource/test/configのpath-level coverage mappingを進める。
+
+**結論:** Batch84の3文書（計1,401行）を3-pass静的レビュー。新規P3はRES-P3-098〜100。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
