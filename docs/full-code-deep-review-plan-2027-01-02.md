@@ -331,3 +331,92 @@
 ### この結果の確度
 
 本レビューは現行基点のソース読解と既存テスト/CI定義の照合である。RES-P1-001とRES-P2-001は制御フロー上の欠陥として確度confirmedとしたが、実機で入力消失や意図しない録音開始を再現したものではない。修正前に専用テストで再現/保護を確認する。RES-P3-001は不正なlocalStorage値に対する境界検証不足で、通常UIでの到達頻度は低い。
+
+
+## 追加の多段階レビュー結果（2027-01-02、再実施）
+
+### 対象固定とレビュー範囲の再評価
+
+- コード基点は引き続き `main` / `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`。
+- レビューbranch HEAD（追記前）は `71996839aef3adc106060692c672284ac1aff6e9`。branchは基点mainから2コミット先行、behind 0。差分はレビュー計画書のみで、プロダクトコード差分はない。
+- 再取得したGit treeは1,041 entries / 947 blobs。ソース系拡張子のファイルは775件、合計約6.66 MB。Rust 225件、TypeScript 362件、TSX 101件、CSS 64件を含む。
+- 2026-12-28の全プロジェクトレビュー（HEAD `723fc479`）から現mainまでは135コミット、300ファイルに変更がある。このため旧レビューを現mainの全ファイルに対する最新の再確認とみなさず、変更が大きいUI・新設された予約録音・直近の重要な永続化/actor経路を重点的に再読した。
+
+### 3回の追加レビュー
+
+#### Pass A: モジュール契約・データ保護・境界値
+
+重点確認:
+- `app-core` の project / actor / recognition / recovery / backup / edit journal / voiceprint / lock。
+- audio recorder / journal / capture / playback / player / resample / reader / output。
+- VDoc read/write/backup/convert/encode、Batch staging/publish/recover/db。
+- domain structure/recognition/segment、editing change、contract command/event、store。
+
+再確認:
+- 録音journalのCRC・長さ境界・破損tail処理、ASR journalとの永続化境界を確認。
+- VDocの読込検証・原子的保存・バックアップ復旧、Batch stagingの所有権stampとhash/size照合を確認。
+- Project Openのworker上限とgeneration/revisionによる古い結果の抑止を確認。
+- FFI/unsafeは主にASR adapter/native境界とMedia Foundation/OS process層へ集約されている。Rust wrapperのABI size/offset検査はあるが、配布DLL内部の全実行時メモリ安全性は静的読解で証明できない。
+- このPassでP0の新規確定指摘はなし。
+
+#### Pass B: 並行性・ライフサイクル・メモリ/速度
+
+重点確認:
+- actor engine / recognition / ASR lane / shutdown / event pump。
+- audio device worker、output、recorder、playback、resampler。
+- Tauri alarm、startup、window lifecycle、file export。
+- UI subscription、document session、draft管理、close flow、reservation hook。
+
+再確認:
+- ASR mailbox / event pump / PCMの上限・coalesce・journal退避・shutdown処理を確認。
+- playbackの出力callbackとrender workerの分離を確認。callback側にrender用の通常Vec確保があるとは確認できない。
+- UIの主要listener/timer/observerはcleanupを持つものが多い。個別にcleanupが無い箇所は、Promise解決後にactiveを確認して遅延登録を解除する方式を含めて評価した。
+- `windowStatus.confirmedLines` はsegment全件をfilter/sortしてから末尾200件を取る。長時間録音でdocument更新のたびに全件sortされる可能性があるが、今回の新規実測はなく、P3計測候補に留める。
+- 既存メモリ/速度レビューで最終的に優先度を下げた項目を、初期のP1/P2表だけから再掲しない。
+
+#### Pass C: UI状態・エラー伝播・テスト反証
+
+重点確認:
+- `AppShell` / `MainEditor` / `useDrafts` / `useReservation` / `reservation` / `ReservationDialog` / `RecorderWidget`。
+- `tauriBackend` / `channelSubscription` / `sharedSubscription` / `closeFlow`。
+- 予約・終了・購読関連のunit testsとTauri alarm実装。
+
+再確認:
+- `useDrafts.flushDrafts` は編集command拒否時にfalseを返す。通常の `MainEditor.runOnText` と `AppShell.afterDrafts` はfalseを見て次の破壊的操作を止める。
+- 一方 `reservation.startReserved` は `commitDrafts()` の結果を捨てる。AppShellは `commitDraftsRef.current` のboolean Promiseを渡しているため、拒否が起きると予約開始だけが未確定入力を残したまま `NewProject` / `StartRecording` に進み得る。既存 `reservation.test.ts` はcommit callbackを成功/void相当でしか扱わず、false拒否の回帰テストがない。RES-P1-001を再確認。
+- `useReservation.check` のbusyは二重開始だけを抑止する。予約dialogはbusy中もキャンセル/変更でき、既に走った `startReserved` にcancel tokenは渡らない。予約stateの同一性判定はstate上書きを防ぐだけで、処理中断を保証しない。RES-P2-001を再確認。
+- `parseReservation` はminutesを正数判定のみで受理し、InfinityやUIにない小数/巨大値を受け入れる。文字列等の不正値をnull（無期限録音）へ丸める挙動もテストで固定されている。RES-P3-001を再確認。
+- Tauri `onAlarm` は `listen("app-alarm")` のPromiseにcatch/再試行/失敗通知がない。listen登録がrejectすると未処理Promise rejectionとなり、予約は保存・OS alarm設定済みでも画面がイベントを受け取れず、予約開始が発火しない可能性がある。close/open-files/file-dropのlistener登録にはcatch経路があるため、alarmだけ失敗処理が非対称。RES-P3-002として追加する。
+
+### 追加・更新指摘
+
+| ID | 優先度 | 確度 | 箇所 | 内容 |
+|---|---|---|---|---|
+| RES-P1-001 | P1 | confirmed | `reservation.ts::startReserved` / `useDrafts.ts::flushDrafts` | draft commit falseを無視してNewProject/StartRecordingへ進み、未確定入力を失い得る。前回指摘を再確認。 |
+| RES-P2-001 | P2 | confirmed | `useReservation.ts::check` / `startReserved` / `ReservationDialog` | 開始処理中のcancel/replaceが既に進行中のcommand列を中断しない。前回指摘を再確認。 |
+| RES-P3-001 | P3 | confirmed (hardening) | `reservation.ts::parseReservation` | minutesの有限値・許可値検証がなく、不正な保存値がInfinity/小数/無期限として復元され得る。前回指摘を再確認。 |
+| RES-P3-002 | P3 | probable | `backend/tauriBackend.ts::onAlarm` | alarm listener登録Promiseのrejectを処理せず、予約イベントを受信できない可能性。失敗通知・再登録がない。 |
+
+### 追加指摘の必要テスト
+
+- RES-P1-001: commitDrafts false/reject/timeout時にCancelJob/TrimAudio/NewProject/StartRecordingが実行されず、draftが残ること。
+- RES-P2-001: waitFor/Save/CancelJobをdeferred Promiseで停止し、その間にcancel/replaceした場合、まだ実行していないNewProject/StartRecordingを呼ばないこと。
+- RES-P3-001: minutesがInfinity（JSON exponent overflow）、小数、巨大値、未知の整数、文字列、負数の場合の復元方針を明確にし、UI選択肢外の値を拒否すること。
+- RES-P3-002: listen登録reject時に未処理rejectionを発生させず、失敗状態を表示し、限定回数で再登録するか予約を安全に無効化すること。登録Promise解決前のunmountでもlistenerを残さないこと。
+
+### 今回のレビュー完了範囲と未完了範囲（重要）
+
+- 3 Passは、主要な永続化/音声/ASR/actor/VDoc/Batch/Tauri/UI/予約の重点経路に対する多角的な再レビューである。
+- 全947 blobsを棚卸しし、ソース系775件の規模を再確認したが、775件すべてをこの追加ラウンドで行単位に精読したわけではない。今回の重点ファイル群以外のUI小コンポーネント、全generated contract、全fixture、全test、全script、全設定/依存ファイルについて、ファイル単位の精読完了台帳はまだない。
+- 2026-12-28の過去レビューが扱った旧HEADから135コミット/300ファイルの差分を今回すべて個別精読したわけではない。差分300ファイル全件のレビュー完了とは扱わない。
+- `cargo test/clippy/fmt`、`pnpm typecheck/test/build`、性能ベンチマーク、Windows実機・IME・sleep/resume・実音声デバイスの検証は今回実行していない。
+- よってPhase 0のtree棚卸しは完了、Phase 1〜8は重点経路レビュー/反証まで実施したが、計画書の「全対象ファイルのレビュー状態が記録される」という完了条件は未達。全コードレビュー全体は **継続中** とする。P0=0は今回確認できた重点経路に限定した判定であり、全コードにP0がないとの保証ではない。
+- 今回はレビュー結果と台帳の追記のみ。製品コード変更・テスト実行・mainへのマージは行っていない。
+
+### 次の分割レビュー工程
+
+1. **Stage 1: Rust全域台帳** — 225 Rustファイルをcrateごとに分類し、全ファイルを実装/テスト/bench/example/buildの区分で一件ずつ確認。各ファイルの公開API、unsafe/FFI、I/O、allocation、lock/thread、panic/error、境界値、対応テストを記録。
+2. **Stage 2: Frontend全域台帳** — 463 TS/TSXファイルをapp/backend/component/preview/generated/testへ分け、全ファイルのstate/effect/cleanup、非同期command、データ変換、巨大文書計算量、a11y/focus/IME関連を確認。
+3. **Stage 3: Tauri/Script/Config/Dependency** — Tauri全command/capability/CSP、全workflow、package scripts、PowerShell/shell/python、manifest/lockfile/localeを確認。
+4. **Stage 4: 横断反証** — 保存/復旧、録音/ASR、予約、編集、exportの各経路を呼出元から永続化まで追跡。重複指摘を統合し、全ファイルのレビュー状態を確定。
+5. 上記Stage完了後に本計画書の全コードレビュー完了条件を再判定する。修正はその後も別工程とし、ユーザーの明示指示なしに行わない。
