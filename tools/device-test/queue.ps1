@@ -3,6 +3,7 @@ param([string]$Steps = 'c0,c1,c2,inst,c3,c4,c5')
 $rc = 'D:\DX\desktop-asr-app\target\device-test-rc'; $dt = 'D:\DX\desktop-asr-app\target\device-test-1222'; Set-Location $rc
 function Ps1 { & powershell -NoProfile -ExecutionPolicy Bypass -File @args }
 $old = (Get-ChildItem "$dt\zip-v30" -Directory | Where-Object Name -like '*portable')[0].FullName
+for ($i = 0; -not (Select-String -Path rc.log -Pattern '展開 完了' -Encoding UTF8 -Quiet); $i++) { if ($i -gt 120) { Add-Content -Encoding UTF8 queue.log '候補の取り込みが終わらない'; exit 1 }; Start-Sleep 15 } # 候補の取り込みを待つ
 foreach ($s in $Steps.Split(',')) {
   Add-Content -Encoding UTF8 queue.log "[$(Get-Date -Format 'MM-dd HH:mm:ss')] $s 空き D $([int]((Get-PSDrive D).Free/1GB))GB"
   switch ($s) {
