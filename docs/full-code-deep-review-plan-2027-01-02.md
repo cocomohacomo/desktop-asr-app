@@ -1483,3 +1483,46 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Memory/performance | Arc sharing/history capsを静的確認 | large doc/history/64 revision peak RSS |
 
 **結論:** Core command/edit orchestrationの1193行について、command/revision invariant、projection/history/memory、panic/stale/atomicity反証の3passを実施。新規指摘なし。large document/history/64 revision peak memoryは測定待ち。テスト実行なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ18: Recording state・capture/persistence boundary（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/recording.rs 全707行を3分割で取得して確認した。Actor recording/source lifecycle、audio::Recorder/RecordedAudio/UnsavedTail、journal writer、Core project/audio snapshot/save guardsと照合。test moduleは静的確認、実行なし。
+
+### 1回目: recording state・audio timeline・persistence invariants
+- RecordingSessionはpath/sample rate/channels/device/captured/persisted/reported/persistence_failed/phase/auto_resume/overrun/job/meeting/endedを保持。RecordingPhase Recording/Paused/Stoppingを分離。
+- begin_recordingはrecording/recognition/document-empty/project-switch guard後にSampleRateをvalidateし、新project/new documentを開始、with_asr && engine_usableの場合だけJobを作り、recorded_at/AudioInfo/Status/Project eventを通知。
+- stop_recordingはStoppingへ移しended時刻を固定。Stopping中の再stopはAccepted no-op。pause/resumeはStoppingを拒否し、device auto-resume waiting時の手動resumeも拒否。
+- recording_source_lostはPaused + WaitingForDeviceへ移し、device lost noticeは録音中1回だけ。restoredはWaitingForSoundへ、auto_resumedはsound検出後にRecordingへ。
+- recording_progressはcaptured/persistedの変化を保持し、status eventを1秒に1回まで抑制。persist_failed/recoveredはrecording stateと別のPersistenceStateを表示し、録音自体を止めない。
+- recording_stoppedはRecordedAudio captured frame countを音声長としてAudioTrackへ設定し、unsaved tailをCore.audio_tailに保持。tailが書けるまでsave/project switchを拒否し、tail_writtenで状態を解除。
+- このpassで新規P0/P1 captured/persisted boundaryやtail lossは確定しなかった。
+
+### 2回目: failure paths・memory・long recording behavior
+- overrunは録音ごとに1回通知、gaps_noticeは最大5箇所を表示し、合計欠落フレーム数/秒を出す。sample rateはbegin時にNonZero SampleRateへ検証済み。
+- recording_unsaved_limitはStoppingへ移し、メモリ上限でdisk persistence不能のまま録音を継続しない。recording_source_failedもStoppingへ移す。
+- recording_spilledはspill path/開始時刻をnoticeに含める。Audio::Recorder側がgap/unsaved tail/spill/journal persistenceを所有し、Coreは表示/保存制約だけを持つ。
+- long recording中はcaptured/persistedの全Statusを毎frame送らず1秒間隔に制限。reportedはcaptured boundary基準で、status値自体は最後の更新値を保持。
+- recording_stoppedはunsaved tailを含むcaptured lengthをDocument audioに反映し、persistedが追い付くまで保存拒否する。緊急part有無で通知文言を分ける。
+- gap sumはu64 iterator sumだが、正常Recorderのgap rangesはcaptured timeline内の非重複範囲であり、合計はcaptured frame数以下。通常経路でoverflowしない。malformed internal gaps fixtureは未実施。
+- memory/long duration/drive removal/unsaved spill performanceは未測定。
+
+### 3回目: state transition・counterexample・test coverage
+- begin_recordingはsample_rate=0を拒否し、AudioTrack total_samplesはRecordedAudio.capturedで構成。AudioInfo channels/rateはRecorder formatを使用。start/end recorded timeはlocal_timeを使い、音声durationから終了時刻を推定しない。
+- stop中にsource lost/restored/auto resumeが届いてもphase checkでStoppingを維持。Recording source failureはStoppingにし、actorが実際のrecorder stop/flushを実行。
+- recording_progressはpersisted<=capturedをCore内で再検証しないが、値はAudio::Recorderの単調増加counterからActor経由で届く契約。untrusted wire commandから直接呼ばれない。
+- audio_tail_writtenはtailが存在する場合だけstatus/project/noticeを出し、2回目はno-op。set_audioはaudio_tail/trimをclearするためproject/audio replacement後に古いtailが残らない。
+- testsはrecording start/stopのAudioInfo/metadata timestamp、unsaved tailによるsave/project switch rejection、tail written idempotency、1秒status throttleを確認するコードを持つ。実行PASSではない。
+- 3回目の反証で新規P0/P1/P2/P3なし。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Recording lifecycle | begin/pause/resume/lost/restored/stopping transitionsを確認 | device hotplug実機 |
+| Capture/persistence | captured/persisted/unsaved tail/save guardを確認 | disk full/permission/disconnect fault injection |
+| Timeline | AudioInfo/recorded_at/end_at/gaps/spillを確認 | multi-hour sample count/clock drift |
+| Notifications | 1s throttle/overrun once/gaps top5を確認 | UI event load test |
+| Memory safety | Core holds only counters/metadata, audio buffers in Recorderを確認 | long recording peak RSS |
+| Error state | persistence failed/recovered/source failed/unsaved limitを確認 | repeated disk failure recovery |
+
+**結論:** Recording state・capture/persistence boundaryの707行について、state/timeline invariant、failure/memory/long recording、state transition/counterexampleの3passを実施。新規指摘なし。実機/テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
