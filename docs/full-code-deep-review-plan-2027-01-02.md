@@ -3481,3 +3481,75 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Transcript/CSS | hook composition、draft/suggestion flow、partial/follow-tail、content-visibilityを確認 | browser/IME/runtime test |
 
 **結論:** Transcript本文コンポーネント6実装、Transcript本体とCSS、関連テスト2ファイルを静的に3 passレビュー。RES-P2-023（SegmentText.extendAcrossEdgeがShift+Arrow境界でUTF-16 offset=1/length-1を使い、emoji/combining/ZWJ/flagのgrapheme内部へ入る）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次はTimeline/TimelineEdit/TimelineNewChunk/TimelineTrimを分割し、pointer/keyboard gesture、audio time mapping、commit/undo、virtualization、CSSを3 passでレビューする。
+
+## Batch 48: Timeline・TimelineEdit・TimelineNewChunk・Trim・timeline helpers
+
+### 対象ファイル
+
+- `apps/desktop/src/components/Timeline.tsx` (1,074 lines)
+- `apps/desktop/src/components/Timeline.module.css` (366 lines)
+- `apps/desktop/src/components/TimelineEdit.tsx` (733 lines)
+- `apps/desktop/src/components/TimelineEdit.module.css` (165 lines)
+- `apps/desktop/src/components/TimelineNewChunk.tsx` (294 lines)
+- `apps/desktop/src/components/TimelineNewChunk.module.css` (129 lines)
+- `apps/desktop/src/components/TimelineTrim.tsx` (166 lines)
+- `apps/desktop/src/components/TimelineTrim.module.css` (93 lines)
+- `apps/desktop/src/components/TrimBar.tsx` (66 lines)
+- `apps/desktop/src/components/TrimSaveDialog.tsx` (45 lines)
+- `apps/desktop/src/app/timelineView.ts` (516 lines)
+- `apps/desktop/src/app/timelineEdit.ts` (113 lines)
+- `apps/desktop/src/app/newChunk.ts` (65 lines)
+- `apps/desktop/src/app/trim.ts` (50 lines)
+- `apps/desktop/src/app/useRangeQueue.ts` (115 lines)
+- `apps/desktop/src/app/useFollowPlayback.ts` (122 lines)
+- Static tests: `timelineView.test.ts` (392), `timelineEdit.test.ts` (76), `newChunk.test.ts` (48), `trim.test.ts` (34).
+
+### 1回目: 契約・状態遷移・UI/ドメイン接続
+
+- TimelineのDocumentView/audio/sampleRate/totalSamplesとtimelineY/samplesAtY/zoom/clock表示の接続、スクロールアンカー、ResizeObserver、scroll event/flushSync、overscan、visibleRange、Bands、active/selected/locked表示、seek/jumpの分岐を追跡。
+- TimelineEditのcaret/anchor/range、mode enter/exit、selection signature通知、range clamp、grip/edge/inner境界、readOnly/recognition lock、keyboard/pointer drag、commit/cancel、merge/clear/recut/split/recognizeへのコマンド接続を確認。
+- NewChunkのemptyGaps/firstSpan/movedEdge、create/recognize/type-in、waiting/recognizing/result wait/made判定、blocked時のdraft破棄、Escape/keyboard/pointer captureを確認。
+- TimelineTrimのkeptSpan/movedSpan/trimTarget、drag/key/blur/commit/cancel、TrimBarのCSS HighlightとDOM属性cleanup、TrimSaveDialogのsave/saveAs/continue確認UIを追跡。
+- useRangeQueueのwaiting/sent/accepted/started、busy/blocked、結果待ち、takeBack、最新callback参照を確認。useFollowPlaybackのsubscription/glide/resize/away/held/cleanupを確認。
+- Timeline API refの同期代入とコールバックの最新値、unmount cleanup、keyboard context/ARIA/CSS reduced-motionを確認。
+
+### 2回目: 境界値・重複/非同期・性能・異常系
+
+- **RES-P2-024候補**: `timelineView.ts::visibleRange` は二分探索で `segments[mid].end < from` を判定し、「endも単調」とコメントに置く。しかしUI側の`bandLanes`とテストは重なる発話をサポートし、segmentsのstart順だけではend単調性を保証しない。ネストする区間 [0,100], [10,20] に対してfrom=50ではmid側end=20によりloが末尾へ進み、[0,100]を含むにもかかわらず空範囲を返す。Timelineの仮想描画から長い発話帯が消え、segmentAtTimeも誤ったindexへ進む。契約/生成元にend単調性保証が存在するか確認が必要。
+- **RES-P2-025候補**: `useTimelineEdit.commit` は境界移動callbackをawaitした後、成功時に無条件で`place(position)`と`release()`を行う。await中にTab/境界移動で次のgripをholdすると、先行commitの成功応答が後から新しいgrip/toを解除し、カーソルも旧positionへ戻す。generation/tokenまたはcommit中の操作制御がなく、非同期完了順でユーザーの新しい編集状態が消える。
+- useRangeQueueはonSend promise中のsent id照合で古い応答による新しいsentの直接上書きを避ける。一方takeBack/blocked/total変更中にbackend operation自体を中断する保証はhook内に無く、caller側の取消契約/実機確認が必要。hook内のonDoneはtimer時点のlatest segmentsを参照するため、recognition completionとdocument publicationの遅延がRESULT_WAITを超えると空結果扱いになりうる。実際のbusy/segments更新順をcallerと合わせて確認するテストを要するが、今回は新規P2に昇格するだけの証拠はない。
+- useNewChunkのsendはdraftをwaitingへ変更してからonCreateをawaitする。cancel/blocked/音声差し替えがawait中に発生した際のbackend operationとUI callbackの関係を確認。draftが消えた後のproblem応答はfunctional updateでnullを維持し、消えたUIを復活させない。作成成功後のmade検出/onCreatedはsegments反映に依存するため、遅延反映のintegration testが必要。
+- Timeline drag pointer capture、Shift選択、pointercancel、setTimeoutによるdragMoved reset、external scroll eventのqueueMicrotask、ResizeObserver cleanupを確認。useFollowPlaybackはsubscription/observer/listener/glide cleanupあり。window listenerやtimerの残留を示す根拠は確認しない。
+- TrimBarはsegmentIdをCSS.escapeし、CSS Highlightとdata-trimmed属性をcleanupする。複数TrimBar同時mountやHighlight API未対応ブラウザのfallbackはintegration/browser確認事項。現状の通常single-instance contractで新規データ破損は立証されない。
+- `emptyGaps`は呼び出しごとにsegmentsをtoSortedするため、open/move中の大規模documentでは繰り返しsortのコストがある。ただし操作頻度とデータ規模の測定が無くP3候補。visibleRangeの誤探索のほうが先に解消すべき。
+- Timeline CSSのscrollbar hiding、fixed/absolute guide/time、compact breakpoint、band half lane、focus-visible、reduced-motionを静的確認。レイアウト・pointer/touch/IMEのブラウザ実行は未実施。
+
+### 3回目: counterexample・反証・test gap
+
+- **RES-P2-024を確定**。根拠: `visibleRange`の二分探索はendの単調増加を前提にするが、重複発話が許容されるデータ経路に対してその前提を検証/強制していない。
+  - Counterexample: start順のsegments=[{start:0,end:100},{start:10,end:20}]、query [from=50,to=60]。mid=1のend=20<50でlo=2となり、返却[2,2]。本来index0は50〜60に重なるため[0,1]相当を含める必要がある。
+  - 影響: Timelineの表示範囲から長い/ネストした発話帯が抜ける。segmentAtTimeはvisibleRangeのfirstをそのまま採用するため、クリック位置を含む発話を取り違える。重複発話を左右2列に分けるbandLanesがあるため、overlapは単なる理論上の入力ではない。
+  - 既存testはendが単調なsegsだけを使い、bandLanes overlap testはvisibleRangeへ同じnested dataを渡していない。nested/partial overlapとquery境界を追加し、start順だけを前提にした正しい探索（prefix max end等）またはend単調性のドメイン保証を明示すべき。
+- **RES-P2-025を確定**。根拠: `TimelineEdit.tsx::commit`はawait後の成功分岐で無条件にcaretを移しreleaseする。待機中に別gripをholdする経路は同hookのrunBoundary(go)から利用可能。
+  - Counterexample: grip AをEnterでcommitし`onMoveEdge(A)`がpending。応答前にTabでgrip Bへ移動しhold(B)してtoを変更。Aのpromiseが成功すると、古いcommitがplace(A.position)/release()を実行し、Bのgripとdraftが消える。
+  - 影響: 非同期boundary operationの間に行った次の境界選択/編集が失われる。旧結果が新状態を上書きする競合。操作のデータそのものが誤更新されるとは立証されないが、編集状態を消失させるためP2。
+  - 修正方向: commitごとのgeneration/tokenとgrip identityを記録し、応答時に同じcommit generation/同じgripが現在も有効な場合だけUI stateを更新する。代替としてpending中のboundary操作を明示的にdisable/queueし、応答後に次操作を許可する。A/Bのdeferred promiseを使うcomponent hook testが必要。
+- RES-P2-024とは独立に、`followTarget`はstartedIndexで最後に始まったsegmentを選ぶ設計。overlap時の再生追従とvisibleRangeの描画対象の整合を確認する必要があるが、仕様が「開始時刻が最後のsegment」を明示しているため新規findingにしない。
+- `TimelineTrim.onBlur=commit`とpointerUpの重複commitはdraftRefを先にnullへ更新するため二重送信しない。blocked effectはdraftを解除し、keyboard moveもblocked時returnする。
+- `useNewChunk`はcreate中のdraftをwaitingにしてUI操作を隠す。cancel後のpromise resultはdraft nullを保つ。作成backend処理自体をcancelできない点はAPI契約上の制約で、誤ってキャンセル成功を表示していない。
+- Tests statically inspected: timelineView tests cover monotonic visibleRange only, simple overlap lane examples but not nested overlap; timelineEdit tests cover pure caret/grip functions but not asynchronous hook commit races; newChunk tests cover pure gap/span logic but not React lifecycle/deferred create; trim tests cover pure sample bounds but not pointer/blur/blocked lifecycle. No dedicated Timeline/TimelineEdit/TimelineTrim/NewChunk component integration test was found in these paths.
+- False-positive review: no additional P0/P1. The two P2 findings are distinct from earlier RES-P2-021..023 grapheme findings. Other concerns remain test/measurement follow-ups rather than confirmed defects. Tests were statically inspected only; Vitest, React DOM, browser pointer, ResizeObserver, CSS Highlight, and playback integration were not run.
+
+### Batch 48 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Timeline rendering/virtual range | nested overlap can be omitted | RES-P2-024: correct range search or enforce invariant |
+| Timeline editing async commit | stale promise can clear newer grip | RES-P2-025: generation guard or serialize pending edits |
+| NewChunk lifecycle | draft and async create/result path traced | deferred create/cancel/late publication integration tests |
+| Range recognition queue | id guard, busy/blocked, takeBack traced | verify backend cancel and delayed publication contract |
+| Trim UI/save warning | bounds and cleanup statically checked | browser/CSS Highlight fallback and pointer lifecycle tests |
+| Playback follow/scroll/zoom | subscription, glide, observer and listener cleanup traced | browser scroll/resize/playback integration tests |
+| Helper algorithms | sample/time conversion, gap and boundary limits reviewed | nested-overlap and adversarial ordering tests |
+
+**結論:** Timeline本体・編集・新規チャンク・trim・再生追従・range queue・関連helper/test/CSSを3 passで静的レビュー。RES-P2-024（visibleRangeのend単調性前提がoverlap segmentで破綻）とRES-P2-025（TimelineEdit.commitの遅延成功が新しいgrip stateを消す）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次バッチはTimeline関連の親画面/コマンド接続、trim save/restore commandsと関連backend bridgeへ進み、同じく3 passでレビューする。
