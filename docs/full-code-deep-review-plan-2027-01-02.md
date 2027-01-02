@@ -865,3 +865,60 @@
 | tests/performance | test codeと計算量を静的確認 | テスト・fuzz・benchmark未実行 |
 
 **結論:** domain構造編集・再認識関連4ファイルを全範囲取得し、契約/整合性、メモリ/速度、panic/error/反証の3passを実施。新規P0/P1/P2確定指摘なし。RES-P3-009を登録。text_runsの二次DPメモリ/時間は入力上限確認待ちの候補。テスト/benchmark未実行、コード修正・mainへのマージなし。Rust/Frontend全域レビューは継続中。
+
+## Stage 1 追加バッチ7: ASR Adapter・Batch永続化/同一性/回復（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下12ファイルを全範囲取得して確認した。大きいファイルは行範囲指定で分割取得し、取得行数を照合した。
+
+- ASR Adapter: crates/asr-adapter/src/error.rs、event.rs、library.rs、options.rs、power.rs、sys.rs、voiceprint.rs、lib.rs
+- Batch: crates/batch/src/db.rs、identity.rs、recover.rs、lib.rs
+
+既に別バッチで確認済みの engine.rs、live.rs、journal.rs、publish.rs、staging.rs とAPI・状態遷移を照合した。今回のテスト実行、ネイティブDLL/共有ライブラリを使った故障注入、Windows実機検証は行っていない。
+
+### 1回目: ABI/API契約・入力境界・永続化整合性
+- Library::loadはnative versionのmajor/minor/patchを解析し、header以降の同一majorだけを許可。AsrEvent/AsrConfigのnative struct sizeがRust側より小さい場合を拒否し、64bit環境のsize/alignment/field offsetテストコードも存在する。
+- Native event文字列は最大1MiB、文字ごとの時刻は最大256Ki件、NULL/負数/0/上限超過を検証してからslice化する。callback中にアプリ所有値へコピーする契約を確認。未知event typeはUnknownとして保持。
+- decode_fileはchannels 1..=64、rate 1..=768kHz、framesの符号、frames×channelsのchecked multiplication、isize上限、NULL buffer整合を検証。拒否時もNativeSamples Dropでnative bufferを解放する構造。
+- EngineOptions/VoiceprintStoreOptionsはNUL、semicolon、equals等のoption separatorを拒否し、language tupleのcomma/colon区切りを個別検証。Partial cadenceは実行中変更可能な項目に限定。pathはlossy string化されるため、非UTF-8 pathの完全な往復性は保証しないが、Windows主体の製品要件と現行API契約に照らし今回新規不具合とは判定しない。
+- Voiceprint JSONは必須field/type/statusをDeserializeで検証し、secondsのNaN/Inf/負値を拒否。profile IDの空文字も拒否。sample state文字列は自由文字列として保持するため、既知stateの列挙検証はnative schemaとの契約確認が必要。
+- Batch DBはSQLite WAL + synchronous FULL + quick_check、schema version上限確認、Immediate transactionでstaging_id列を追加。enqueueは一括transaction。負のsize/progress/attemptsや未知state/stageは該当JobだけFailedに倒し、他Jobの一覧/実行を継続する。
+- Jobの状態遷移、publish予定情報、staging owner stamp、入力identity fingerprint、recover時のsha照合を確認。Completed回復時は存在とsizeを確認し、Publishing/Unconfirmedではoutput/stagingのSHA-256を照合する仕様。
+- このpassで新規P0/P1のデータ破損・ABI不整合は確定しなかった。
+
+### 2回目: FFI lifetime・並行性・メモリ/速度・回復処理
+- Library/API関数表はArcでnative library lifetimeを保持。NativeSamplesはallocator/free関数を保持してDropで1回解放し、immutable Derefのみを公開。VoiceprintStoreはSendのみでSyncではなく、&mut selfでnative DB handleへの同時呼出しを抑止。
+- LiveEngine/Engine側のcallback contextはBoxで固定し、engine destroyまで保持する既存設計と照合。event callbackはnative pointerを越えて保持せずowned eventへコピーする。native callback停止・destroy順序の実行確認は未実施。
+- VoiceprintStoreの各操作はnative側のfile lock/latest read-modify-write契約に委譲。ロック待ち・初回モデルロードでブロックする可能性があるためUI threadから呼ばない旨をAPI docsで明示。
+- Batch fingerprintは先頭/中央/末尾各最大1MiB + sizeをhashし、大容量ファイル全体を登録時に走査しない設計。実行開始時のcontent SHAは別に全体読込する既存契約と区別した。
+- Batch recoverはRunningのstageをowner stampで確認して削除しInterruptedへ、Publishingはoutput/staging SHAで冪等に再開。外部出力先が読めない場合は記録とstageを保持し、未確認を維持する。completedはsize checkのみで、公開後の意図的なユーザー編集を誤って「破損」としない設計判断と考えられ、SHA未照合を欠陥とはしない。
+- **RES-P2-003**: crates/asr-adapter/src/sys.rs::read_string_rc はnativeが返す正の必要長を上限なく受け入れ、buffer.resize(len + 1, 0) で確保する。戻り値はi32なので理論上約2GiBまで単一allocationに進み得る。Voiceprint DB由来JSONやnative診断文字列が異常/破損時に巨大長を返すと、OOM・プロセス終了につながる可能性がある。nativeライブラリが信頼済み配布物である点から攻撃容易性は限定的だが、nativeデータ境界のresource capがないためP2候補として登録。上限値・エラー返却方法をAPI仕様と照合し、実データ上限を決める必要がある。再現・native fault injectionは未実施。
+- 性能計測・peak RSS・長時間バッチ処理・voiceprint store lock contentionは未実施。静的に確認できた範囲で新規の確定P1はなし。
+
+### 3回目: panic/error・native failure・DB破損・反証
+- read_string_rc はnegative rcをerrorへ返す一方、positive lengthの最大値・整数変換後のallocation上限を検証しない。初回64KiB bufferから返却長を受けて再確保するため、nativeが異常長を返す境界は実装上到達可能。RES-P2-003を反証後も維持する。ただしnative実装の返却長契約・最大JSONサイズは別途確認が必要であり、実害を再現した確定クラッシュではない。
+- Library::config は asr_config_init_sized のi32戻り値を無視している。現状はnative struct size照合後にRust側sizeで初期化し、zeroed configを基礎にする。init失敗が起きた場合に既定値設定失敗を検知できないが、native APIの戻り値仕様・失敗条件が未確認のため **RES-P3-010** の確認候補に留める。戻り値が常に成功/予約値である契約なら指摘を閉じるべきである。
+- JobDb::enqueue は seq += 1、start はSQLite内で attempts = attempts + 1 を行う。seqがi64::MAXまで到達した場合はdebug panic/release overflowの可能性があり、attemptsがu32上限を超えるとread_jobが該当JobをFailedに倒す。現実的なJob件数/再試行回数から到達性は極めて低く、P2にはしない。DBを手動改変した場合の境界テストも未実施。
+- JobDb::read_job は壊れた数値/未知state/stageを個別JobのFailedへ変換する一方、SQL列型そのものが不正でrusqlite getが失敗する場合はjobs全体の取得エラーとなる。SQLite型制約・DB破損検出と合わせた現行方針の範囲で、追加の不具合とは確定しない。
+- InputIdentity::check_at はsize、同一path時のmtime/file identity、fingerprintを照合。fingerprintは全体hashではなくサンプルhashであるため、同じsize/mtimeを保ち、先頭/中央/末尾以外だけを書き換える敵対的/特殊なケースを数学的に排除しない。設計上の高速指紋であり、処理開始時に全体SHAを記録する別段階があるため、通常の同一性判定欠陥とは扱わない。
+- recover のcompleted確認はsizeのみだが、公開後に利用者が出力ファイルを編集することを想定すれば、SHA不一致を一律lostにする方が誤検出となる。Publishing途中のみSHAを必須照合する現在の区別は合理的と判断。
+- seal_file / unseal_file のnative buffer解放は成功時に確認。native APIが失敗時にもout pointerを設定する契約かは未確認。失敗時に非NULL bufferを返す契約ならリーク候補となるため、header/API契約の確認事項として残すが、コード欠陥とは確定しない。
+- 3回目の反証で新規P0/P1なし。RES-P2-003を維持し、RES-P3-010を確認候補として登録。
+
+### 追加指摘・候補
+- **RES-P2-003**: crates/asr-adapter/src/sys.rs::read_string_rc。nativeのpositive required lengthにhard capがなく、最大約2GiBの再allocationへ進み得る。異常/破損native出力でOOMを誘発する可能性。native API最大長と実データ上限の確認、上限超過テストが必要。確度: probable / needs native contract confirmation。
+- **RES-P3-010**: crates/asr-adapter/src/library.rs::Library::config。asr_config_init_sized の戻り値を無視する。native APIで失敗が定義されるか確認し、失敗時のAsrError伝播または無視可能な契約の明文化が必要。確度: needs native contract confirmation。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| ASR ABI/struct | version/size/offset/alignとevent copyを静的確認 | 実native ABI実機照合・複数版compat |
+| FFI pointer/lifetime | NativeSamples/VoiceprintStore/Callback ownershipを確認 | native failure injection・destroy race実行 |
+| Options/voiceprint | separator・JSON schema・値検証を確認 | native最大応答長・sample state schema |
+| Batch DB | schema migration、transaction、破損値隔離、state遷移を確認 | SQLite fault injection・大規模Job DB |
+| Input identity | metadata/file ID/sampled fingerprintを確認 | 同時書換え競合・特殊FS/OS実機 |
+| Publish recovery | Running/Publishing/Completedの回復契約を既存publish実装と照合 | disk full・共有フォルダ切断・native FS実機 |
+| resource/performance | allocation/queue/scan構造を静的確認 | peak RSS・benchmark・native fault injection |
+| panic/error | rc・整数・path・破損DBの経路を確認 | config init rc・seal/unseal failure ownership |
+
+**結論:** ASR Adapter・Batchの12ファイルについて、ABI/API・整合性、FFI lifetime/メモリ/回復、panic/error/反証の3passを実施。新規P0/P1はなし。RES-P2-003を登録し、RES-P3-010をnative API契約確認候補として登録。今回テスト/benchmark/native実機検証は未実施。コード修正・mainへのマージは行っていない。全追跡コードレビューは継続中。
