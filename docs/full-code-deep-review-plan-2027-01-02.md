@@ -731,3 +731,66 @@
 | Domain document | index/Chunk/Segment検証の主要断片確認 | document.rs全域・全生成経路の精査 |
 
 **結論:** domain/editingの基礎型・Unicode・trim・編集セッション等9ファイルについて、契約/境界、メモリ/速度/ライフサイクル、panic/error/反証の3passを実施。新規P0〜P2確定指摘なし。RES-P3-007を登録。大規模change/undo/documentファイルは部分確認に留め、完了扱いしない。テスト/benchmark未実行、コード修正・mainへのマージなし。全RustおよびFrontend/設定等の全域レビューは継続中。
+
+
+## Stage 1 追加バッチ5: DocumentChange・UndoHistory・TranscriptDocument（2027-01-02）
+
+### 対象と取得範囲
+
+固定基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の3ファイルを行範囲指定で全体取得し、production実装と同一ファイル内test codeを確認した。
+
+- `crates/editing/src/change.rs`（全体）
+- `crates/editing/src/undo.rs`（全体）
+- `crates/domain/src/transcript/document.rs`（全体）
+
+前バッチで部分確認に留めていた3ファイルを今回の完了対象とする。関連する呼出元全域・統合テスト・実行時挙動は別スコープであり、今回テストは実行していない。
+
+### 1回目: API契約・差分適用・文書整合性
+
+- `DocumentChange::compute` は共有Arcのprefix/suffixを先に除き、残るSegmentをpointer identityで対応付けて変更blockを生成する。変更されていないSegmentの順序入替とlineage非追記をassertで拒否する契約を確認。
+- `apply_to`/`revert_from` は期待するArc列を検証してから新しい文書を作る。対象が一致しない場合はStaleRevisionで失敗し、入力documentを変更しない。
+- 通常経路はanchor順の単一走査、fallbackはblockごとの探索。anchor欠落・期待Segment不一致・Chunk不足はエラーにする。Chunk差分はHashSetで集合差を求め、元の並び順を保持。
+- `finish_apply` は現在の文書に残ったChunk/Segment/lineageを保持し、変更対象だけを置換する。新規lineageは追記、Undoでは当該Arc identityの追加分を除く。
+- `TranscriptDocument::new` はChunkを開始位置順にsortし、Chunk ID重複・Chunk overlap・Segment ID重複・Chunkと交差しないSegmentを拒否する。Chunkが非重複かつ開始順である前提で、Segmentごとにpartition_pointで最初の交差候補を探す。
+- Segmentは文書順と時間順が一致しないことを前提に、`segments_of` は文書順を維持する線形走査。Chunk範囲検索はpartition_point後の交差候補のみ走査する。
+- このpassで新規P0/P1のデータ整合性欠陥は確定しなかった。
+
+### 2回目: メモリ予算・速度・Undo/Redo lifecycle
+
+- DocumentChangeのheap見積りはVec capacity、Segment/Character text、LineageRecordのID配列を加算し、加算はsaturating。allocator overheadを含まない概算であることが明記されている。共有Arcを複数entryが保持する場合の重複計上は保守的な方向。
+- UndoHistoryはUndo/Redo合計256件・概算64MiBを基準に古いUndoからevictし、最新1件が単独で予算超過することは仕様上許容する。Undo/Redo移動では合計保持量が変わらないためbudget再計算を省く。
+- **RES-P2-002**: `UndoHistory::amend_segment` は既存Undo entry内のSegment Arcを差し替えた後、`enforce_budget` を呼ばない。また `extra_of_mut` はHeapSize対象のextraを可変参照で公開し、呼出側が容量を増やしても履歴予算を再評価する仕組みがない。したがって履歴記録時に64MiB以内だった履歴が、後続のamend/extra更新によって上限を超えたまま保持され得る。最新1件の例外とは別に、古いentryの増量でも起こり得るため、メモリ上限の保証に対するP2として登録。今回、実運用での超過量/RSSは測定していない。
+- `enforce_budget` 自体はentry数/byte数の両条件で古いUndoから捨て、Undoが最新1件だけになった後はRedoの古い側から捨てる。単一巨大entryを保持する仕様もテストコードで明示される。
+- `DocumentChange::compute` は共有prefix/suffixの除去後にHashSetを作り、Chunk差分もHashSet化。spliceの通常経路は単一走査を優先する。fallbackはblock数×文書長になり得るが、通常経路から外れる条件があるため実測なしで性能欠陥とは断定しない。
+- `TranscriptDocument::clone` はindex/Chunk index/lineage ID setをArc共有し、Clone時のHashMap/HashSet複製を避ける。新文書構築時はindexを再構築する。
+- `chunk_summaries_in` は指定Chunk部分に対してSegmentを1回走査し、交差するChunkのみを処理する。話者集合はVecで重複排除するため、話者種類数が大きい場合の二次比較余地はあるが、通常の話者数・実測値なしではP2にしない。
+- このpassでRES-P2-002以外の新規確定P1/P2性能問題はなし。大規模文書benchmark/peak RSS/長時間Undo連続操作は未実施。
+
+### 3回目: panic/error・境界値・テスト反証
+
+- `splice_in_order` はanchorの探索位置を現在の走査位置以降に限定し、expected Arc列の一致を検証する。anchorが文書順に見つからない場合はfallbackへ移る。fallbackもanchorとexpected Arcの存在を検証する。変更適用の失敗時にUndo/Redo stackをpopしないため、履歴状態は維持される。
+- `DocumentChange::compute` のassertは公開API上のpanic契約として明示されている。順序変更・lineage置換をサポートしない前提であり、今回対象の呼出元では編集差分生成の前提と整合するかを今後も横断確認する。
+- `TranscriptDocument::new` はSegmentごとに最初の交差Chunkを確認すればよい。Chunkが開始位置順・非重複なので、最初のChunkが交差しなければ後続Chunkも交差しないという探索条件は成立する。
+- `chunk_summaries_in` は `self.chunks[part]` を直接sliceするため、範囲外/逆転Rangeを渡すとpanicする。APIは有効なRangeを前提としているが、前提が型/戻り値で表現されていない公開メソッドである。内部呼出元が有効範囲を渡すかは呼出元横断レビューで確認する。現時点ではP3候補に留め、確定不具合にはしない。
+- UndoHistoryのID採番はu64加算。極端な回数での枯渇は理論上あり得るが、通常運用上の到達可能性が極めて低く、今回の指摘にはしない。
+- 同一ファイル内テストにはChunk差分の旧実装との一致、5,000 Chunkケース、300回の疑似乱数splice比較、Undo/Redo round-trip、件数/byte予算、nested extra heap、巨大entry、clear、positionの検証コードがある。これらはコード上の存在確認であり、テストPASSを意味しない。
+- 3回目の反証で新規P0/P1はなし。RES-P2-002を維持し、Range panicはP3確認候補として記録。
+
+### 追加指摘・候補
+
+- `RES-P2-002`: `crates/editing/src/undo.rs` の履歴byte予算が、`amend_segment` による既存Segment Arc差替え、および `extra_of_mut` 経由のextra容量増加後に再評価されない。64MiBは概算上限であり厳密RSS上限ではないが、古いentryの増量が上限超過を持続させる経路がある。再現試験・RSS測定は未実施。
+- `RES-P3-008`: `crates/domain/src/transcript/document.rs` の `chunk_summaries_in(part)` は無効Rangeでslice panicする。呼出側の範囲保証を横断確認し、必要ならAPI契約または境界テストを追加する。現時点で不正Rangeのproduction到達は未確認。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| DocumentChange生成 | compute・prefix/suffix・block・lineage・Chunk差分を全体確認 | 呼出元全域の前提検証 |
+| Undo/Redo適用 | fast/fallback splice・stale conflict・stack移動を全体確認 | amend/extra変更後の予算再評価 |
+| Undo履歴メモリ | 件数/byte予算・eviction・nested extra計算を確認 | 実RSSと共有Arcの実測 |
+| TranscriptDocument | 構築検証・index・Chunk検索・summaryを全体確認 | invalid Rangeの呼出元横断確認 |
+| 性能 | 主要計算量とallocation構造を静的確認 | 巨大文書benchmark/peak RSS |
+| panic/error | stale/error/明示assert/Range境界を確認 | 呼出元全域・fuzz/property実行 |
+| tests | 同一ファイル内テストコードを全体確認 | テスト未実行 |
+
+**結論:** 大規模3ファイルを全範囲取得し、契約/整合性、メモリ/速度、panic/error/反証の3passを実施。新規P0/P1はなし。RES-P2-002を新規登録し、RES-P3-008を確認候補として登録。テスト/benchmarkは未実行。コード修正・mainへのマージは行っていない。Stage 1の全コードレビューは未完了。
