@@ -1576,3 +1576,50 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Revision/history | parent/base/restore/save history semanticsを確認 | long history file stress |
 
 **結論:** ProjectState・save/restore・journal recovery bindingの2423行について、project/save/journal contract、concurrency/snapshot/memory、read-only bypass/stale/rollback反証の3passを実施。新規P2はRES-P2-006。テスト/benchmark/multiprocess実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ20: Crash recording recovery・active marker・emergency merge（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/recovery.rs 全1470行を4分割で取得して確認した。audio journal recover/merge/reader, active marker, Owner/claim lock, emergency parts, Core recovery/apply/delete/link edit journal, Actor startup scanと照合。全test function名とkill matrix/fault pointsを静的確認、実行なし。
+
+### 1回目: marker ownership・recovery data integrity・merge contract
+- Active markerはowner host/PID/process start/instance JSONを持ち、temp create_new→write→sync→hard_linkで完全なmarkerをatomic publish。hardlink非対応FSはcreate_new fallback。marker creation/removal/reclaim fault pointsを確認。
+- recording_is_activeはmarker missingだけinactive、read failure/foreign host/live/unknown ownerはactive扱い。unreadable legacy markerは60秒grace後のみstale候補。stale marker reclaimはowner dead確認→stable takeover claim→observed bytes再読込→owner death再確認→removeの順。
+- remove_active_marker_ownedはcurrent bytesをownerと比較してからremove。merge emergency partはmain journalへ同じactive markerを取得し、merge後にreopen/compareして全frameを検証してからpartを消す。失敗時はpartを残しretry-safe。
+- journals_inは.jrn regular fileを列挙しactive markerを除外。inspectはdestructive tail recovery直前にactive markerを再取得し、scan→inspect間にrecorderが起動するraceを閉じる。
+- Recovery itemsはaudio::recoverのvalidated frames/format/discarded bytesまたはerrorを保持。apply_recoveryは検査時framesとopened AudioTrack.framesの一致を確認し、新project/audio timelineを作り、recorded times/gaps/pending noteを設定。削除はcurrently opened audio sourceを拒否。
+- Emergency mergeは元journalのactive claimを取得し、part offset順にmerge、再確認してからpart削除。conflict/unknown main/active recordingのpartは残す。
+- このpassで新規P0/P1 marker ownership race/duplicate frameは確定しなかった。
+
+### 2回目: concurrent process・filesystem boundary・recovery UI
+- marker publishのhardlink atomic pathはpartial JSON markerを外部へ見せない。kill後のcomplete markerはowner process dead確認後に回収。takeover claim自体もprocess start identity/guard/hardlinkを使い、parallel reclaimを一つへ限定。
+- merge_emergency_partsはstartup recorder scanより先に動き、main journalのactive markerを作ってrecorder startupと競合しない。part removal前にmainを再openしてmerge_partをもう一度実行し、persisted framesが増えないことを確認するため、remove直前crashでもretryはduplicate-safe。
+- **RES-P2-007**: journals_inのregular-file判定はPath::is_file()で、symlinkをfollowする。recording directory内に .jrn symlinkを置くと、inspectへsymlink pathが渡りaudio::recoverがtarget fileを開いて壊れた末尾をtruncate/repairし得る。merge_emergency_partsもmain.is_file()後にJournalWriter::open_append(&main)を行い、main symlink targetへappendする可能性。app-managed recording directoryに置かれたsymlinkをtrusted journalとして扱うfilesystem boundary欠陥。symlink_metadataで非symlink regular fileだけ許可し、merge part/mainも同様に検証する必要。local filesystem tampering前提だが、外部ファイル破損につながるためP2登録。
+- Recovery UIは同一recording/edit journalのfilename/rate/frame/time windowでlinkし、複数候補時はlinkしない。newest edit onlyをlinked recordingと組み、音声を開けない編集は別表示。hidden recoveryは一覧からのみ外し、ファイルは保持。
+- recovered_recording_notesはgap metadataをrecovered PCM prefix frame count内で再検証し、read errorはnotice。apply recoveryは音声ファイルを保存前に消さず、VDoc save後のrelease_journalをActorが削除。
+- Recovery directory scan/inspect/mergeはstartup thread/Actor sequenceで実行。巨大ディレクトリ/長時間recoverのlatencyとsymlink/permission matrixは未測定。
+
+### 3回目: malformed journal・integer/time overflow・counterproof
+- Marker JSON invalid/empty/partialはactive扱いし、60秒以上経過してからstale reclaim。owner host mismatch/live/unknown is fail-closed。reclaim raceはclaim guard + bytes equalityで防ぐ。
+- **RES-P3-029**: same_recordingはcreated_ms + length_ms + LINK_SLACK_MSを通常u64加算し、極端なmalformed journal created_ms near u64::MAXでdebug panic/release wraparoundの可能性。recorded_timesもUNIX_EPOCH + Duration::from_millis(created_ms)をuncheckedで計算し、OS SystemTime範囲外のtimestampでpanicし得る。audio::recoverがcreated_msを妥当範囲に制限しているか確認し、checked_add/checked SystemTime conversionが必要。確度: needs malformed journal fixture.
+- recorded_timesはsample_rate.max(1)でzero divideを避け、frames*1000はsaturating_mul。iso8601はdays conversion checked fallback。通常sample rate/framesはaudio journal header validationを通る。
+- merge failure後はpartを保持し、retry merge_partが既存frameをskip。part_is_in_journalはpersisted frame countが増えないことを確認し、誤った同一offsetの異内容partは消さない。
+- Test codeはstartup scan skips active, dead marker reclaim, foreign process preserve, exactly-one marker multiprocess race, inspect does not modify active journal, emergency part merge order/duplicate/crash/active claim, marker publish/reclaim/remove kill matrixを含む。実行PASSではない。
+- 3回目の反証で新規P1なし。RES-P2-007を維持しRES-P3-029を登録。
+
+### 追加指摘
+- **RES-P2-007**: crates/app-core/src/recovery.rs::journals_in / inspect / merge_emergency_parts。Path::is_file/main.is_fileはsymlinkをfollowし、audio::recover/JournalWriter::open_appendがsymlink targetの外部ファイルをrepair/appendし得る。symlink_metadataでno-follow regular fileを要求する必要。確度: code path confirmed / symlink fixture required.
+- **RES-P3-029**: crates/app-core/src/recovery.rs::same_recording / recorded_times。malformed created_msのu64 addition/SystemTime range overflowをcheckedにする必要。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Active marker | atomic publish/owner identity/stale reclaim/remove ownershipを確認 | symlink marker path・permission/FS matrix |
+| Startup scan | active recording exclusion + inspect re-claimを確認 | no-follow file type validation |
+| Emergency merge | ordered/idempotent merge + verify-before-deleteを確認 | symlink main/part・large part |
+| Recovery linking | edit journal/recording filename/rate/time ambiguityを確認 | timestamp overflow malformed fixture |
+| Apply/delete | inspected frame match/opened track/save-before-deleteを確認 | external file replacement race |
+| Crash consistency | fault points/kill matrix/test code確認 | test suite未実行・実機 |
+| Resource/performance | scan/merge bounded buffer/audio journal designを確認 | huge recovery directory/long journal benchmark |
+
+**結論:** Crash recording recovery・active marker・emergency mergeの1470行について、marker/merge integrity、concurrency/filesystem boundary、malformed/time/error/反証の3passを実施。新規P2はRES-P2-007、P3はRES-P3-029。テスト/kill matrix未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
