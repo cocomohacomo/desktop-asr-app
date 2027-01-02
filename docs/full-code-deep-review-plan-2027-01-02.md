@@ -4178,3 +4178,71 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Audio export / replace | temp/write/sync/rename/identityを確認 | detached worker (RES-P3-004)、directory sync (RES-P3-034) |
 
 **結論:** Audio output/player/renderer、VDoc AudioEntry→ByteSlice→AudioSource→AudioCache→AudioReaderの統合、Core/Actor playback、PlayerBar/UI、Audio export/replaceを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はPlayer::Drop無期限joinとSliceFile::seek境界検証不足の2件。既存RES-P3-004/034は再確認のみ。コード修正なし。テスト未実行。mainへのマージなし。次はTauri command/event/backend bridge、起動・終了・window lifecycle、全UIの統合境界を対象にレビューする。
+
+
+## Batch 58: Tauri command/event bridge・startup/shutdown・window lifecycle・Frontend integration
+
+### 対象ファイル
+- apps/desktop/src-tauri/src/lib.rs（CoreState、execute_command、subscribe/unsubscribe、Core prepare、Tauri setup/run/Exit）
+- apps/desktop/src-tauri/src/startup.rs、window_ui.rs、hung_page.rs、launch_files.rs、alarm.rs
+- apps/desktop/src/backend/Backend.ts、tauriBackend.ts、channelSubscription.ts / tests、sharedSubscription.ts / tests
+- apps/desktop/src/main.tsx、apps/desktop/src/app/AppShell.tsx（startup、close request、status waiter、launch files）
+- apps/desktop/src/app/closeFlow.ts / tests、useWindowStatus.ts、windowStatus.ts / tests
+- crates/app-core/src/actor.rs、crates/app-core/src/actor/shutdown.rs
+- 関連するTauri/UI/Actor testsと設定（静的確認のみ）
+
+### 1回目: 契約・状態遷移・境界の整合性
+- Tauri command境界: contract_version、execute_command、subscribe_events/unsubscribe_events、subscribe_stream/unsubscribe_streamの引数・返却型とBackend interfaceを照合。execute_commandはspawn_blocking経由でCoreHandleへ送り、CommandResultのrejectedとTauri task join errorを分離。イベント配送はChannel::sendのJSON範囲外値のみイベント単位でdropして購読継続、window/channel errorでは購読終了する設計を確認。
+- Core event購読: posted subscriptionが登録直後のDocumentSnapshot/Statusを先行配送し、その後の順序付きCoreEventを同じsinkへ流す契約を確認。channelSubscriptionはgenerationで古いChannelを無効化し、open完了がunsubscribe後に遅れてもsubscription idをclose。retryは指数backoff、上限後failed。sharedSubscriptionはCore snapshotを後参加者に渡すためjoinAfterFirst=false、streamは高頻度かつsnapshot不要のためtrue。最後のlistenerでclose。
+- Frontend state sync: Batch54のuseDocumentSession/useDocumentUpdates/resyncGate確認結果と接続し、snapshot/patch/version gap、contractVersion mismatch、購読失敗Noticeの流れを再確認。stream eventはstatus/documentとは別経路で、RecordingHead等をtaskbar/visual stateに利用。
+- startup: Tauri setupでLaunchFiles/ASR info/CoreState/window state/export grantsをmanageしてからmain windowをbuild。Coreはempty_coreで先行起動後prepareで音声出力/ASRを初期化し、画面側を先に起動。LiveEngine作成はpage loadをPAGE_WAITだけ待つが上限後も進行。Windows splashはSHOW_ANYWAYで主windowを可視化し、page load時にも一度だけreveal。
+- window lifecycle: CloseGuardはFrontend listener登録後だけcloseを止め、未ロード/登録失敗時は閉じられるfail-open。confirm_closeはconfirmedを立ててmain window destroy。Main Destroyedでrecorderを破棄。録音中はRecorderWindow.pinnedでCloseRequestedをpreventし、録音終了時は自動起動windowのみ閉じる。Recorderのopen/keep/closeはturn mutexで直列化し、window event threadではmutexを取らない。
+- HungPage: close requestはasked/answered counterで応答を追跡し、ANSWER_WAIT後も未応答ならnative dialogへfallback。frame pingはPING_EVERYごとにpage_aliveを確認し、missed thresholdでOS decorationsを出し、復帰時に隠す。画面再生成中のExitRequestedはprevent_exit。
+- shutdown: Tauri RunEvent::ExitでCoreHandle::shutdownを明示呼出（managed state Dropに依存しない）。Actor側はshutdown deadline、save worker join budget、recording/journal persistence、active marker cleanup、project lock holdを使い、残る依存workerはdetachしつつ書込み可能性がある限りlock/markerを保持。
+- LaunchFiles/alarm/taskbar: 起動引数・single-instance argsは.vdocのみ抽出し、同一path dedup、MAX_PENDING=16で古いものを落とし、UI listener登録後にtakeを呼ぶ。Alarmはgeneration counterで前予約を無効化し、壁時計を500ms間隔で確認。useWindowStatusはstreamからRecordingHeadを受けてtaskbarを更新し、状態keyが同じならinvokeを抑制。Batch完了通知はactive job idの差分で1回にまとめる。
+
+### 2回目: failure・concurrency・resource・shutdown
+- command dispatchはspawn_blockingでTauri async executorを塞がず、CoreHandleのActor mailboxが単一writer順序を保持。Tauri command futureが画面closeで不要になってもspawn_blocking側の処理をキャンセルする契約はないが、command自体はユーザー操作としてActorへ投入済み。window close時のin-flight commandとActor shutdownの統合試験は不足。
+- channelSubscriptionのopen pending中にunsubscribeするとclosedになり、遅延open結果はclose。retry timerはcleanupでclear。generation mismatchの古いmessageは無視。retry exhaustedはCore event channelでSUBSCRIPTION_FAILEDをhandlerへ配送。Stream channel側はonState通知を設定していないため、retry exhausted後はstream依存のtaskbar/高頻度表示が更新停止しても利用者向けNoticeが出ない。文書/StatusのCore channelとは影響範囲が異なる。
+- sharedSubscriptionはlistener Setのsnapshotを反復し、listener throwを隔離。unsubscribeはentry単位でidempotent。joinAfterFirst=falseの新group作成時に旧groupは既存listenerのため生存し、各groupが独立closeされる。Tauri Channelのopenは非同期なので現行実装でhandler登録前の同期イベント喪失は通常発生しない。汎用open callbackが同期emitする場合は初回messageを落とし得るが、現行呼出し元での再現根拠なし。
+- close requestはFrontendが受信直後にclose_request_receivedを返し、commitDraftsに5秒上限。timeoutしたcommitはcancel不能なのでlate Promiseとして保持し、次回close requestは先行処理完了後に再commit、同時要求はinFlightで集約。失敗初回は閉じずwarning、再要求時に失われる入力を明示して確認。blockersは予約/録音/dirty・failed・saving/batch activeを反映。
+- AppShell.waitForStatusは現在statusを先に検査し、未成立ならstatusWaitersへ登録。status更新時にpredicate成立したwaiterだけをfilterで除去する。useReservation側はPromise.raceでRESERVE_WAIT_MS timeoutを設定するが、timeout時にwaitForStatusのwaiterを解除する仕組みがない。statusがpredicateを満たさないまま予約待ちが繰り返されると、statusWaitersに未解決closureが累積し、後続status updateごとに全件評価される。RES-P3-067 candidate（timeout cancellation / waiter cleanup）。後でpredicate成立すれば回収されるため、永続リークとは断定しない。
+- onCloseRequested / onAlarm / onOpenFiles / onFileDrop / windowFrame.onMaximizedはlisten Promise解決前のunsubscribeもactive flagで処理し、遅れて返るunlistenを実行。CloseGuardはlistener登録後にactive=true、cleanupでfalse。登録失敗時はactive=falseとなりclose confirmationはfail-open。HungPage fallbackはCloseGuardがactiveな場合のみ作動するため、listener setup failure時にUI確認が省略されることはavailability優先の設計だが、失敗通知・integration testは不足。
+- Main closeはconfirmed flag後にdestroyし、Destroyed eventでrecorder windowも破棄。RecorderWindowのturn mutexはasync command内で同期guardを保持するが内部にawaitはなく短いwindow操作だけ。Window event callback側はturn mutexを取得しないため、close eventとkeep/openのmutex deadlockは見つからない。
+- HungPageのwatch_frame/close_requested、startupのSHOW_ANYWAY、Alarm timerはthread::spawnでdetachされ明示join/cancelはない。watch_frameはプロセス寿命の常駐thread。close_requested workerは最大ANSWER_WAIT後に終了。Alarmの古いthreadはgeneration mismatchを最大TICK間隔で検出して終了する。頻繁なalarm reschedule時は短時間に複数thread/StayAwake guardが重なる可能性があるが、各旧threadのsleep上限は500ms。持続的なthread leakや終了阻害は確認されず、rapid-reschedule stress test候補。
+- Actor shutdownはSHUTDOWN_WAIT_TIMEOUT=30s、join budget=20s。期限切れsave/recording workerをdetachし、ShutdownLockHoldがjournal writer/recording/save/marker残存を追跡してproject lockを保持。active marker cleanupは削除成功までbackoff retryし、録音末尾はprimary/emergencyのいずれかがdurableになるまでretry。Player dropの無期限joinはBatch57の既存候補として再確認し、新規重複にはしない。
+- launch_files push/takeはMutexで直列化、MAX_PENDINGでbounded。single-instance forward時にstateがまだ存在しない場合はevent emitだけになるが、通常plugin callbackはsetup後の既存processへ到達する。state未登録時のpath lossを検証するintegration testは不足。初回起動分はsetup前にLaunchFiles::newで保持。
+- Alarm set_alarmはAtomicU64 generationで旧timerをcancel、SystemTimeを毎tick再評価するためsleep/時計変更後に期限超過を検知。Detached timerはprocess終了時にjoinされない。u64極端値のSystemTime addition panic/rapid replacementは境界試験候補だが、通常UI timestamp範囲での発生根拠なし。
+- useWindowStatusのtaskbar invokeはPromise rejectionを握りつぶし、lastSentはinvoke失敗時も更新されるため、同じstatus keyのままでは自動再送しない。次の異なるstatusで再送されるが、最後の更新だけが失敗した場合taskbar表示が古いまま残り得る。OS API失敗を利用者へ出さない設計と見られ、再送/telemetry test候補。
+- createBackendはwindow roleで選んだroot componentにだけ生成。StrictModeのeffect再実行はsubscription cleanupのidempotencyで吸収。RecorderWidget/MainEditor別windowはそれぞれ独立Backend/Channelを持ち、Coreはapp全体で1つ。
+
+### 3回目: counterexample・false positive・test gap
+- 新規P0/P1/P2なし。既存RES-P1-001、RES-P2-021..023等の本文編集/予約課題とは独立。RES-P3-004 audio export detached worker、Batch57 Player::Drop無期限join候補は再確認のみ。
+- 新規P3候補 RES-P3-067: AppShell.waitForStatusが追加したwaiterにcancel/unsubscribeを返さず、useReservationの120秒timeout Promise.raceから元waiterが残る。予約開始待ちがtimeoutし、その後predicateが成立しないまま同様の試行が繰り返されるとclosure配列が累積し、status更新ごとにpredicate評価が増える。status更新で条件成立したwaiterは回収されるため通常は一時的retention。timeout/cancelでwaiterを除去する契約と、反復timeout後の配列長/評価回数testを推奨。
+- 新規P3候補（正式IDなし）: Stream subscription retry exhausted時の利用者通知がなく、Core event channelは生きていてもRecordingHead由来のtaskbar elapsed/progressが停止し得る。streamは補助表示でCore state/recording自体は継続するためP3 observability/recovery候補。stream subscription failed stateを明示し、taskbar resync/Noticeの要否を検証。
+- false positiveとして除外:
+  - CloseGuardの未登録時fail-openは「画面が読み込めないときに閉じられなくしない」という明示設計。HungPage fallbackはguard active時の応答遅延を対象とするため、登録自体の失敗と役割が異なる。無確認closeのデータ損失を新規確定せず、listener registration failure testを残す。
+  - closeFlowのcommit timeout後もworkが動くのは意図的。遅れて確定する文字を考慮し、late Promise完了後に再commitしてから閉じる。cancelできないこと自体は欠陥としない。
+  - Main window Destroyedでrecorder windowをdestroyするのは録音中の小窓だけが残ることを防ぐ設計。RecorderWindow.pinnedはユーザー操作で勝手に閉じないための制御で、主window close時は強制終了が仕様。
+  - Alarm旧threadは500ms以内にgeneration mismatchを検知するため、予約変更のたびに無期限増殖するわけではない。thread burst/StayAwakeの短期重複だけstress test候補。
+  - useWindowStatusのlastSent更新後にtaskbar invokeが失敗すると同一状態の再送がないが、次状態で更新される。アプリのCore stateや保存データの破損ではない。
+  - channelSubscriptionのlate open/close、stale generation、retry timer cleanupは既存テストでカバー。sharedSubscriptionのlast listener cleanup/late join/listener exception isolationも既存テストでカバー。
+- 既存テスト（静的確認）: channelSubscriptionのready/unsubscribe、late open close、retry時のold channel無視、timer cleanup、failed。sharedSubscriptionのsingle group、last unsubscribe close、joinAfterFirst=false late listener、handler throw isolation。closeFlowのrecording stop/wait、save/re-recognition loop、commit timeout、late commit、同時close集約、再要求確認。windowStatusのrecording/taskbar progress/batch completion logic。launch_filesのvdoc filter/relative path/dedup/cap。startup.rsにはwait/page/revealの専用testなし。window_ui/hung_pageはOS/WebView integrationに依存しunit coverageが限定的。Actor shutdown testsはbounded join/late worker/project lock hold/recovery markerを含む。
+- 追加テスト不足: statusWaiters timeout/cancel cleanupと反復reserve timeout memory/CPU、stream retry exhaustion時のNotice/taskbar recovery、Core event Channel JSON serialization error/disconnect/unsubscribe race、late subscribe snapshotとpatch ordering、contract version mismatchでの操作抑止、close guard listener setup failure/cleanup race、close_requested repeated request/answer timeout/dialog cancel/reopen、HungPage ping false positive/renderer recovery/exit prevention、Recorder open/keep/close/manual close raceと複数monitor/scale factor、main close中のrecorder cleanup、launch file single-instance delivery before/after UI ready・queue overflow/invalid paths、alarm rapid reschedule/system clock jump/extreme timestamp、taskbar invoke rejection retry、Exit event時にin-flight Tauri command/ASR prepare/player/export/recordingを横断する実プロセス終了試験。
+- Static review only. cargo test/clippy、Vitest、Tauri build、WebView2/WebKitGTK runtime、Windows/macOS/Linux実機window lifecycle、single-instance OS file association、実録音中close/recovery、native hung-page recovery、OS notification/taskbar、sleep/resume/clock adjustmentは実行していない。
+
+### Batch 58 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Tauri command/event bridge | contract型・spawn_blocking・Channel subscription順序を確認 | serialization/disconnect/in-flight shutdown integration |
+| Frontend subscriptions | generation/retry/late close/shared listener lifecycleを確認 | stream retry exhaustionの可視化 (P3 candidate) |
+| Startup / ASR prepare | Core先行起動・page wait・splash fallbackを確認 | PAGE_WAIT/SHOW_ANYWAYの実機・race test |
+| Close / hung page | close guard、commit timeout、native fallback、reopenを確認 | listener failure・renderer recovery integration |
+| Window / recorder | pinned/auto-open/manual ownership/turn serializationを確認 | open/keep/close race、multi-monitor runtime |
+| Actor shutdown | bounded join、durable tail、marker/project lock holdを確認 | Tauri Exit横断fault injection、既存Player Drop候補 |
+| Launch files / alarm | bounded queue、dedup、generation cancellationを確認 | single-instance delivery、rapid timer replacement |
+| AppShell waiters | status waiterの即時判定/成立時回収を確認 | timeout/cancel cleanup不足 (RES-P3-067 candidate) |
+| Taskbar / notifications | stream-driven updateと重複抑制を確認 | invoke failure retry、stream disconnect recovery |
+
+**結論:** Tauri command/event bridge、Core startup/ASR prepare、Frontend subscription/state sync、close confirmation/hung-page recovery、main/recorder window lifecycle、single-instance launch files/alarm、taskbar/notification、Actor bounded shutdownを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はAppShell statusWaitersのtimeout後残留（RES-P3-067）1件。Stream channelのretry exhausted時に利用者通知がない点はP3 observability候補として記録。既存shutdown/Player/AudioExportの課題は再確認のみ。コード修正なし。テスト/CI未実行。mainへのマージなし。次は未レビューのアプリ画面統合・各画面/モーダル・ファイル操作/OS連携を依存境界で分割して継続する。
