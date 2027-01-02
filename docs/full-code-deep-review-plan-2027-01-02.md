@@ -4985,3 +4985,59 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 
 **結論:** CI workflows、workspace/package manifests、Tauri build/config/capabilities、配布スクリプト、bundle checker、license generator、E2E/device-test/design/trial toolsを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-034**（ASR staging output pathがsource/workspace rootと衝突した場合の再帰削除）と **RES-P2-035**（device-test runnerがテスト失敗後もexit 0）。新規P3は **RES-P3-087**（trial updaterのexe置換失敗時に旧版を自動復旧しない）と **RES-P3-088**（perf harnessが失敗時exit codeを非0にしない）。コード修正なし。テスト/CI/E2E/実機/脆弱性scanは未実行。mainへのマージなし。
 
+## Batch 72: Architecture ADR / 永続化・設定・UI状態契約・受入証跡（2027-01-02）
+
+### 対象と境界
+- docs/adr/0001-tech-stack.md 〜 0011-meeting-recording.md（11件、全件）。
+- docs/acceptance-ledger.md、docs/ui-state-contract.md。
+- 関連実装との照合: apps/desktop/src/components/SegmentText.tsx 等（Batch47でレビュー済み）、apps/desktop/package.json（Batch71）、crates/app-core/src/settings_file.rs / settings.rs、crates/contract/src/command.rs / status.rs、Tauri/ASR packaging workflow（Batch71）。現行実装の新規コード編集はしない。
+- ADRに記載された実装済み/未実装、形式版、コマンド・イベント名、データ保持方針、受入証拠を現行baselineと照合した。基本仕様全文および残り84 docsファイルは今回の対象外で、未レビュー台帳に残す。
+
+### 1回目: architecture / decisions / contract alignment
+- ADR-0001: 採用技術はTauri 2 + React/TypeScript/Vite + Rust workspace + ts-rs。初期対象Windows 11 x64。ASRはC ABIを同一プロセスから利用する設計。本文エディタをCodeMirror 6拡張とする記載を確認。
+- ADR-0002: SamplePosition/SampleRangeの半開区間、書記素クラスタ列、文字時刻と話者の文字単位表現、文書順Segmentと時間順Chunk、Arc共有、差分Undo、未確定EditSession、Job generation/EventPumpの契約を確認。I-16は後の仕様変更としてI-2の「時刻が無ければ分割しない」を置換することが本文に明記されており、単なる矛盾として報告しない。
+- ADR-0003: VDoc 1.8、manifest・audio・chunks・transcript・alignment・speakers・lineage構成、ZIP安全検査、各JSON/音声上限、atomic save、revision 10世代、音声共有型backup、leftover recovery、audio cache、recording recovery、前後trim境界を確認。version 1.8とparagraphStartsの追加は整合。trimは保存時だけ音声実体を再生成し、保存失敗時は元のままというデータ境界を再確認。
+- ADR-0004: waveform peaksはチャンネル別min/max包絡、4段階の集約、約16MiB上限、cache identity/CRC、generationによるstale response破棄を定義。音声・文書を変更しない表示専用データ。
+- ADR-0005: app.dbのSQLite/WAL、設定キー、EngineConfig再生成、project override、辞書優先順、hotword、用語候補、import/export、app DB backup、voiceprint backupの分離と暗号化方針を確認。
+- ADR-0006: batch Job状態、永続DB、入力identity、staging/publish、起動時冪等回復、1 job concurrency、live recognition throttleを確認。Batch28/44/52/55/56/62/67の実装レビューと主要契約は概ね整合。
+- ADR-0007〜0011: post-ASR suggestionの編集保護/非永続化、shared VDoc lockとautosave、5秒間隔edit recovery、ADR-0010のsingle shutdown deadline/復旧順序、MeetingSourceの二系統音声/echo cancellation/clock drift制限を確認。
+- ui-state-contract: 表示状態・Progressの正確性・FeatureState・本文テキストのStatusView混入禁止・永続化境界・拒否理由の提示、画面別Command/Eventの対応を確認。後半は契約v0.60/0.61相当の機能記述を含む。
+
+### 2回目: lifecycle / failure / persistence / test evidence
+- VDoc saveは元ファイルstamp確認→同一フォルダtemporary→fsync→再読込/検証→置換という順序。backupはmetadataとaudio content hashを照合し、有効世代が作成されてから古いものを刈る。Recoveryの読込候補と削除は分離され、勝手に上書き/削除しない。
+- ADR-0008の共有ロックはcreate_newとinstance identityを使い、他PC・所有者確認不能ではread-only、時間だけではstale解除しない設計。自動保存はread-only/新規未保存/保存中の条件を避け、既定無効。
+- ADR-0009のrecoveryは最大5秒間隔のProjectSnapshotを別スレッドで保存し、元文書のprojectId/baseRevisionが一致しなければ元ファイルを上書きしない新規プロジェクトとして開く。録音journal recoveryと編集snapshot recoveryは独立して保持。
+- ADR-0010はActor shutdownに20秒の単一deadline、CoreHandle側に追加30秒、未完了worker/journal/lockを保持し、録音active markerを停止確定前に外さない。起動時にapp.db→lock→recording→editsの順に候補化し、自動オープン/削除しない。Batch58/63でレビューされたshutdown/event経路との大枠の対応を確認。今回この設計が現baselineで実機証明済みとは扱わない。
+- ADR-0011はマイク/PC出力の別チャンネル、最大0.6秒差のbuffering、clock drift補正なし、片方が使えない場合のpartial recording、Separate/diarization、echo removerを定義。合成音源での52場面テストと実会議・実機未確認を明確に分離して記録している。
+- acceptance-ledgerはPASSにSHA・artifact hash・証跡を必須とし、CIと実機受入を別管理している。記録されている最新の実機候補は2026-12-29のv27/f690a2f関連で、今回のbaseline 8e9ba8eとは一致しない。従って古いPASSを現baselineへ転用しない。この台帳の規則自体は正しいが、現在のbaselineに対するCI/実機の受入結果は本レビューでは確認できない。
+- 主要な障害・復旧ケースはそれぞれ既存テスト/故障注入資料へ紐付いている。ただし、今回cargo test、UI test、実機、電源断、共有ストレージ故障注入は実行していない。
+
+### 3回目: counterexamples / false positives / documentation drift
+- **RES-P3-089**: ADR-0005の設定import/export仕様と未実装欄が現行実装に追随していない。ADR §8はASR項目をenglish/normalize/speakers/suggestTermsに限定し、backup settingsを「入れない」と記載し、hotwordsとdictionariesをJSONへ含める例を示す。一方、settings_file.rsの現在のSettingsFile/AsrPart/export_settingsはlivePartials・recognitionMode・primaryLanguageを含め、save.autosaveMinutes・backupMinutes、history.recordChanges、displayも出力する。現在のExportSettingsはdictionariesを空で出し、Commandコメントも辞書CSVは別ファイルと明記する（古いJSON辞書のimportだけを互換目的で残す）。さらにADR §11/§12はrecognition mode・primary languageを未実装と記載するが、現行contractにはSetRecognitionOptionsがあり、app-core settingsは値を保存しEngineConfig.mode/languageへ反映、AsrSettingsPaneにも設定UIがある。英語主言語を選べない制約（現在の主モデルがjaのみ）と、設定機能自体が未実装という表現は区別すべき。再現・根拠: crates/app-core/src/settings_file.rs SettingsFile/AsrPart/export_settings/import_settings、crates/app-core/src/settings.rs RECOGNITION_MODE/PRIMARY_LANGUAGE/EngineConfig/AsrSettingsView、crates/contract/src/command.rs SetRecognitionOptions、AsrSettingsPane.tsx。ユーザー動作への直接不具合ではないが、開発者・将来の移行作業者がエクスポート形式と利用可能な機能を誤認する。ADRの現行JSON例、辞書CSV分離、save/history/display/livePartials/mode/language、未実装欄を現行コードに合わせて更新する。確度 confirmed。優先度P3。
+- **RES-P3-090**: ADR-0001とdesign/implementation-baseline.mdは本文エディタにCodeMirror 6を採用と記載するが、現行apps/desktop/package.jsonにCodeMirror依存はなく、本文UIはSegmentText / TranscriptParagraph等の独自Segment単位DOM/編集コンポーネントとして実装されている（Batch47で実装全域確認済み）。docs/product-level-refactor-execution-plan.md §8も「CodeMirror採用計画と現行Segment別DOM/textarea構成に差がある場合、先にADRまたは実装計画を更新」と既に差異を認識している。現行実装は意図された設計変更なのか未完了なのかがADR-0001単独では分からない。ADRとimplementation-baselineの技術選定表を現行のSegment単位editor architectureへ改訂し、CodeMirrorへの移行が予定に残るならfuture planとして明示する。確度 confirmed。優先度P3。
+- **RES-P3-091**: ADR-0003内の実装状態が他の採用ADRと矛盾する。§9「未実装」には自動保存（10.2）と共有フォルダロック（16.17）が未実装と残るが、同一baselineのADR-0008はSetAutosaveIntervalと共有VDoc lockの採用・動作を規定し、contract v0.19以降と実装にも該当コマンド/状態が存在する。またADR-0003 §7.3はtrim後のVDoc versionを1.7のままと記載する一方、同ADR §1は現行version 1.8（paragraphStarts追加）と明記する。trim operationは現行minor versionを保つ、という意味なら固定値1.7ではなく「現行versionを維持」と書く必要がある。設計者が未実装と思って重複実装したり、versionを誤って扱う危険がある。§9の未実装一覧をADR-0008等と同期し、trim version表現を修正する。確度 confirmed。優先度P3。
+- ui-state-contractのヘッダーは「v0.1 / 初版（レビュー待ち）」のままだが、本文に現在の複数契約版（v0.60/v0.61等）と現行command/eventを含む。document status/version metadataが更新されていない。RESとして独立登録するほどの実害は確認できないため、ドキュメント整備候補として記録。
+- False-positive exclusions: ADR-0002 I-2とI-16はI-16が後発でI-2の一部を置き換える旨を明記しており、現行の仕様矛盾とは数えない。ADR-0006のpublishingとcompletedの区別は成果物publish/verification boundaryとして有効。ADR-0011のclock drift補正を行わない点は明示済み制約であり、隠れた挙動として数えない。acceptance-ledgerはPASSのSHAを新しいmainへ読み替えないルールを明記しており、古い証跡自体は誤ったPASSではない。
+- Test/evidence gaps: ADRの設計テスト参照（VDoc limits/atomic replace/backup/recovery, app.db/voiceprint backup, audio meeting simulation）と現行source testとの最新一致確認は未完。実機会議・clock drift・スリープ・電源断・USB/BT device change・share disconnection・NSIS update/uninstallの実機受入は未確認。acceptance-ledgerのcurrent verdictと2027-01-02 baselineとの差分再受入が必要。全て未実行。
+
+### Batch 72 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Architecture ADRs | 11件を全文静的確認 | 現行実装に追随していないADRを修正する作業はレビュー確定後 |
+| VDoc / durability | schema 1.8・save/backup/recovery/trim契約を確認 | 電源断/共有ストレージ故障注入は別工程 |
+| ASR / dictionary / DB | Engine lifecycle、import/export、voiceprint privacy boundary | RES-P3-089 |
+| Editor architecture | ADR CodeMirror記載と現行Segment editorが不一致 | RES-P3-090 |
+| Shared lock / autosave | ADR-0008とimplementation contractを確認 | ADR-0003未実装一覧の同期 RES-P3-091 |
+| Meeting recording | 2ch/echo/drift assumptionsとsynthetic testsを確認 | 実会議・OS/device実機受入 |
+| Acceptance evidence | PASSはSHA-boundと明確 | 8e9ba8e baselineの新しいCI/実機証跡なし |
+| UI state contract | command/event mappingを部分照合 | header version/statusを更新、残り文書未レビュー |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree 8e9ba8e...: 947 tracked blobs、tree truncated=false。今回、docs/adr/0001〜0011（11件）、docs/acceptance-ledger.md、docs/ui-state-contract.mdの13文書を完全取得し、3 passで確認した。
+- docs/ 配下は97ファイル。今回の13文書をファイル単位で確認済みとし、**残り84ファイルはまだ未検査またはレビュー証跡のファイル単位照合が未完**。とくにdocs/basic-specification.md（232KB）、実装計画/ロードマップ、過去レビュー/引継ぎ、ASR性能計画、配布計画、故障注入/受入手順、poc JSONは次Batch以降に分割する。
+- design/ は6ファイル。penデータ・画像のバイナリメタデータと利用経路を含む全件レビューは未実施。
+- docs以外もcoverage ledgerとbaseline treeの照合が未完。apps/desktop 442件、crates 231件、packages 118件、tools 34件、.github 6件、locales 2件、root等をファイル単位で「3-pass実施 / 過去Batchの範囲証拠あり / 未確認 / 対象外理由」に分ける必要がある。これまでのBatch説明は一部が領域単位で、path単位の全件対応表にはなっていない。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** docsの残り84件とdesign6件、さらにapp/crate/package/test/generated contractのcoverage mappingを続ける。
+
+**結論:** ADR-0001〜0011、acceptance-ledger、ui-state-contractを3 passで静的レビューし、保存/復旧/共有ロック/ASR設定/バッチ/会議録音の設計契約を現行実装・過去レビューと照合。新規P0/P1/P2なし。新規P3は **RES-P3-089**（ADR-0005の設定export/import・認識設定の説明が現行形式に追随していない）、**RES-P3-090**（CodeMirror 6採用記載と現行Segment単位editor実装が不一致）、**RES-P3-091**（ADR-0003未実装一覧・trim version表記が同じ文書/ADR-0008の現行決定と矛盾）。コード修正なし。CI/test/実機は未実行。mainへのマージなし。
+
