@@ -922,3 +922,72 @@
 | panic/error | rc・整数・path・破損DBの経路を確認 | config init rc・seal/unseal failure ownership |
 
 **結論:** ASR Adapter・Batchの12ファイルについて、ABI/API・整合性、FFI lifetime/メモリ/回復、panic/error/反証の3passを実施。新規P0/P1はなし。RES-P2-003を登録し、RES-P3-010をnative API契約確認候補として登録。今回テスト/benchmark/native実機検証は未実施。コード修正・mainへのマージは行っていない。全追跡コードレビューは継続中。
+
+## Stage 1 追加バッチ8: Audio残領域・Meeting/Echo・Event generation（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下13ファイルを全範囲取得して確認した。長い echo.rs、meeting.rs、source_adapters.rs、extract.rs、events/pump.rs は分割取得または行数照合を行った。
+
+- crates/audio/src/device_info.rs
+- crates/audio/src/echo.rs
+- crates/audio/src/extract.rs
+- crates/audio/src/host.rs
+- crates/audio/src/meeting.rs
+- crates/audio/src/pulse.rs
+- crates/audio/src/source_adapters.rs
+- crates/audio/src/lib.rs
+- crates/audio/tests/device.rs
+- crates/events/src/generation.rs
+- crates/events/src/lib.rs
+- crates/events/src/pump.rs
+- crates/events/tests/threading.rs
+
+events/pump.rs は既存レビューで確認済みのため、今回の主眼はgenerationとthreading testとの再照合。native audio device、PulseAudio/PipeWire、WASAPI、macOS実機は未使用。テストは実行していない。
+
+### 1回目: 音声フォーマット・同期・データ整合性
+- EchoRemoverは16kHz stereo入力を固定hopで処理し、入力/出力の時間軸と長さを維持する設計。非finite PCMは0へ置換し、FFT/overlap-add、遅延推定、適応filter、gateの状態を確認。テストコードには近距離/遠距離echo、相手音声のみ、自分の声、重複発話、短い入力、NaN/Infがある。
+- processはinterleaved sample列をpendingへ追加し、2*HOP単位で処理する。呼出しごとのreceivedカウントはinterleaved.len()/2を加算するため、奇数sample数で分割して呼ぶとフレーム数を過少計上する。通常のsourceはframe単位で供給する想定だが、公開APIはodd lengthを拒否/明示していない。finish時の出力長保証に影響し得るため **RES-P3-011** として記録。
+- MeetingSourceは左右をmono/16kHzへConformし、片側の欠落・遅延・再接続・dropped frameを無音で補い、両側の時刻を合わせる。片側故障時に他方を継続し、両方故障時にFailedを返す。停止後はmicが稼働していた場合mic長、そうでなければPC音長を基準にdrainする契約を確認。
+- Audio extractはAAC packetを再圧縮せずMP4/M4Aへ移し、timestamp、packet bytes、codec config、decoded shapeを読み戻して照合する。Matroskaの粗いtimestampはAAC frame lengthへ正規化し、範囲外末尾packetを除外。MP4 atom/offset/sample tableは32/64bit境界を検証して構築。
+- PulseAudio monitorはsource indexを固定し、no_moveを指定。Float32LEの4byte単位でdecodeし、20ms fragmentを指定してcapture Writerへ流す。host選択はLinuxでALSAを通常I/O、PulseAudioをloopback専用に分離。
+- このpassで新規P0/P1の音声時刻・チャンネル混線は確定しなかった。
+
+### 2回目: ライフサイクル・メモリ・速度・device recovery
+- Meeting laneはsource、queue、filled、stalled、resumed、anchor、reopeningを別状態で管理。queue alignmentはSLACK内で待ち、超過時は無音補完、遅着分をdiscard_lateで除去。reopenは専用threadで行い、受取先が無くなった場合はchannel send失敗でsourceをdropする。
+- **RES-P3-012**: PickChannels::newの範囲外channel error文字列で c + 1 をu16演算する。channelsの入力はu16であり、c=65535は常に範囲外だが、debug buildでは加算panic、releaseではwrapして誤った番号を表示する。以前のinput_device.rsの同型境界問題と同じ根本原因群として扱える。再現テスト未実施。
+- Conformはraw/converted/resampler bufferを再利用し、channel countが異なる場合だけmono mixして再配置。stop後のresampler残りをflushし、inner read panic時も書きかけの音をconvertしてからpanicを再送出する。Peak meterはintervalごとにchannel peakを通知。
+- EchoRemoverはHISTORY/held/waitingを固定長またはHOLD上限で管理し、heldはlag推定待ち4秒上限。pendingはhop単位処理後に端数のみ保持する。queue全体の無制限増加は確認範囲で見つからない。
+- ただしEchoRemover::render/Path::removeではhopごとにwindowed/time/ready/spectrum/estimate/error/power/step等のVecを複数生成する。16kHzで125 hop/s、2方向処理のためallocation頻度は高い。録音/ASRと同時実行するCPU・allocator負荷の候補だが、EchoRemoverが動く実スレッド、allocation数、RTF/RSSの計測がないためP2へ昇格しない。allocation reuseのbenchmark候補として記録。
+- MeetingSource::reopenはcancel flagをretry sleep後に確認するが、open(true)呼出し中にはキャンセルを確認できない。OS/device openが長時間または永久停止した場合、Reopeningをdropしてもthreadはjoinされず残留する可能性がある。OS APIのtimeout保証とopen callback実装の確認が必要で、今回 **RES-P3-013** のlifecycle確認候補に留める。
+- EventPumpはpending件数/概算payload byte上限、producer backpressure、shutdown時の限定超過受理、worker panic隔離、drain/close_within、thread spawn failureを実装。既存reviewのbounded delivery結論と矛盾する新規欠陥は見つからない。size estimatorはpayload概算でallocator overheadを含まない仕様。
+- JobGenerationTrackerはMutex下でlatest generation/active setを更新し、cancel後の遅延eventを拒否。invalidate後もlatest mapは保持し、古いgeneration再利用を防ぐ。終了Job IDが無期限に増える場合のmap成長はあるが、Job ID lifecycle/retentionの実測がなく新規P2とはしない。
+- 性能/peak RSS/長時間device reconnectは未計測。
+
+### 3回目: panic/error・境界値・故障経路・反証
+- **RES-P3-011**: EchoRemover::processはreceived += interleaved.len()/2を呼出しごとに計算する。odd length入力が複数callに分割されるとpending上ではsampleが後続callと組み合わさる一方、receivedは各callで切り捨てるため、finishの長さ計算が実際のframe数より少なくなる。API側でeven lengthを拒否するか、pendingを含む累積sample数からframe数を計算する必要。通常Sourceはinterleaved frame単位で渡すが、公開関数の前提は型/Resultで表現されていない。確度: confirmed by arithmetic, production reachability needs caller confirmation。
+- **RES-P3-012**: PickChannels::newの範囲外channel表示にu16の c+1 overflow。エラー表示のみだがdebug panic/release wraparoundとなる。65535境界テストが必要。
+- **RES-P3-013**: MeetingSource::reopenのopen(true)が停止しない場合、cancel後もdetached threadが残り得る。timeout/join policyを確認し、長時間block時の回復を故障注入する。確度: needs OS/API reproduction。
+- extractのMatroska packet timestamp→frame変換はchecked/saturating処理を使う箇所と、next = at + lengthの通常加算を使う箇所が混在。極端な壊れたPTSでu64 overflowの理論可能性はあるが、symphonia timestamp上限・format parser validationと呼出元を未確認のため新規指摘へ昇格しない。
+- loopback_silence_deficitはu128中間値を使い、Duration×rateの最大値でもu128範囲内。expected > emitted + 2*slack条件下でexpected-slack-emittedは正。通常の境界算術は成立。
+- MeetingSourceのfinish/alignはmic live stateを先に取得してからdrainし、選んだlaneの長さへ揃える。required input、片側のみ、両側故障、drop/reopen、dropped frame、stopのテストコードを確認。
+- Audio extract testsは複数fixtureのAAC packet identity/decoded samples/seek読み出しを比較。Echo testsは複数delay/own voice/overlap/nonfinite/short inputを含む。Event testsはgeneration stale event、multi-producer order、single-thread handler、panic isolationを含む。すべてコード上の存在確認で、実行PASSではない。
+- 3回目の反証で新規P0/P1/P2確定なし。RES-P3-011/012を登録、RES-P3-013を確認候補として登録。
+
+### 追加指摘・候補
+- **RES-P3-011**: crates/audio/src/echo.rs::EchoRemover::process。odd-length interleaved inputを複数callに分けるとreceived frame countが過少計上され、finish時の長さ保証が崩れ得る。API前提明記/even-length validationまたは累積カウント修正と境界テストが必要。
+- **RES-P3-012**: crates/audio/src/source_adapters.rs::PickChannels::new。範囲外channel 65535のエラー表示 c+1 がu16 overflow。checked/wider arithmeticと境界テストが必要。
+- **RES-P3-013**: crates/audio/src/meeting.rs::Lane::reopen。open callbackが長時間blockした場合、cancel flagだけでは停止できずthreadが残留する可能性。OS/API timeout・join policyの確認が必要。
+- EchoRemoverのper-hop Vec allocationは高頻度の性能候補として未昇格。実スレッド/allocator/RTF計測後に優先度判定する。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Echo removal | lag/filter/gate/finishと主要test code確認 | odd-length API contract・per-hop allocation計測・実音声評価 |
+| Meeting source | dual clock alignment/loss/reopen/stop確認 | OS device disconnect・open hang・long reconnect実機 |
+| Audio extraction | AAC packet/timestamp/MP4 table/round-trip検証コード確認 | malformed container fuzz・巨大ファイル |
+| Linux loopback/host | ALSA/Pulse separationとmonitor stream確認 | PipeWire/PulseAudio実機・source hotplug |
+| Source adapters | channel pick/meter/conform/resampler flush確認 | 65535 channel・partial frame・異常rate境界 |
+| Event generation/pump | generation invalidationとbounded queue/shutdown/panic処理確認 | stress test実行・長期Job map growth測定 |
+| panic/error | odd frame/overflow/reopen cancellation経路確認 | native/OS fault injection・テスト未実行 |
+
+**結論:** Audio残領域・Meeting/Echo・Event generation関連13ファイルについて、契約/データ整合性、lifecycle/メモリ/速度、panic/error/反証の3passを実施。新規P0/P1/P2確定指摘なし。RES-P3-011/012を登録し、RES-P3-013を確認候補として記録。Echoのper-hop allocationは測定待ち候補。今回テスト/benchmark/実機検証は未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
