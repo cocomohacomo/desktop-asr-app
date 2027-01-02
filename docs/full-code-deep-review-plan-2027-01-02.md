@@ -1946,3 +1946,76 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Rename wrapper | Core ProjectState::rename_project validation is reused | rename race covered in RES-P3-021 |
 
 **結論:** Core recognition/audio timeline・playback/projectionの4ファイルについて、ASR/timeline/projection contract、memory/playback lifecycle, stale/malformed/counterexampleの3passを実施。新規指摘なし。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ27: VDoc schema/conversion・history/recovery metadata・audio encoding（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下16ファイルを全範囲取得して確認した。
+
+- crates/vdoc/src/applied.rs
+- crates/vdoc/src/changes.rs
+- crates/vdoc/src/content_epoch.rs
+- crates/vdoc/src/convert.rs
+- crates/vdoc/src/encode.rs
+- crates/vdoc/src/flac.rs
+- crates/vdoc/src/history.rs
+- crates/vdoc/src/limits.rs
+- crates/vdoc/src/metadata.rs
+- crates/vdoc/src/model.rs
+- crates/vdoc/src/progress.rs
+- crates/vdoc/src/recovery.rs
+- crates/vdoc/src/recovery_binding.rs
+- crates/vdoc/src/storage_error.rs
+- crates/vdoc/src/time.rs
+- crates/vdoc/src/lib.rs
+
+既レビューのvdoc read/write/backup、domain Segment/Chunk/Document、audio AudioSource/reader、app-core recovery/project와照合。全test codeは静的確認、実行なし。
+
+### 1回目: schema/DTO・read/write invariants・recovery metadata
+- VDoc manifest/entry path validation、project.json version, required files, file size/total size/string/depth/array caps、audio metadata/rate/channels/frames、document/segments/chunks/speakers/lineage/history/recovery bindingの構造を確認。
+- convert::from_filesはsegment/chunk IDs、range、marks、paragraph starts、speaker spans、lineage、audio frame countをdomain TranscriptDocumentへ変換。segment charsはnonempty、speaker spansは順序/coverage/ID、chunk rangeはaudio bounds内、document constructorはID/range/orderを検証。
+- CharTime alignment DTOはstart<=end/JS-safe numberを検証するが、alignment start/endがsegment.range内またはaudio_frames以下かはconvert::segment_ofで検証していない。Domain Segment::newもalignment rangeを検証しないため、VDoc内の不正alignmentが有効Documentとして開く可能性。**RES-P3-035** としてtimeline consistencyを登録。
+- Applied cursor listはjournal count/ID/sequence capを持ち、duplicate IDs/invalid zero cursorを拒否。ContentEpochはnonzero generation/counterでdocument content lifecycleを識別。
+- RecoveryBindingはschema version/project ID/journal ID/session/job/generation/content epoch/cursor/lifecycle/replay policy/terminal sequenceをvalidate。unknown future schema raw JSONはpreserveし、current codeはdecode/action対象外。max128 binding cap。
+- ChangeLogはhash chainをverifyし、record count cap/retention、segment before/after IDs、operation metadataを保存。History fileはrevision ID/parent/manifest blob listを検証し、current revisionからparent chainを維持。
+- Metadataはtitle/author/recorded times/location/participants/tags/custom fieldsの文字数/件数/制御文字/重複を検証し、unknown keysはextraでpreserve。Time parserはUTC calendar bounds/leap yearを検証。
+- このpassで新規P0/P1 schema/path traversalは確定しなかった。
+
+### 2回目: audio encode・memory・history graph・crash durability
+- Export Audio Shape::convertはsource channels>2をmono mix、target rateへresampleし、chunked PCM16 outputを生成。multi-channel mixed Vecはchunkごとに新規allocation。前回memory review candidateと同じく計測待ち。
+- same_formatはAudioSource::extension()とtarget extensionを比較し一致すればoriginal bytesをcopy。AudioSource::extensionは「format hint」で実codec/containerを保証しないため、拡張子と実内容が不一致のfileではwrong bytesを同じ拡張子でexportし得る。**RES-P2-012** として実codec/container確認を登録。
+- FLAC encoderはbounded task/worker数、block size/channel/rate、PCM16 conversion、CRC/stream verificationを実装。最終frameがblock_len未満になり得るがSTREAMINFO min/max blocksizeは同じfull block_lenを記録。FLAC spec上minimum block sizeは実際の最小frame sizeを反映すべきで、third-party decoder interoperability/seek metadataに問題となる可能性。**RES-P2-013** としてheader min blocksize correctionを登録。
+- FLAC workers max4、task PCM bounded、per-frame encoded bytes, frame number, CRC, footer, verification readを確認。unsupported sample/rate/channels returns error; caller must use temp output and delete partial file.
+- History::from_file validates schema/revision IDs/parent links/unique blob names/sha and current revision chain. RevisionPlan::next compares file hashes and creates child only when content differs. prune keeps bounded recent revisions and required parent chain. ChangeLog hash chain verifies retained records.
+- Progress meter is thread-local, monotonic percentage, 100ms throttle, cancellation callback. watch guard clears meter on panic/return. Nested watch would replace outer meter rather than restore it, but current vdoc call graph has no nested watch use found.
+- Recovery leftover finder uses DirEntry.file_type().is_file() (no symlink follow) and filename convention. inspect/recover validate VDoc manifest and create recovered sibling with unused name; source temp is renamed, never overwritten. Direct helper callers should still enforce no-follow path checks.
+- VDoc atomic write paths sync file and rename; parent directory sync behavior is handled in write/backup paths. replacing.rs general helper parent sync remains RES-P3-034.
+- This pass finds P2-012/013.
+
+### 3回目: malformed file・format compliance・counterexample
+- Alignment time validation only checks start<=end and MAX_SAFE_INTEGER, not containment in segment/audio. A corrupt VDoc can supply char alignment far beyond segment/audio timeline. It may cause incorrect playback seek/selection or out-of-range UI time. **RES-P3-035** maintained; add segment.range/audio.frames bounds in conversion or domain constructor.
+- same_format mismatch is code-path reachable because AudioSource.extension is only a hint from the file path. If MP3 bytes are named .wav and decoded by content probe, WAV export fast path can copy MP3 bytes into .wav. P2-012 maintained; exact codec/container metadata should gate byte-copy fast path.
+- FLAC header uses min/max block size both equal block_len regardless of final partial block. For frame count not divisible by block_len, actual last frame is shorter. P2-013 maintained; header should advertise actual min frame size or pad final block consistently.
+- History parent graph and applied/recovery binding limits fail closed for unknown schema, duplicate IDs, missing parent and invalid cursor. No new P1.
+- Metadata free-form recorded_at is intentionally not calendar-validated at VDoc layer; app-core trim adjusts only ISO-like timestamps. Invalid date is not a VDoc invariant because arbitrary user string is allowed.
+- Test code covers VDoc version migration, path/size/JSON depth caps, malformed segment/chunk/speaker/lineage, backup recovery, history hash chain, FLAC open/readback, interrupted write/rename fault points. Tests not run.
+- 3回目の反証で新規P0/P1なし。RES-P2-012/013、RES-P3-035を維持。
+
+### 追加指摘
+- **RES-P2-012**: crates/vdoc/src/encode.rs::same_format。AudioSource::extension is a hint, not actual codec/container; matching extension fast path can copy mismatched source bytes into a misleading output extension. Probe actual format before byte-copy.
+- **RES-P2-013**: crates/vdoc/src/flac.rs::header/write_with. STREAMINFO min block size always full block length, but last encoded frame may be shorter; external FLAC decoder interoperability/metadata can be invalid.
+- **RES-P3-035**: crates/vdoc/src/convert.rs::segment_of. CharTime alignment can exceed segment range/audio frames despite start<=end and JS-safe validation. Enforce timeline containment.
+- Prior RES-P3-034 (replacing parent directory sync) remains.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| DTO/schema | manifest/model/limits/metadata conversionを確認 | alignment containment |
+| Recovery metadata | applied cursors/content epoch/binding version/lifecycleを確認 | future schema mixed update behavior |
+| History/change log | revision graph/hash chain/retentionを確認 | large history benchmark |
+| Audio export | mix/resample/PCM16/FLAC CRC/footer/readbackを確認 | same-format codec probe, FLAC min blocksize |
+| Progress | thread-local monotonic/throttle/cancelを確認 | nested watch behavior test (no current nested call found) |
+| Leftover recovery | no-follow directory enumeration/manifest validation/unique renameを確認 | direct helper symlink fixture |
+| Memory/performance | bounded FLAC workers/PCM task buffers/JSON limitsを確認 | multichannel export peak RSS |
+
+**結論:** VDoc schema/conversion・history/recovery metadata・audio encodingの16ファイルについて、schema/read/write invariant、encoding/memory/history durability、malformed/format/counterexampleの3passを実施。新規P2はRES-P2-012/013、P3はRES-P3-035。テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
