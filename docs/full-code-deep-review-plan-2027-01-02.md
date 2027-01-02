@@ -1526,3 +1526,53 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Error state | persistence failed/recovered/source failed/unsaved limitを確認 | repeated disk failure recovery |
 
 **結論:** Recording state・capture/persistence boundaryの707行について、state/timeline invariant、failure/memory/long recording、state transition/counterexampleの3passを実施。新規指摘なし。実機/テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ19: ProjectState・save/restore・journal recovery binding（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/project.rs 全2423行を複数行範囲で取得して確認した。ProjectState lifecycle/save, preserved metadata/journal bindings, recovery plan/replay, project backup/revision restore, vdoc::save/BackupStore, Actor read-only gate/maintenance command dispatchを照合。test moduleの全test nameと主要assertionを静的確認、実行なし。
+
+### 1回目: Project/Save contract・snapshot・journal binding
+- ProjectStateはpath/meta/preserved/FileStamp/original/unsaved name/edits/saved edits/saved history position/saving SaveJob/monotonic save ID/failure/history/change log/base/settings/metadata/read-only/pending noteを保持。
+- open_projectはcheck_project_switch、AudioTrack/Speaker/Document、history/changes/preserved/settings/metadata/manifest/FileStampを取り込み、save ID counterを保持したままproject stateを置換。resetでdocument revision/epoch/undo/projectorを更新し、audio viewを再project。
+- begin_saveはsaving/recording/trim+recognition constraints、target/expected FileStampを検証し、immutable ProjectSnapshotを作成。trim時はtrimmed document/audio payload/metadata/history parent reset。SaveJobにedit counter/target/audio source/trim infoを保持し、save IDはchecked_add。
+- save_finished_with_idはsave ID一致を最初に確認し、stale/duplicate completionはNone。成功時はsnapshot preserved metadataへlive applied-event cursorsをmergeし、trim adoption/audio source rebinding/history/base/stamp/saved timeを更新。snapshot作成後のASR editsはdirtyのまま残る。failureはtyped SaveFailure code/messageを保存。
+- upsert_journal_recovery_bindingはread-only/saving/project IDを検証し、Preserved clone上でupsertしてからCore stateをcommit。apply_journaled_eventはPartial拒否、cursor連続性をcopy上で検証し、active job generation/read-only/rerecognitionを確認後にapply+cursor updateを1 Core mutationで確定。
+- Recovery planはbinding/project/content epoch/lifecycle/replay policy/terminal sequence/owner/session/journal ID/cursor/terminal boundaryを照合。Interrupted planはActive bindingをInterruptedへfreezeし、その境界snapshotをdurably save/reopen verifyしてからrecord replayを許可。recordごとにgeneration/stream/terminal boundary/Final target/audio timelineを検証。
+- このpassで新規P0/P1 save snapshot/journal binding破損は確定しなかった。
+
+### 2回目: concurrency・save completion・restore path・memory
+- SaveJobはCore内1件のみ。save IDはproject switchをまたいで維持され、stale completionが新projectのsaveをfinishしない。保存中ASR Finalはlive Coreへ適用されるがimmutable snapshotには入らず、completion後dirtyを維持して次回save対象になる。
+- trim saveはrecognition job中を拒否。成功時はtrimmed documentへadopt、speaker維持、undo/text stage/playback reset、audio sourceをsaved VDocへ切替。journal sourceは録音終了後にreleaseする。
+- preserved cursor mergeはsnapshot中に進んだmonotonic cursorを取り込む。merge error時はlive preserved全体へfallbackしてerror logを出す。durability Unconfirmedはwarning表示しつつ保存結果を採用する。
+- Revision restoreはcurrent project switch guard/known revision/pathを確認し、document/speakersをresetしてbase revisionを変更。保存履歴自体は残し、次saveをそのrevisionのchildとする。
+- Recovery testsはcontent epoch stability/rotation、idempotent cursor, interrupted freeze/save/replay/verify、overlapping Finals/relabels at every cursor、normalization target missing/stale epoch fail closed、cancelled terminal rollback、save in-flight rollback拒否、stale save completionを含む。
+- **RES-P2-006**: Core::read_only_rejectionはRestoreRevision/Save/RenameProject/RecoverAsrJournal等を拒否するが、Command::RestoreBackupを拒否リストに含めない。ProjectState::check_backup_restoreはcheck_project_switchを呼ぶだけでread_onlyを検査しない。Maintenance::restore_backupはBackupStore::restoreを呼び、vdoc BackupStore::restoreはtargetが存在すればkept copyを作った後にatomic renameで置換するが、project lock ownership/FileStampを確認しない。別プロセスがproject lockを保持してこのCoreがread-onlyになっている場合、既定target=backup sourceでそのファイルを上書きできる。kept copyは残るものの、lock ownerのlive projectとdisk snapshotが乖離し、次saveがconflictになる。RestoreBackup targetがcurrent read-only pathと一致する場合は拒否し、別path restoreは明示確認/lock policyを通す必要。P2登録。
+- project revision/edits/content epoch/save ID countersはu64通常/checked incrementを使う。save ID overflowはexpect panic、revision/edits/epoch overflowは通常加算。現実的到達性はないため別指摘にしない。
+- memory: ProjectSnapshot cloneはDocument Arc/shared structuresを活用するが、metadata/history/changes/preserved/speaker vectorsはclone。save中のsnapshot + live state + 64 recent revisionsのpeak memoryを未計測。
+
+### 3回目: read-only bypass・stale snapshot・rollback・反証
+- read_only_rejectionはSaveAsをcurrent pathと同じ時だけ拒否し、別path保存は許可。これはread-only projectを別ファイルへ救出するため合理的。RestoreBackupはtarget optionを見ず除外されており、current pathと同じ時のread-only bypassを反証できずRES-P2-006維持。
+- check_project_switchはrecording/recognition/saving/dirty/tailを検証するがread-onlyを拒否しない。Open/New/Close/Import/Recording開始などcurrent projectを捨てる操作をread-onlyでも許す必要があるため、全体的にread-only拒否する修正ではなくRestoreBackup same-targetだけを条件付きで拒否するのが適切。
+- BackupStore::restoreはbackup manifest ID/project ID/hashを検証し、temp full SHA + VDoc open + project ID照合後にtargetを置換。置換前targetはunique kept copyへ残す。問題はrestore targetのproject lock/expected stampを確認しないこと。same-target read-only guardはCore/Actor側で実装可能。
+- save_finished_with_idはstale/duplicate save IDをmutation前に拒否。save中ASR cursor mergeにより古いsnapshotがcursorを巻き戻さない。project switch後に遅着するsave resultはActor save ID guardとCore ID guardの二重防御。
+- Recovery cursor updateはcopy Preservedでadvance検証後にCore event apply。Final applyが失敗した場合はspeakers/recognition speaker map/editsを戻しcursorを進めない。ignored eventでもcursor metadataをmark_changedし、snapshotに保存する。
+- verify_recovered_journal_saveはdurability usable boundary、project ID/document equality/binding/content epoch/cursorを確認。Interrupted with no terminal recordはterminal_sequenceまでcursorを進める契約、terminal recordありはterminal_sequence-1までsemantic eventsをapplyしてからterminal markerを消費する契約。
+- test codeはsame cursor retry idempotency、normalization missing target、stale epoch、terminal rollback/in-flight save、save completion project switchを検証。未実行。
+- 3回目の反証で新規P0/P1なし。RES-P2-006を維持。
+
+### 追加指摘
+- **RES-P2-006**: crates/app-core/src/project.rs::read_only_rejection / backup.rs::check_backup_restore / actor/maintenance.rs::restore_backup。read-only projectでRestoreBackupが許可され、default targetのcurrent project pathをBackupStore::restoreで置換できる。project lock ownerとの競合を防ぐsame-target read-only gateが必要。確度: code path confirmed / multiprocess lock reproduction required.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Project lifecycle | new/open/import/restore/revision/close guardを確認 | read-only backup restore guard |
+| Save snapshot | immutable snapshot/expected stamp/save ID/dirty rebaseを確認 | large project snapshot peak RSS |
+| Audio save | Original/Imported/Recording/Trimmed payload and rebindingを確認 | source replacement race fault injection |
+| Journal binding | epoch/owner/cursor/lifecycle/terminal boundaryを確認 | crash/power loss integration test |
+| Recovery replay | per-record validation/idempotent cursor/reopen verificationを確認 | partial replay failure rollback |
+| Read-only/lock | save/edit/rename/recovery rejectionを確認 | RestoreBackup same-target bypass (RES-P2-006) |
+| Revision/history | parent/base/restore/save history semanticsを確認 | long history file stress |
+
+**結論:** ProjectState・save/restore・journal recovery bindingの2423行について、project/save/journal contract、concurrency/snapshot/memory、read-only bypass/stale/rollback反証の3passを実施。新規P2はRES-P2-006。テスト/benchmark/multiprocess実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
