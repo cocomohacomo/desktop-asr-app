@@ -2211,3 +2211,68 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test robustness | timeout/cleanup/child isolationを確認 | RES-P3-042/043の同期改善 |
 
 **結論:** Actor fault-injection/restart integration testの5ファイルを3passで静的レビュー。新規production P0/P1/P2なし。test robustness候補RES-P3-042/043を登録。テスト実行・実機検証なし。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ31: App Core integration tests（DB backup・ASR restart・batch・core・fault injection）（2027-01-02）
+
+### 対象と取得範囲
+
+以下5ファイルを全範囲取得し、test fixture、mock behavior、event wait、assertion、cleanup、OS conditionalを確認した。
+
+- crates/app-core/tests/app_db_backup.rs（352行）
+- crates/app-core/tests/asr_restart_recovery.rs（671行）
+- crates/app-core/tests/batch.rs（859行）
+- crates/app-core/tests/core.rs（730行）
+- crates/app-core/tests/fault_injection.rs（1217行）
+
+合計3,829行。production code（db_backup, actor batch/recognition, Core, edit journal, durable event journal, VDoc recovery, project persistence）との呼び出し契約を横断照合した。テストは実行していない。
+
+### 1回目: behavior coverage・fixture correctness・state assertions
+
+- App DB backup tests: 起動時/手動backup、暗号化header・平文語非露出、restoreで失われる辞書範囲のnotice、壊れたDBの保存/backup復旧、別key失敗時にDBを上書きしない、sealer無しの作成拒否、世代上限/改ざん検知、並行backup generationの一意性とpruneを検査。
+- ASR restart tests: Active bindingのboundary/final snapshot、dirty project拒否、unmatched normalization failure、candidate scan後journal tamper、sequence gap/duplicate、cursor ahead、content epoch mismatch、owner sidecar mismatch、durable completion後のretry拒否を検査。
+- Batch tests: output collision/invalid input、damaged audio notice、Job failure isolation/retry、InputIdentity mismatch/relocate、Running crash recovery、Unconfirmed publish resume/discard ownership、cancel/pause、realtime governor Reduced/Waiting/Full、engine unavailableを検査。
+- Core tests: projection/event replay differential、multi-segment edit/undo atomicity、stale revision merge、domain RejectCode mapping、structure+speaker operations、subscription lifecycle、MoveBoundary、reviewed/note/heading inheritance、change history、paragraph operationsを検査。
+- Fault injection tests: recognizer error/panic後の確定本文保持、durable Active barrier、cancel時accepted callback drain、whole-file resume、crash後複数speaker recovery、terminal cancel persistence、engine rebuild、missing model、unwritable project pathを検査。
+- Test-only FakeSealerは意図的にXORであり、実暗号方式/強度を検証しない。目的はSealer trait契約・wrong-key failure・backup flow検証で、production cryptography testとは混同しない。
+- このpassで新規production P0/P1の欠陥は確定しなかった。
+
+### 2回目: concurrency・event synchronization・retry semantics・test reliability
+
+- Batch Factoryは最初に生成するUI engineと次のBatch engineを識別し、per-job feed samples/backlog/live holdを計測。Job restart testsはDB stateをRunning/Publishingへ直接設定し、worker/DB/recovery境界を再現している。
+- Unconfirmed testsはoutput directoryを別pathへrenameし、stagingをmissingにしてから復帰させる。discard時はinode/file identityが変わった同内容fileを削除しないこと、file access不可時にrecordを保持することを確認。Unix/Windowsで失敗の作り方を分離。
+- Fault injectionのdurable-start BarrierRecognizerはnew_sessionでproject VDocを再openしActive recovery bindingの保存を確認してからfeedを許可。CancelBarrierRecognizerはfeedをgateで止め、cancel後のdrain_eventsからFinalを送るため、callback receipt→Final commit→Cancelled terminal saveの順を具体的に検査。
+- ResumeRecognizerは初回sessionの2秒でcancel待機、再session origin/供給sample数/話者ID分離を検査。crashed_copyはproject VDocとASR events/owner sidecarを別rootへ複製し、再現をproduction process stateから分離。
+- **RES-P3-044**: app_db_backup.rs::wait_for と asr_restart_recovery.rs::wait_for は各recv_timeoutに10/15秒を設定するが、predicate不一致eventを受信するたびtimeoutがリセットされる。event flood/意図しない定期eventが続くとテスト全体にwall-clock上限がなくなり、CI hangになり得る。関数開始時のabsolute deadlineを共有し、remaining timeをrecv_timeoutへ渡す方が堅牢。test reliability P3。
+- batch.rsのthrottle testは1.5秒/0.8秒のsleep後にfeed量を比較するため、CPU負荷の高いCIで厳密な時間見積もりが揺れる可能性。上限に4秒余裕があり、waiting中はsample count不変を確認するため大きな誤判定リスクとはしない。
+- fault_injection helper start_when_ready/asr_statusはpoll/snapshotで状態を確認する。Receiverを短命で作るが、Receiver drop後のsink sendがfalseを返し、subscriptionが解除される契約に整合。
+- app_db_backup concurrent testはDB read-only snapshotを複数threadで作り、unique IDと各listed backup extractを確認。DB contentを同時更新するstressではないことをscopeとして明記。
+- このpassで新規production P1/P2はなし。
+
+### 3回目: malformed state・counterexample・cross-test interference
+
+- ASR fixtureはsequence gapを作る際にfile preambleを残して2番目の完全recordから再構築し、record magicの検出数をassert。duplicate fixtureはfirst complete record全体をappendし、binary schema layoutに依存しない。payload内magicが偶然現れるfixtureは使用していない。
+- cursor_ahead fixtureはcursor 1→2をcontiguousに進めてからjournal tailが1 recordだけのstateを作るため、API側のcursor validationを回避せず異常stateを正しく構成。
+- Batch staging testsはowner stampとoriginal file identityを照合する。same-bytes/new-inodeを拒否するので、別processが置換したfileを誤削除しない契約をtestする。state transitionの後にDB rowを消し、filesystemが空であることまで確認。
+- Core event replay helperはSnapshotで状態を置換しPatchをbase revision順に適用、patch mismatchならpanicする。Coreが出すevent streamとのstrict differential testで、stale patchのfallbackはproduction projection側testで別途担保。
+- Fault injection whole-file resume testは前半Final/Cancel後にCancelled binding save、再openでresumable、session origin=2sec、fed=8sec、new speaker IDを確認。crash replay testsはjournalにFinal/Normalized/speaker eventsを追加し、recovered document/speaker mapping/continuation start=5secを確認。
+- app_db_backup testsはFakeSealerのheaderとXORのみを検証し、暗号化security propertyの証明には用いていない。テスト説明と実装責務は整合。
+- Temp dirsはprocess ID + case labelで構成。test runner内で同じtestは通常1回ずつだが、同一testの並行runまたは複数test processで同じPID/name空間が共有される場合はpath collision余地がある。現在のtest harnessはtest functionごとに固有labelを使うため、今回P3追加なし。
+- 3回目の反証で新規production P0/P1/P2なし。RES-P3-044を維持。
+
+### 追加指摘
+
+- **RES-P3-044**: crates/app-core/tests/app_db_backup.rs::wait_for / crates/app-core/tests/asr_restart_recovery.rs::wait_for。predicate不一致eventごとにrecv_timeoutが再設定されるため、event flood下でabsolute test deadlineを超えて待つ可能性。single absolute deadline方式へ変更する候補。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| App DB backup integration | encrypt/restore/corruption/wrong-key/generation/prune/concurrency scenariosを確認 | test実行/実Sealer Windows integration |
+| ASR restart recovery | durable binding/cursor/sequence/epoch/owner/tamper/idempotencyを確認 | fault injection tests実行 |
+| Batch integration | enqueue/output identity/failure/retry/recovery/publish/cancel/throttleを確認 | worker/FS integration tests実行 |
+| Core projection/edit | patch replay/undo/revision/speaker/history/paragraph behaviorを確認 | property tests実行 |
+| Fault injection | panic/error/durable barrier/cancel drain/restart/resume/model missing/save failureを確認 | Unix/Windows tests実行 |
+| Test reliability | timeouts/temporary state/OS cfg/fake cryptographyを確認 | RES-P3-044 absolute deadline化 |
+
+**結論:** App Coreの5 integration test filesを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness候補RES-P3-044を登録。テスト実行・CI確認なし。コード修正・mainへのマージなし。全コードレビュー継続中。
