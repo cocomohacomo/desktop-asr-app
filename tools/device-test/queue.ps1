@@ -1,5 +1,5 @@
 ﻿# 候補の通し試験を順に回す (背景で)。1 つが不合格でも次へ進む。queue.ps1 [-Steps c0,c1,c2,inst,c3,c4,c5]
-param([string]$Steps = 'c0,c1,c2,inst,c3,c4,c5', [string]$After = '') # After: その回が終わってから始める
+param([string]$Steps = 'c0,c1,c2,inst,c3,c3b,c4,c5', [string]$After = '') # After: その回が終わってから始める
 $rc = 'D:\DX\desktop-asr-app\target\device-test-rc'; $dt = 'D:\DX\desktop-asr-app\target\device-test-1222'; Set-Location $rc
 function Ps1 { & powershell -NoProfile -ExecutionPolicy Bypass -File @args }
 $old = (Get-ChildItem "$dt\zip-v30" -Directory | Where-Object Name -like '*portable')[0].FullName
@@ -15,6 +15,7 @@ foreach ($s in $Steps.Split(',')) {
     'inst' { Ps1 install.ps1 -Old ((@('v27', 'v30') | ForEach-Object { (Get-ChildItem "$dt\release-$_" -Recurse -Filter '*setup.exe')[0].FullName }) -join '|') -New (Get-ChildItem dist -Recurse -Filter '*setup.exe')[0].FullName }
     'inst2' { Ps1 install.ps1 -Run inst2 -Old (Get-ChildItem "$dt\release-v30" -Recurse -Filter '*setup.exe')[0].FullName -New (Get-ChildItem dist -Recurse -Filter '*setup.exe')[0].FullName }
     'c3' { Ps1 rc.ps1 -Run c3 -Tests HOUR -From c1 }
+    'c3b' { $env:HOUR_DOC = "$rc\c3\hour.vdoc"; Ps1 rc.ps1 -Run c3b -Tests HOURDOC -From c1 }
     'c4' { Ps1 rc.ps1 -Run c4 -Tests BIG4G }
     'c5' { Ps1 rc.ps1 -Run c5 -Tests LONGREC }
   }
