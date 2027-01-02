@@ -5255,3 +5255,54 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchも残り文書を種別ごとに3-passレビューし、同時にコード・テスト・設定ファイルのパス単位台帳を進める。
 
 **結論:** ADR-0001〜0004の4文書を3-pass静的レビュー。新規P0/P1/P2なし。新規P3は **RES-P3-095**（ADR-0002 §1.6のEventPump非ブロッキング表現が、現行EventPumpの上限到達時backpressureと不一致）。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 77: ADR-0005〜0008 設定/辞書・Batch・Text Stage・共有ロックの3-passレビュー（2027-01-02）
+
+### 対象と方法
+- baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の `docs/adr/0005-asr-settings-dictionary.md`（122行）、`0006-batch-processing.md`（74行）、`0007-text-stage-suggestions.md`（38行）、`0008-shared-vdoc-lock.md`（32行）を全文確認。
+- 関連実装: `crates/app-core/src/settings.rs`、`settings_file.rs`、`text_stage.rs`、`batch.rs`、`lock.rs`、`crates/store/src/lib.rs`。本BatchはADRと該当実装の対応範囲をレビューし、これらの全ファイルを全行3-passしたという意味ではない。
+- Pass 1: 設定値・辞書制約・インポート/バックアップ・Job状態/公開・Text Stage・ロック/自動保存の設計不変条件。
+- Pass 2: ADRの仕様とbaseline実装・契約・既存レビュー指摘との照合。
+- Pass 3: 失敗/競合/再起動/古いイベント/共有FS境界の反証、既存指摘との重複排除。
+
+### Pass 1: 設計・データ・状態遷移
+- ADR-0005のアプリ管理DB、設定既定値、Engine rebuild、辞書優先順位、project overrides、known speakers、Term suggestions、設定import/export、app DB/voiceprint backupsを確認。辞書の上限（100辞書・20,000語）、hotwords 200、設定ファイル16MiB、声紋を平文で退避しない境界を確認。
+- ADR-0006のJob状態（queued/running/publishing/completed/failed/interrupted/cancelled/needsInput）、永続化、入力同一性、成果物検証、publish、起動回復、単一Job実行、Governor、終了処理を確認。
+- ADR-0007のNORMALIZED/CORRECTION/homophone候補の区別、機械本文との一致条件、編集済み本文への提案、位置再解決、Undo単位、保存しない提案の設計を確認。
+- ADR-0008のcreate_new lock、所有者確認、stale lock回収、read-only拒否範囲、autosave条件と間隔を確認。時間経過だけでロックを奪わない設計を確認。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 2: 実装との照合
+- ADR-0005の設定・辞書仕様は現行 `settings.rs` / `store` に主要な制約と値が実装されている。一方、ADR本文の設定import/export項目・認識モード/主言語の未実装説明は現行 `settings_file.rs` / `settings.rs` の実装とずれがあり、既存RES-P3-089の対象。再起票しない。
+- ADR-0005の `settings_file::read_versioned` はmetadataで16MiB上限を確認した後に `std::fs::read` する。metadataとreadの間でファイルが差し替わるTOCTOUは既存RES-P3-075として記録済み。ADR本文が上限を要求する点と実装の検証手順を照合し、同じ問題を再起票しない。
+- ADR-0006の実行コードはJob専用Core/engine、認識、保存、検証後publishの順で実装されている。CancelBatch bulk pathとactive workerのpublishing競合は既存RES-P2-029、stage-asr output path collisionは既存RES-P2-034として追跡済み。今回、同じコード経路から別の独立したP0/P1/P2を追加しない。
+- ADR-0007の `text_stage.rs` は同一確定のキーにstream/channel/t0/t1を用い、NORMALIZEDの再送時に前の正文・同音語提案を置き換える。採用補正は自動置換可能な未編集Segmentへ適用し、そうでない場合は提案にする。ADRの基本分岐と一致する。
+- ADR-0008の `lock.rs` はOwnerにinstanceとprocess_startを持ち、stale takeoverをOS guardで直列化し、claimのpending/staged/publishedを経てatomic hard_linkする。ADR本文の初期設計より堅牢化された実装であり、旧説明のJSON owner recordを保ちつつ競合回収の追加策が入っている。自動保存設定・readOnly制約はADR-0008の主旨と矛盾する新規実装差を確認しなかった。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 3: 反証・競合・再起動境界
+- 設定DBのopen失敗・新しいschema・壊れたDBで空DBへ黙って上書きしないこと、設定値のメモリ保持と保存失敗通知、importの全検証後トランザクション、app DB backupのsealed-only境界を確認。実鍵/異OSの全組合せを今回実行したとは扱わない。
+- Batchのpublishing段階は公開先とSHAを先に記録し、起動時に公開先/一時成果物を照合する設計。完了済みJobの毎回の起動で全SHAを再計算しないという仕様上のtrade-offも明記されている。既存P2-029のbulk cancel raceは状態遷移とworker publishの競合として維持。
+- Text Stageの提案は本文変更後に対象文字列を一意に再解決できない場合に出さず、同一箇所候補をgroup単位で適用/取り下げる。再認識中Segmentは対象外とし、再認識後のText StageはADRが後続として明記。既存の仕様範囲を超えた保証は推定しない。
+- Shared lockは未知/読めない所有者を死んだと決めつけずread-onlyに倒す。stale claimはOS guardと所有者同一性の再確認で回収する。共有FSごとのhard_link/locking semanticsは実機・実共有FSで検証が必要であり、今回の静的確認を実機保証へ読み替えない。
+- false-positive除外: ADR-0005 settings import/exportとrecognition settingsの古い記載はRES-P3-089、read_versioned metadata/read TOCTOUはRES-P3-075、Batch bulk cancel raceはRES-P2-029、staging path collisionはRES-P2-034へ統合。重複起票なし。
+- 新規P0/P1/P2/P3は確認しなかった。
+
+### Batch 77 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| ADR-0005 Settings/Dictionary | 全122行を3-pass静的確認 | ADR記載と現行設定import/export差はRES-P3-089 |
+| ADR-0006 Batch | 全74行を3-pass静的確認 | bulk cancel race RES-P2-029、stage path collision RES-P2-034 |
+| ADR-0007 Text Stage | 全38行と関連実装を3-pass静的確認 | 再認識後Text StageはADR記載どおり後続 |
+| ADR-0008 Shared lock/autosave | 全32行とlock実装を3-pass静的確認 | 実共有FSでのロック/rename/hard-link検証 |
+| Priority review | 新規P0/P1/P2/P3なし | 既存指摘を継続 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch77でADR-0005〜0008の4文書をファイル単位で3-pass確認。Batch76までの30件と合わせ、**docs確認済み34/97、残り63文書**。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次BatchではADR-0009以降を継続し、ソース/テスト/設定のパス単位coverage mappingも進める。
+
+**結論:** ADR-0005〜0008の4文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。既存指摘RES-P3-089/075、RES-P2-029/034との整合を確認し、重複起票を避けた。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
