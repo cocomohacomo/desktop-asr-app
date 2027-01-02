@@ -6014,3 +6014,62 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - これは計画書の対象節にパス名が現れることの機械的照合であり、3-pass証跡の品質・対象範囲の十分性を自動保証するものではない。個別Batchにおける対象SHA、全文/範囲、3-pass記録を引き続き確認する。曖昧なディレクトリ名・glob・文中の参照だけではcoverageへ算入しない運用を維持する。
 - Batch90の5 workflow/config pathsは上記426 pathsに含まれている。今回の追加で新規unique pathが5増えたと単純加算しない。
 - 旧カウントを使った過去のBatch報告は当時の保守的な進捗報告として保持するが、今後の全体進捗・完了判定は本追記の再照合値を基準にする。未検査/未証跡領域はなお521 paths（docs 27 + non-docs 494）相当残る。さらに対象範囲/3-pass記録の妥当性確認も必要であり、全域完了ではない。
+
+
+## Batch 91: Editor state / SaveBanner / change history CSV / grapheme offsetsの3-pass実装レビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/editorState.ts`（84行、blob `8e8877822fbde3fe19e1f6bd230aa083f517e603`）
+- `apps/desktop/src/app/editorState.test.ts`（145行、blob `f30a4fb5f87a4ddfdd4bf4f89648a26b755f6362`）
+- `apps/desktop/src/app/SaveBanner.tsx`（86行、blob `f26e05822a8d1841cb194011ad9c9f9765436ff7`）
+- `apps/desktop/src/app/changeHistory.ts`（56行、blob `5cbd2086a58661d274a4609c527a6f8c59f2b23b`）
+- `apps/desktop/src/app/changeHistory.test.ts`（59行、blob `280bab48bc2cf548c4bf1722f713df3fda336aec`）
+- `apps/desktop/src/app/csvSafety.ts`（9行、blob `c57168b7dbefc4c4601e055dedda6aeed7835ab1`）
+- `apps/desktop/src/app/csvSafety.test.ts`（20行、blob `9be8863d38eb207e7cef91cafa3bda0a4dfad0e9`）
+- `apps/desktop/src/app/EditorStatus.tsx`（119行、blob `5ca22d913a00fea345c222b1a6383427b4c5bd0e`）
+- `apps/desktop/src/app/textOffsets.ts`（73行、blob `b26d03153c640a7fd555fc5b1a01bb1a29b65324`）
+- `apps/desktop/src/app/textOffsets.test.ts`（51行、blob `0fffef5dcc38aa8b98d2ade559d6baa786ce5a28`）
+- 合計10ファイル、702行。全ファイルbaseline全文を確認。関連呼出元としてMainEditor.tsxのPlayingHighlight配置とTranscript描画部分をspot-checkしたが、MainEditor.tsx全体はBatch91の対象に含めない。
+
+### Pass 1: API / state transition / invariants
+- editorStateLabelの優先順位（saving > recording > locked > editing > playing/idle）、transcriptTitleのsaving表示、nextSaveBannerのsaving/saved/failed遷移、失敗理由の後着、同一失敗の再通知抑制を確認。対応テストは優先順位の代表ケースと保存状態遷移、失敗通知ケースをカバー。
+- SaveBanner hookはStatusViewからstate/lastSavedAt/failure.messageを抽出し、effectで純粋関数へ遷移を委譲。savedだけFADE_AFTER_MSで閉じ、failedは利用者が閉じるまで保持する。timer cleanupあり。
+- csvCellは先頭空白/制御文字後の= + - @をアポストロフィで文字列化し、CSV quote/double-quoteを適用。change history CSVはBOM、CRLF、ヘッダ、1 segment/row、omitted row、null before/afterの空欄を確認。
+- diffMiddleはIntl.Segmenterによるgrapheme cluster配列で共通prefix/suffixを除去。textOffsetsはDOM UTF-16 offsetとgrapheme offsetを分離し、クラスタ内部のoffsetをnullにする。負値/範囲外のclamp挙動も確認。
+
+### Pass 2: 呼出元・データ契約・テスト照合
+- SaveBanner.tsxはuseRefに直前snapshotを保持し、state/lastSavedAt/failure.messageの変更時にnextSaveBannerを呼ぶ。React effect内で前snapshotを更新するため、後続通知の比較基準が保存される。saving timerは存在せず、savedだけ共通fade timerで閉じる。現状の実装意図とテストは整合。
+- changeHistory.tsはcsvSafety.csvCellを全セルに適用しており、author/label/segmentId/before/after/omittedの各入力に同一のformula-injection対策とCSV quotingが通る。toChangeCsvのテストはBOM/ヘッダ、quote/newline、authorと本文の数式文字列、omitted rowを確認。日時はISO文字列をJS Dateとして解釈しローカル時刻表示、invalid dateは原文へfallbackする。
+- diffMiddleのsuffixはbefore側のgrapheme配列から返すが、共通suffixは同一cluster列であるためafter側と値は同一。empty string、完全一致、emoji ZWJ familyのテストを確認。
+- textOffsetsはIntl.Segmenterをモジュール初期化時に生成。graphemeOffsetFromCodeUnitはcode-unit offsetを整数化/clampし、clusterの途中を拒否。graphemeSlice/codeUnitFromGraphemeはgraphemesを再生成するため反復呼び出し時の割当てはあるが、正確性上の欠陥とは判定しない。
+- EditorStatus.PlayingHighlightはactive時にplaybackPositionからsegmentAtでidを求め、CSS.escapeしたdata-segment selectorにdata-playingを付与し、cleanupで除去する。MainEditorからstore/segments/playingを渡している。effect dependencyは[id]のみでsegments配列/本文DOM世代を含まない。
+- editorStateLabelのテストは日本語表示値と優先順位を検証。SaveBannerの表示コンポーネント自体のDOM/ARIA/timer integration testは今回の対象に見当たらず、純粋遷移関数テストとは証拠レベルを分ける。EditorStatus.PlayingHighlightのDOM差し替え回帰テストも今回の対象ファイルには存在しない。
+
+### Pass 3: adversarial / stale DOM / boundary / false-positive
+- **RES-P3-104**: EditorStatus.tsxのPlayingHighlight effectは依存配列が[id]のみ。playback中に同じsegment idのままTranscript本文が編集・再描画され、対象data-segment DOM nodeが置換されると、effectは再実行されず新nodeにdata-playingが付かない。旧nodeへのcleanupは旧nodeから属性を除去するだけで、新nodeを探索し直さない。MainEditorはPlayingHighlightをTranscriptと同じ画面ツリーで描画し、segments配列もpropsとして渡すため、同一id維持の本文更新で発生し得る。キャレットや再生位置のデータ破損ではなく、再生中発話ハイライトが消えるUI表示不整合としてP3。依存にsegments/DOM更新世代を加える、またはReact ref/callbackによるDOM lifecycle追従と回帰テストが必要。今回再現テストは実行していない。
+- editorStateLabelはsavingがrecording/locked/editingより優先されるため、複合状態時に保存中を表示する。現行テストの代表ケースと整合し、矛盾なし。
+- nextSaveBannerのfailed再通知抑制はprevious.state failedかつcurrent nullまたは同じfailed reasonの時に同じバナーを再表示しない設計。saving描画がReact batchingで省略された場合、同一reasonの新しい失敗を識別できない可能性はあるが、state transition/lastSavedAt/failure idの契約が提示対象にないため新規findingにしない。実際に同一reason連続失敗で保存状態がsavingを経由しないか、StatusView producer側の保証を別途確認すべき確認事項として留保。
+- csvCellの正規表現はBOMを含むJS whitespace、ASCII C0 control、spaceをformula marker前に許容し、テストにもBOM/tab/CR/spaceを含む。CSV quotingもformula prefix付与後に行われる。現時点で明白な回避経路は確認できず。
+- csvCell/CSV exportは入力文字列全体を処理するため大きな履歴で出力メモリが増えるが、履歴上限/呼出側のページング契約を今回の対象だけで確定できないためfindingにしない。
+- textOffsetsのcodeUnitFromGraphemeはoffsetをsliceへ渡す仕様（負値は末尾基準）であり、呼出元が非負/有効範囲を保証するかは各編集操作の責務。graphemeOffsetFromCodeUnitはNaNならnullに落ち、負値/大値はclampされる。新規の型安全性問題は確定しない。
+- 新規P0/P1/P2なし。新規P3-104のみ。既存のgrapheme/UTF-16関連RES-P3-065/066、CSV関連RES-P3-069と重複しない（本findingはDOM lifecycleによるplayback highlightのstale node）。
+
+### Batch 91 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| editorState.ts + test | 3-pass | 優先順位/保存バナー遷移の純粋関数 |
+| SaveBanner.tsx | 3-pass | status snapshot/effect/timer lifecycle |
+| changeHistory.ts + test | 3-pass | CSV export、diff、grapheme境界 |
+| csvSafety.ts + test | 3-pass | formula injectionとCSV quoting |
+| EditorStatus.tsx | 3-pass | PlayingHighlightのstale DOM依存を検出、RES-P3-104 |
+| textOffsets.ts + test | 3-pass | UTF-16/grapheme境界 |
+| 新規P0/P1/P2 | なし | 今回の対象範囲内で未確定 |
+| 新規P3 | RES-P3-104 | playback highlightが同一IDのDOM置換に追従しない |
+
+### Phase 0 path coverage update
+- Batch91の10 pathをbaseline blob SHA付きで明示。947-path baselineとの再照合で、計画書のBatch対象節に現れるunique pathは暫定426から**436**へ増加見込み。docs 70/97、non-docs 366/850、未照合docs 27・non-docs 484（計511）。次のcoverage再照合で重複・境界を再計算する。
+- Batch91はapps/desktop/src/appの10ファイル。MainEditor.tsxは関連呼出元としてspot-checkしただけで、3-pass対象・coverageには加算しない。
+- 3-passは静的レビュー。Vitest、frontend typecheck/build、実機再生中編集シナリオは実行していない。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchは同じapp配下の未照合ファイルから、編集/選択/履歴・保存・Timelineの関連実装とテストを小ブロックで続ける。
+
+**結論:** Batch91は10ファイル・702行を3-pass静的レビュー。新規P0/P1/P2なし、新規P3-104。コード修正なし、テスト/CI/実機再生検証なし、mainマージなし。
