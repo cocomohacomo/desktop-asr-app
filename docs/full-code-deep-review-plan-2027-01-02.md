@@ -5354,3 +5354,70 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残りのアーキテクチャ/実装計画文書を継続し、コード・テスト・設定のpath coverage mappingを進める。
 
 **結論:** ADR-0009〜0011の3文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。実機会議/実デバイス/電源断は今回実施していない。コード修正なし。mainへのマージなし。
+
+
+## Batch 79: APR-02設計・耐久ジャーナル・再起動復旧実装計画の3-passレビュー（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下11文書を全文確認:
+- `docs/app-structure-review-2026-12-08.md`（81行）
+- `docs/apr-02-b-core-idempotent-application-design.md`（112行）
+- `docs/apr-02-b-journal-instance-identity-design.md`（102行）
+- `docs/apr-02-j-restart-recovery-binding.md`（91行）
+- `docs/apr-02-j2-1-recognition-start-persistence-barrier.md`（65行）
+- `docs/apr-02-j2-1-runtime-barrier-implementation.md`（56行）
+- `docs/apr-02-j2-1-session-identity-prerequisite.md`（49行）
+- `docs/apr-02-j2-1-to-j2-6-runtime-implementation-contract.md`（91行）
+- `docs/apr-02-j3-j4-actor-orchestration-plan.md`（150行）
+- `docs/apr-02-j3-j4-restart-recovery-implementation-plan.md`（134行）
+- `docs/apr-02-lossless-event-queue-implementation-plan.md`（160行）
+- 実装照合: `crates/app-core/src/actor.rs`、`crates/app-core/src/actor/recognition.rs`、`crates/app-core/src/project.rs`、`crates/app-core/src/actor/asr_recovery.rs`、`crates/asr-adapter/src/journal.rs`、関連Actor/再起動復旧テスト。コードの該当経路を照合したが、Batch79でこれらソース全行の3-passレビューを完了したとは扱わない。
+
+### 3-pass実施記録
+
+#### Pass 1: 要求・状態機械・データ不変条件
+- APR-02-Bのjournal instance identityとsession identityを分離し、journal sequenceと組み合わせたEventIdentity、owner sidecar、cursor preamble、legacy v1のfail-closed条件を確認。path/job/generationだけからsession identityを捏造しない要件を確認。
+- Core idempotent application設計の文書Snapshotとapplied cursorの同一耐久境界、順序逆転によるduplicate/loss、Coreメモリ適用と永続commitの区別を確認。
+- APR-02-J/J2のrestart ownership binding、content epoch、lifecycle、terminal sequence、認識開始barrier、semantic event gate、terminal save、cancel/drain、異常終了時の保持要件を確認。
+- J3/J4/J5のread-only inspection、lock-owning plan、Active→Interrupted境界保存、逐次replay、final snapshot reopen verification、source journal/owner sidecar保持を確認。
+- APR-02-C/D/Eのbounded RAM、durable spill、単一sequence order、disk-full degraded state、shutdown accepted/applied barrier、fault-injectionとstress条件を確認。
+- app-structure reviewは2026-12-08時点の実機報告/配布物/UI比較記録であり、当時の「直した結果」と「未確認事項」を現在の実装保証と混同しない前提を確認。
+
+#### Pass 2: 現行ソース・文書間の整合
+- `actor/recognition.rs` ではdurable recognition startがproject path/read-only/base revisionを事前検査し、journal/session IDからActive bindingを作り、SavePurpose::RecognitionStartで保存し、完了時にtoken・project/job/generation/engine/journal/session/binding等を再検証してからfeederを開始する経路を確認。J2-1 runtime実装文書の主要な順序と整合。
+- 同ファイルのterminal pathはactive binding照合、callback queue drain、terminal record追記、binding lifecycle/terminal sequence更新、RecognitionTerminal保存の順序を持つ。J2-3/J2-4契約と既存レビューのshutdown/cancel課題を照合し、今回見た文書だけで全競合を実証したとは扱わない。
+- `project.rs` はJournalRecoveryPlanがOwnedJournalReaderを保持する設計を持ち、restart recovery planとCore recovery applyの基盤を提供する。J3/J4文書のlock-owning plan、exact binding/epoch/cursor照合の記述と整合。
+- J5 orchestration文書にはRefreshAsrRecoveryCandidates/RecoverAsrJournal、Active→Interrupted境界、128 record/turn、final save verification、source保持、Actor統合テストが記録されている。旧APR-02-B/J/J2文書の「まだActor接続されていない」「replay未実装」記述は各文書の時点/スコープに限定して読む必要がある。J2のterminal lifecycle、J5のuser-triggered recovery、APR-02-C/D/Eのbounded queueは別スコープであり、同じ「recovery」語で完了扱いを拡張しない。
+- **RES-P3-096**: `apr-02-j2-1-to-j2-6-runtime-implementation-contract.md` はstart barrierの解放条件を「confirmed durable snapshot saveのみ」と規定。一方、後続の `apr-02-j2-1-runtime-barrier-implementation.md` は2026-12-25変更として `DirectorySyncUnavailable`（file sync/readback/replaceは完了しdirectory syncのみ未対応）でも認識開始を許可すると明記。前者の要求が後続決定で改訂されたことが文書上に反映されず、2文書を同時に参照する実装者/レビュー者が許容条件を誤る。contractに後続決定への参照・条件・失いうる電源断範囲を追記するか、旧条件をsupersededとして明示する。優先度P3、確度confirmed。
+- APR-02-lossless-event-queue planは2026-12-13 reconciliationまでの状態を記録し、restart recovery ownership / bounded queue / spill / stressの残りを明示。後続J3/J4/J5文書が実装済みと記載する範囲はJ5のuser-invoked recovery orchestrationであり、APR-02-C/D/Eのbounded RAM/durable spillまで完了した根拠にはならない。矛盾とは断定せず、計画全体の進捗表を別途更新する必要がある状態と判断。
+- app-structure reviewは当時の実機証跡が無い点を明記している。過去のUI/配布修正を現在のWindows実機PASSと誤認しない。
+- 新規P0/P1/P2は確認しなかった。
+
+#### Pass 3: 失敗境界・競合・false-positive排除
+- Start barrierはjournal/owner/binding/snapshot saveが不成立ならfeederを開始せず、provisional jobを終了し、source journal/ownerを保持する。stale completionはtokenと全identity照合で拒否する。DirectorySyncUnavailableの許容は電源断時にdirectory entryが戻る可能性を残すため、Confirmedと同一の保証と表現しない。
+- Terminal lifecycleはjournal terminal recordをdurable appendした後にbindingをCompleted/Cancelledへ遷移し、snapshot persistenceが失敗/UnconfirmedならActive bindingとjournalを保持する。accepted callbacksをdrainしてからterminal markerを作る順序を確認。
+- Restart replayはproject identity一致だけでは許可されず、owner/session/generation/journal/content epoch/lifecycle/replay policy/terminal boundary/cursorを照合する。reader lockを保持し、境界save・final saveの再open verification前にsourceをcleanupしない。旧binding/legacy identity欠落はunresolvedでfail-closed。
+- Recovery candidateの表示とreplayは自動実行ではなく明示的なRecoverAsrJournal要求による。startup inspectionのread-only性と、ユーザー確認後のreplayを区別。
+- 128 records/actor turnは公平性のためのバッチ上限であり、全journal validationが同期的にActor threadで行われるというJ5文書記載の残課題は別途profileが必要。静的レビューだけで性能問題の実測値を作らない。
+- APR-02-C bounded RAM/durable overflow、disk capacity policy、end-to-end memory bound、stress/RSS/latency、fault injection、Windows power-loss durabilityは未完了/未実証として維持。J5 recovery orchestration実装をもってAPR-02全体完了とはしない。
+- false-positive除外: 古い「Actor未接続/ replay未実装」文言は当時の設計スナップショットまたはJ3/J4 primitive-only範囲として扱い、現行J5実装に対する独立バグとして重複起票しない。RES-P3-096のみ新規。
+
+### Batch 79 判定
+| 領域 | 判定 | 残作業 |
+|---|---|---|
+| app structure / packaging / UI evidence | 81行3-pass | 実機ログ/Windows受入は別途 |
+| APR-02-B identity/idempotence | 214行3-pass | legacy migrationは未実装・fail-closed |
+| APR-02-J/J2 start/terminal | 326行3-pass | P3-096の耐久条件記述を同期 |
+| APR-02-J3/J4/J5 restart recovery | 284行3-pass | 実機/CI再確認、Actor同期journal validationの性能計測 |
+| APR-02 lossless queue | 160行3-pass | bounded RAM/spill/disk policy/stress未完了 |
+| 新規指摘 | RES-P3-096 | start barrier durability表現の文書不一致 |
+| 新規P0/P1/P2 | なし | 既存指摘を継続 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch79で上記11文書をファイル単位で3-pass確認。Batch78までの37件と合わせ、**docs確認済み48/97、残り49文書**。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残り文書を継続し、ソース/テスト/設定のpath単位coverage mappingを並行して進める。
+
+**結論:** Batch79の11文書を3-pass静的レビュー。新規P3はRES-P3-096のみ。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機を今回実行していない。mainへのマージなし。
