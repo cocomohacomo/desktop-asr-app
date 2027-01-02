@@ -1342,3 +1342,53 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Worker lifecycle | BatchDone join/shutdown deadline/recovery fallbackを確認 | full worker panic/cancel stress |
 
 **結論:** Actor Batch queue・schedule・cancel/retryの869行について、DB/state contract、thread/cancel/partial transaction、failure/race/反証の3passを実施。新規P0/P1/P2なし。RES-P3-025〜027を登録。テスト実行なし、コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ15: Actor recognition start/feed/terminal/recovery replay（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/actor/recognition.rs 全1276行を行範囲指定で分割取得して確認した。asr_recovery.rs、engine.rs、asr_lane.rs、actor.rs、Core recovery binding/apply/save APIs、feeding.rs、asr_adapter DurableEventJournalと照合した。関連test modulesは静的確認、実行なし。
+
+### 1回目: recognition lifecycle・journal binding・save durability
+- start_recognitionはrecognizer availability、durable start target (project path/base revision/read-only/saving)を先に検証し、Core start resultを取得。durable pathではActiveJournal open→content epoch確保→JournalRecoveryBinding upsert→RecognitionStart purpose save→save completion identity check後にfeed threadを開始する。
+- PendingRecognitionStartはtoken/job/generation/engine generation/project ID/path/core revision/document revision/journal/session/input/recognizer/signalを保持。finish_pending_recognition_startは全identity・binding lifecycle・engine usable・journal identityを照合してからfeederをspawn。stale/failed saveはfail closedし、event acceptanceを止める。
+- Feeder threadはaccept_eventsをtrueにし、meeting/input mode設定後、1秒供給unitでfeeding::supply。guarded panic catch、AudioDamaged通知、signal.failed check、recognizer.finish/drain_events、InputModeUsed、JobFinishedのFIFO順を確認。
+- cancelはrecognizer.cancelを先に呼び、成功時はstopのみでfinalizeしない。cancel failure時はfinalize_on_stopをtrueにしてaccepted audioをfinishし、terminal stateをCancelledへ誤記録しない。
+- end_jobはfeeder stop後のdrainが済んでからactive journal semantic recordsをCoreへapplyし、terminal boundaryをappend。Active bindingをCompleted/Cancelled lifecycle + terminal sequenceへ更新し、RecognitionTerminal purpose save後にjournalをclose。保存中の別saveがあればterminal binding stageを後へ遅延。
+- terminal save失敗時はbindingをActiveへrollbackし、journalを保持して次回recovery可能にする。recovery replayは128 records/turnにboundedし、boundary/final save durabilityとproject identityを照合。
+- このpassで新規P0/P1のjournal ordering/terminal boundary欠陥は確定しなかった。
+
+### 2回目: worker memory・cancellation・actor latency・failure paths
+- FeederはRecognitionInputを所有し、recognizer Arcとsignal atomicsを共有。feed_workersへJoinHandleを保存し、Actorがfinished workersをreap。shutdownはshared deadlineでjoinし、finalize_on_stopを立ててqueued audioをfinishする。
+- drain_recognizer_before_job_finishedはRecognizer::drain_eventsをguardedで実行し、成功時だけInputModeUsedをJobFinishedより先に送る。ASR laneのcoalesced wakeとActor handleのfollows_asr_deliveries drainによりFinal eventをterminal finishが追い越さない。
+- Durable semantic callbackはjournal mutex下でappend+syncしてからASR laneへreceipt付きで渡す。append failureはstop/finalize signalを立てDelivery::Failedへ置換。terminal boundary前に同じmutexでaccept_events=falseを設定するためdrain/terminal間のappend raceを防止。
+- Recovery replayはMAX_RECORDS_PER_TURN=128でActorを解放し、ContinueRecovery messageで再開。pending_recovery gate中はsnapshot以外のuser commandを拒否し、project switch/open workerをsupersede。
+- end_jobのdrain_active_event_journalはapplied sequence cursorから残りrecordを全件applyするが、通常はActorが既にASR lane deliveryを順次反映済みであり、残りは遅着/未適用分に限られる。大規模遅延journal時の最大record数/latencyは未測定。
+- feeder cancellationはRecognizer trait contractのcancel non-blocking/suppress callbacks保証に依存。native adapterのcancel implementationが契約を守るか、native hang時にfeeder joinがdeadlineを超えるかは実機未検証。
+- begin_durable_recognition_startでbindingをupsertした後、start save失敗時はjobを終了してjournalをcloseする。Core state上のbinding cleanup/dirty stateはCore recovery API側の責務として別途照合が必要。
+- memory/RSS/large journal replay/cancel latencyは未測定。
+
+### 3回目: stale identity・partial replay・rollback・counterexample
+- PendingRecognitionStartはproject ID/path, core revision, document revision, job generation, engine generation, journal ID/session ID, Active bindingを照合し、engine replace/project switch/save revision driftを拒否。PendingTerminalはtoken/job/journal/generation/session/terminal sequenceを確認し、staged bindingだけをrollback。
+- append_terminal_recordはActive bindingが存在することを確認し、journal mutexを取得してcallback acceptanceを止め、journal recordsをCoreへapplyした後にterminal recordをappend。write failureならsession.failしterminal stateへ昇格しない。
+- Replay record apply failure時はpending_recoveryをNoneにしてfailure noticeを返す。途中までapply済みのrecordsがin-memory documentに残る可能性があり、retry/open/save時にapplied sequence cursorとdocument revisionがどう扱われるかはCore APIのtransaction semanticsに依存。rollbackを確認できないため追加確認候補として残すが、実データ破損の証拠はなくP2にしない。
+- save start failure pathではjournal callback acceptanceをfalse、failed/stopをtrueにしてdrain後close。保存済みActive bindingが残るケースでは次回起動recoveryがjournal sequence/cursorで判定する。binding lifecycleがActiveのまま残るかはCore.finish_job/upsert behaviorを追加確認。
+- terminal save rollbackはbinding_staged=falseならエラー通知、trueならrollback_journal_recovery_binding(journal_id, terminal_sequence)を実行。戻り値false/Errも明示通知。
+- test codeはexplicit cancel no-final, cancel failure fallback finish, drained Final FIFO before InputModeUsed/JobFinished, cancel ordering, terminal boundary and journal failure testsを持つ。実行PASSではない。
+- 3回目の反証で新規P0/P1/P2なし。partial replay failure/failed start binding cleanupを追加確認事項として残す。
+
+### 追加確認候補
+- Replay apply failure後にpartial in-memory stateをrollbackするか、次回retryが同一cursorから冪等に進むかをCore apply/recovery APIで確認する。
+- durable start save failure後にActive bindingがmemory/diskへ残る条件と、次回起動の候補表示が妥当かをCore.finish_job/upsert pathで確認する。
+- native cancel non-blocking contractの実機保証と長時間journal drainのlatencyを測定する。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Durable start | target/binding/content epoch/save/token identityを確認 | failed start binding cleanup |
+| Feeder | stop/finalize/cancel/panic/drain orderingを確認 | native cancel hang・stress |
+| Journal append | semantic receipt/fail-closed/terminal barrierを確認 | fault injection test実行 |
+| Terminal save | Completed/Cancelled binding/save/rollbackを確認 | disk-full save failure test実行 |
+| Restart replay | owner/session/cursor/replay policy/bounded turnsを確認 | partial replay failure rollback/large replay latency |
+| Mailbox ordering | Final→InputModeUsed→JobFinishedをtest codeで確認 | full ASR queue stress |
+
+**結論:** Actor recognition lifecycleの1276行について、durable start/terminal contract、worker/cancellation/memory、stale identity/rollback/反証の3passを実施。新規P0/P1/P2なし。partial replay failure rollbackとfailed start binding cleanupを追加確認候補として記録。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
