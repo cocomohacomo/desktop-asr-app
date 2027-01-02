@@ -4,7 +4,7 @@
 
 現行 `main` を起点に、アプリケーションの全追跡コードを対象として、単一ファイルや直近差分に偏らない多角的・多段階レビューを行う。潜在バグ、データ消失、破損、ハング、クラッシュ、メモリ増大、性能劣化、セキュリティ境界の欠陥、保守性・拡張性の問題を根本原因まで洗い出し、証拠と再現条件を伴うレビュー結果にまとめる。
 
-本書はレビュー実施計画であり、このコミットではコード変更・指摘修正・main へのマージを行わない。レビュー結果と修正計画は別文書に記録する。
+本書はレビュー実施計画と結果の正本とする。レビュー結果は末尾の「3回実施結果」に追記する。コード修正はレビュー結果の確定後、別工程で行う。
 
 ## 対象スナップショット
 
@@ -165,14 +165,8 @@
 
 ## 成果物
 
-1. `docs/full-code-deep-review-results-2027-01-02.md`
-   - 対象 SHA、棚卸し統計、アーキテクチャ/データフロー、レビュー範囲
-   - Phase 別レビュー済み範囲と未確認範囲
-   - P0〜P3 の指摘一覧、証拠、影響、修正案、回帰テスト
-   - 検証コマンド/CI/測定値と環境、実機検証待ち項目
-   - 既存レビュー項目の再判定
-   - リファクタ実施順と依存関係
-2. 必要に応じて、領域ごとの詳細補足資料。重複した指摘一覧を複数文書に散らさず、結果文書を正本とする。
+1. 本計画書の末尾にある「3回実施結果」をレビュー結果の正本とする。
+2. 必要に応じて領域ごとの詳細補足資料を追加する。重複した指摘一覧を複数文書に散らさない。
 3. 指摘修正はレビュー結果の確定後に別工程で実施し、修正ごとに回帰テストと再レビューを行う。
 
 ## 実行順・ゲート
@@ -186,9 +180,154 @@
 7. P0/P1 を先行修正し、P2/P3 は影響・費用・測定根拠に基づき順序付けする。修正は別コミット群で行い、修正前後の結果を比較する。
 8. すべてのコード変更後に関連 CI と全体 CI を再実行し、Windows 実機が必要な項目は実施記録が得られるまで未完了として扱う。
 
-## 今回のコミット範囲
+## 初回コミットの記録（332653d2）
 
 - 追加: 本レビュー計画書のみ
 - コード変更: なし
 - テスト実行: なし（計画書追加のみ）
 - main へのマージ: なし
+
+
+## 3回実施結果（2027-01-02）
+
+### 実施概要・基準点
+
+- レビュー対象の固定点: `main` / `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`
+- 作業ブランチ: `review/full-code-deep-review-2027-01-02`
+- 実施回数: 3回。観点を分けて一次確認し、3回目で上位指摘を呼出元・呼出先・テスト・UI操作経路から再照合した。
+- Git tree: 1,041 entries、追跡ファイル 947 件。主な領域別ファイル数は `apps/` 442、`crates/` 231、`packages/` 118、`docs/` 97、`tools/` 34、`locales/` 2、`design/` 6、`.github/` 6、`tests/` 1、ルート 10。
+- 言語別棚卸しでは Rust 225 件、TypeScript/JavaScript 473 件を確認。バイナリ資産はコードとして読まず、形式・供給元・読込/配布経路・検証方法をレビュー対象とした。
+- 重要経路として、録音/再生、ASRイベント・journal、文書保存/復旧、VDoc入出力、バッチ成果物、Tauri境界、予約録音、文字起こしUI、配布ワークフローを重点的に追跡した。
+
+**レビュー範囲に関する制約:** Git tree の追跡ファイル全件を棚卸ししたが、947ファイルの全行を一行ずつ精読した、またはすべての関数を実行検証したとは扱わない。既存の多段階監査資料も併用し、リスクの高い実行経路・境界・変更の大きいUIを深く追跡した結果である。未確認領域と実機依存事項は下記に分離する。従って本結果は3回の多角レビュー結果であり、全行網羅の証明ではない。
+
+### 3回のレビュー記録
+
+#### 1回目: アーキテクチャ、契約、境界値、データ整合性
+
+確認した主な範囲:
+- Rust workspace / crate構成、Tauri command・event・DTO境界。
+- VDocの読み込み・検証・保存・復旧、audio cache、バックアップ。
+- Batch staging / publish / recover、成果物の所有権・同一性確認。
+- project open worker、世代管理、文書編集revision、split/merge・保存状態。
+- 予約録音の開始処理と未確定テキストの反映契約。
+
+確認結果:
+- VDoc読込はZIPエントリ数・名称・重複・圧縮方式・サイズ/圧縮率、Manifest、展開後CRC/サイズ/hash、JSONの深さ/長さ、参照整合性という段階的な検証を行う。書込は同一フォルダの一時ファイル、fsync、読み直し検証、原子的置換、永続化不確実状態の区別を持つ。
+- Batch stagingは記録済み所有者・ファイルstampを照合してから削除し、publish/recoverは出力とstagingのhash/sizeを使い、未確定成果物を不用意に消さない。既存監査のバッチ所有権指摘は現行コードで反映済みと判断した。
+- Project Openは最大4 worker、世代による古い要求の無効化、編集revision照合を行う。停止できない共有フォルダ読込が残っても無制限にworkerを増やさない。
+- 予約録音の未確定テキスト確定結果は呼出元によって扱いが異なることを発見。1回目では欠陥候補として記録し、3回目に再確認した（RES-P1-001）。
+
+#### 2回目: 並行性、ライフサイクル、障害復旧、メモリ/速度
+
+確認した主な範囲:
+- 録音journalの追記・fsync・部分書込失敗・復旧・part merge。
+- ASR journal、ASR mailbox/lane、イベントpump、job世代とキャンセル。
+- Audio device output / playback worker、callback ring buffer、resampler、audio cache。
+- Actor shutdown、project open worker終了、予約録音の非同期処理とキャンセル経路。
+- UIのsubscription・ResizeObserver・timer・非同期cleanupと、長時間文書の派生表示。
+
+確認結果:
+- 録音journalはブロック長/チャンネル/byte数の上限、CRC、永続化境界、失敗時の切詰めと未保存サンプル保持を持つ。part mergeは重複範囲のPCMをbit単位で照合し、破損tailを正常EOFとして扱わない。
+- ASR入力待ち行列は時間/byte上限を持ち、PartialのcoalesceとFinalのjournal退避を分ける。Actor側の処理件数/時間制限で他の操作が永久に飢餓状態になることを避ける。Event pumpも件数と概算byte budgetを管理し、shutdown時の扱いが明示されている。
+- Playbackの出力callbackはring bufferから取り出す経路で、描画・音源読込は別worker。callbackが通常の描画用Vec確保やmutex取得を行う経路は確認しなかった。
+- Audio cacheはプロセス内mutexとプロセス間lock、create-newの一時ファイル、hash照合、2 GiB quota、pruneを備える。保存時の追加hash省略は「今読んだ同一cache source」の条件に限定され、open時の完全hash照合を省いていない。
+- 旧メモリ・速度レビューの初期P1/P2を現行HEADで再判定。playback割当、paragraph境界検索、VDocの多チャンネルmix、resampler finish、channel drainは、既存の最終検証・実測に照らしてP0/P1/P2へ再掲しない。現時点でコード変更を正当化する性能上のP1/P2は確認できなかった。
+- 予約開始処理中にUIからキャンセル/変更しても、進行中の非同期開始処理自体を停止しない経路を追加確認した（RES-P2-001）。
+
+#### 3回目: セキュリティ、UI状態、テスト/CI/配布、反証
+
+確認した主な範囲:
+- Tauri capabilities、CSP、command登録・イベント購読、外部通信検査。
+- native ASR FFIのABI、ポインタ/文字列/デコード長の検証、動的ライブラリ読込。
+- export file grant、temp file、symlink/path変更対策、外部プロセス呼出箇所。
+- MainEditor / useDrafts / AppShell / reservation hook・dialog / RecorderWidget / Transcript / SideMenu / QuickMenu / Timeline / Dictionary UI。
+- CI、stress workflow、release workflow、モデル・ライセンス・配布物manifest検証。
+- RES-P1-001とRES-P2-001を、3回目に独立して呼出経路・テスト・ボタン操作まで再追跡。
+
+確認結果:
+- Tauriのdefault capabilityはmain/recorder windowにcore:defaultのみ。CSPのconnect-srcはIPCに限定。CIの `tools/check-no-network.sh` は通常依存からHTTP/telemetry系を除外し、UIのfetch/XHR/WebSocket等も検査する。
+- Native ASR境界はC ABI struct size/offsetのテスト、バージョン・構造体サイズ照合、文字列上限、channel/rate/lengthの範囲検証を持つ。unsafeの主な境界はOS/FFI/native adapterに集中する。ネイティブ実装自体の全ポインタ妥当性はRust側の静的読解だけでは証明できない。
+- ファイルexportは選択された保存先に対する一回限りのgrant、canonical parent確認、対象symlink拒否、create-new temp、rename直前の親パス再確認を行う。
+- UIのsubscription/ResizeObserver/timerの主要箇所ではcleanupを確認。QuickMenuのfont readiness後fit等はunmount後のstate更新可能性を含め、実機挙動の追加確認余地があるが、今回のソース確認だけで重大リークとは判定しない。
+- CIはWindows/UbuntuでRust fmt/Clippy/test、frontend typecheck/test/build、PowerShell・package script検査を定義。Stress workflowはWindows/Ubuntuでjournal失敗、イベント競合、multi-process、project open、shutdownを定期/手動実行する。Release workflowはASR source commitを固定し、英語モデルのSHA-256、ASR bundle manifest、portable/NSIS成果物を検証する。
+- 予約録音の確定失敗と実行中キャンセルは、3回目でも反証できず、コード経路と不足テストが一致したため指摘として確定した。
+
+### 確定した指摘
+
+| ID | 優先度 | 確度 | 箇所 | 指摘と影響 |
+|---|---|---|---|---|
+| RES-P1-001 | P1 | confirmed | `apps/desktop/src/app/reservation.ts::startReserved`, `ReservedStart.commitDrafts`; 呼出元 `AppShell.tsx`, `MainEditor.tsx`; `useDrafts.ts` | 未確定テキストを文書へ反映する `commitDrafts()` の戻り値を確認せず、ASR停止・必要な編集処理・`NewProject`・`StartRecording` へ進む。編集側の `flushDrafts` は反映拒否時に `false` を返し、通常の `afterDrafts`/編集フローはfalseで次操作を止めるが、予約開始だけが結果を無視する。文書側に存在しない入力を保持したReact editorが新規文書に切り替わると、未確定テキストが失われ得る。 |
+| RES-P2-001 | P2 | confirmed | `apps/desktop/src/app/useReservation.ts::check`, `reservation.ts::startReserved`, `components/ReservationDialog.tsx`, `AppShell.tsx` | 予約開始処理がjob/save等を待っている間にも、予約チップからdialogを開いてキャンセル/変更できる。キャンセルは保存中の予約とalarmを更新するが、既に始まった `startReserved` にcancel tokenは渡されない。完了後の `same` 判定は予約stateの上書きを止めるだけで、処理継続や `StartRecording` を止めず、キャンセル済みの録音が始まる可能性がある。 |
+| RES-P3-001 | P3 | confirmed (hardening) | `apps/desktop/src/app/reservation.ts::parseReservation` | `minutes` は「numberかつ正数」しか検証しない。JSONの `1e309` はJavaScriptでInfinityになり、UIの選択肢にない小数/極端な値も受理される。終端時刻・OS alarmへの引渡し・表示が不正値に汚染される可能性がある。通常UIから生成される予約では起きないが、localStorageが壊れた/手修正されたときの復元境界として有限値と許可値の検証が必要。 |
+
+#### 指摘ごとの根拠・推奨テスト
+
+**RES-P1-001**
+- `useDrafts.ts::flushDrafts` はdirty segmentごとのcommitが失敗するとfalseを返す。`commitText` は `CommitSegmentEdit` がrejectedならfalse。
+- `MainEditor.tsx` のdraft commit wrapperは `Promise<boolean>` を返し、通常の移動/保存系はfalseの場合に進まない。
+- `AppShell.tsx` は予約用callbackを `commitDraftsRef.current?.()` として渡すが、`startReserved`側のインターフェースが `Promise<unknown>`、実装も戻り値を捨てる。
+- `reservation.test.ts` のstubは `async () => sent.push("drafts")` で、falseを返す失敗経路をテストしていない。draft commit拒否後に `NewProject` と `StartRecording` が呼ばれないことを保証するテストもない。
+- 推奨方針: callback契約を明示的なbooleanへ統一し、draft commit false時は予約開始を失敗扱いとして直ちに中断する。AppShellでeditor未mountなら「未確定draftなし」を明示してtrueに正規化する。false時にCancelJob/TrimAudio/NewProject/StartRecording等の副作用が発生しないこと、入力draftが残ることをテストする。
+
+**RES-P2-001**
+- `useReservation.ts` の `busy` は二重alarm処理を防ぐだけで、`reserve(null)` や予約変更を拒まない。
+- dialogは予約が残っている間、キャンセルと変更操作を表示し、busy状態を知らない。予約チップも開始処理完了まで状態に残る。
+- `same = current.current === r` は保存済み予約を上書きしないための条件であり、その後の `onStarted()` や通知、既に進行する `startReserved` のcommandを止めない。
+- `reservation.test.ts` は即時解決する逐次stubが中心で、waitFor/saveを保留している間のcancel/replacement raceを扱わない。hook自体の競合テストも見当たらない。
+- 推奨方針: 予約世代/tokenまたはAbortSignalを開始フローへ渡し、破壊的なcommandの前と各await後に同じ予約が有効か再検査する。キャンセル・変更が始動中に起きた場合、まだ行っていないNewProject/StartRecordingを実行しないことを遅延Promiseで検証する。
+
+**RES-P3-001**
+- `parseReservation` はstartAtの有限性は見るが、minutesに `Number.isFinite` と許可時間リストの照合を行わない。
+- 推奨方針: nullまたは `RESERVE_LENGTHS` に定義した有限の整数のみを受理し、それ以外は壊れた保存として破棄する。Infinity、NaN相当、不正な小数、巨大値、負数、未知の時間をテストする。
+
+### 低優先度の性能観察（未計測、指摘確定には含めない）
+
+- `windowStatus.ts::confirmedLines` は全文のsegmentsをfilter/sortしてから最新200件にsliceする。`RecorderWidget.tsx` はdocument objectが更新されるたびにこの処理を再計算する。数万発話の長時間録音では全件sortが繰り返される可能性があるが、今回の計測値はない。実データ量・更新頻度で計測し、表示順序/重複時刻の仕様を確認するまではP3候補に留め、修正対象として確定しない。
+- 過去の性能レビューに記録されたplayback allocation、paragraph boundary検索、VDoc multichannel mix、resampler finish buffer、channel drainは、後段の実測・再評価を踏まえ、このレビューでP0〜P2として再掲しない。性能改善値は今回新規に測定していない。
+
+### 良好な実装・既存対策として再確認した点
+
+- VDocはサイズ/圧縮率/エントリ/JSON境界を検査し、全体hash/CRCと参照整合性を確認する。書込・バックアップは一時ファイル、fsync、検証、原子的置換、世代上限を持つ。
+- 録音journalとASR journalは永続化境界、checksum、sequence/generation、破損tailの扱いを持つ。録音PCMの未保存保持、ASR PCM/イベント、event pumpには明示的な上限またはbackpressureがある。
+- ASR engineは最大同時数を制限し、キャンセル/世代を区別する。プロジェクト読込workerも最大4本で、古い要求を無効化する。
+- Playback callbackはリングバッファを使い、描画処理を別workerへ分離。出力streamの所有スレッドと終了待ちにも上限がある。
+- Batch成果物は所有者stamp/hash/sizeで確認してから移動・削除し、出力がUnconfirmedなら回収用stagingを保持する。
+- Tauri capability/CSP/CI静的検査はローカル処理要件に沿って外部通信・権限を絞る。export file grantもパス差替えとsymlinkを確認する。
+- CIはWindows/Ubuntuの双方でRust/Frontendを検査し、別のStress workflowがjournal、event競合、multi-process、project-open、shutdownの試験を定期/手動で行う。
+
+### フェーズ別判定・残り範囲
+
+| Phase | 今回の状態 | 備考 |
+|---|---|---|
+| 0 ベースライン・棚卸し | 棚卸し完了 | tree 947追跡ファイルを確認。全行レビュー完了を意味しない。 |
+| 1 アーキテクチャ・契約 | 重点経路確認 | workspace/API/IPC/保存/イベント/ASR主要契約を追跡。全公開関数の網羅表は未作成。 |
+| 2 正常系・境界値・整合性 | 重点経路確認 | VDoc、batch、journal、編集・予約フロー。すべての操作組合せを実行したものではない。 |
+| 3 並行性・ライフサイクル | 重点経路確認 | actor、event pump、open worker、予約cancel race、device lifecycleを静的追跡。故障注入再実行は未実施。 |
+| 4 メモリ・速度・長時間 | 静的レビュー＋過去実測の再評価 | 今回の新規ベンチ/RSS/heap測定は未実施。RecorderWidgetの全件sortは測定候補。 |
+| 5 セキュリティ・堅牢性 | 主要境界を静的確認 | capability/CSP/ネットワーク検査、export grant、FFI/unsafe境界、配布元固定を確認。外部侵入試験は未実施。 |
+| 6 UI・状態同期 | 主要コンポーネント/新フローを確認 | IME実機、フォーカス全操作、長文/高密度更新の実機評価は未実施。 |
+| 7 テスト・CI・配布 | 定義とテスト網羅性を確認 | workflow定義・テストソースを確認。今回のブランチでテスト/CIを再実行していない。 |
+| 8 独立再レビュー | 3回目に実施 | RES-P1-001/RES-P2-001は呼出側・呼出先・UI・既存テストを再照合。 |
+
+### 検証していない項目・実機が必要な項目
+
+- このレビュー作業では `cargo test`、`cargo clippy`、`cargo fmt`、`pnpm typecheck`、`pnpm test`、`pnpm build` を実行していない。GitHub Actionsのworkflow定義を静的に確認したもので、今回のHEADでテストが通ると主張しない。
+- 性能値（peak RSS、割当回数、p50/p95/p99/max、巨大document update latency）は新規測定していない。過去文書の測定値は、その文書の対象SHA/環境の証拠としてのみ扱う。
+- Windows実機の実音声デバイス、ASRモデルロード、実会議音声、IME、sleep/resume、デバイスdisconnect、長時間録音/再生、disk full/共有フォルダ障害の実機再現は未実施。
+- ネイティブASRライブラリの内部実装/全実行時ポインタ、OSドライバ/Media Foundationの実機挙動はRust側ソースとテストだけでは完全証明できない。
+- 全947ファイルの全行逐一レビュー、すべての公開関数の呼出グラフ、UI全状態組合せのe2eは未完了。未確認ファイル/関数を列挙するファイル単位レビュー台帳の作成を次の棚卸し工程に残す。
+
+### 総合判定と修正順（修正はまだ行わない）
+
+- P0: 今回の3回のソースレビューで確定できたものは **0件**。全行・実機を含めたP0不存在の証明ではない。
+- P1: **1件**（RES-P1-001、予約録音時の未確定テキスト喪失リスク）。
+- P2: **1件**（RES-P2-001、予約開始中の取消/変更が進行中処理を止めない）。
+- P3: **1件**（RES-P3-001、localStorageから読む予約時間の範囲検証不足）。
+- 追加計測候補: RecorderWidgetの全segments sort。優先度は未確定。
+- 修正順は RES-P1-001 → RES-P2-001 → RES-P3-001。各修正時に回帰テストを追加し、予約録音のcancel/replace raceとデータ保持を最初に検証する。
+- 今回は結果の記録のみ。アプリケーションコードの修正、テスト実行、mainへのマージは行っていない。
+
+### この結果の確度
+
+本レビューは現行基点のソース読解と既存テスト/CI定義の照合である。RES-P1-001とRES-P2-001は制御フロー上の欠陥として確度confirmedとしたが、実機で入力消失や意図しない録音開始を再現したものではない。修正前に専用テストで再現/保護を確認する。RES-P3-001は不正なlocalStorage値に対する境界検証不足で、通常UIでの到達頻度は低い。
