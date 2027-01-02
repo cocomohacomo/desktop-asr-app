@@ -5953,3 +5953,56 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchではdocsの残りを続けるだけでなく、非docs 850 pathsのcoverage ledger再構成と、UI/設計画像資産の検査モードを明示して進める。
 
 **結論:** Batch89は3文書・計632行を3-pass静的レビュー。新規P0/P1/P2なし、新規P3-101/102。コード修正なし、テスト/CI/実機再実行なし、mainマージなし。
+
+## Batch 90: GitHub Actions / Dependabot pipelineの3-passコード・設定レビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349a930e0e0f3f6e8d3）
+- .github/dependabot.yml（blob 2136c8e18cf5f7eac0680669fe593c55ce9d7b66）
+- .github/workflows/ci.yml（blob 222b89f10c9a1dfc46ad88bfd1922e8bd6c59625）
+- .github/workflows/docs.yml（blob e269e44bb43e422d9447ee1525ecaa25ae47b72d）
+- .github/workflows/stress.yml（blob f4085e47a04214ec084701a05b96bb9c63ede38d）
+- .github/workflows/trial.yml（blob af149295f0b41b54754a298474e433860cedcdd8）
+- 合計5ファイル。baseline全文を3-passで確認。GitHub-hosted runnerでの実行、workflow_dispatch、cron、成果物の生成/取得、実Windowsウィンドウ検査は今回実行していない。
+
+### Pass 1: trigger / permission / job / stepの網羅
+- Dependabot: github-actions ecosystemのみ、root directory、weekly、dependencies/ci labels。Cargo/npmの依存更新をこの設定が直接管理するわけではないことを確認。
+- CI: push対象main/claude/**、PR全ブランチ、design/**とMarkdownを除外。contents:read、Windows/Linux Rust matrix、Linux native deps、fmt、Windows PowerShell parser、Linux no-network静的検査、Clippy、Windows SMB share、workspace tests、Windows共有フォルダー試験、Frontend pnpm install/version/notices/shell syntax/messages/typecheck/test/buildを列挙。
+- Docs: Markdown、check-docs、tools/package、docs workflow自身のpush/PR path filter。相対リンク検査とASR bundle parser testの2ステップで、通常Rust/Frontend CIとは別ワークフロー。
+- Stress: daily scheduleとmanual dispatch、Windows/Linux matrix、60分timeout、DESKTOP_ASR_STRESS倍率、イベントpump/audio persistence/app-coreの固定試験、反復fault test、失敗時ログartifact uploadを確認。
+- Trial: 特定claude branchesのpushのみ、docs/designを除外、concurrency cancel-in-progress、Windows build、exe/ps1/trial.json収集、30日artifact、別Windows jobで同一run artifactをdownloadしてwindow-check、常時artifact uploadを確認。
+
+### Pass 2: 制御フロー・証拠境界・依存関係
+- CIのMarkdown/design除外はDocs workflowが別に拾う設計。package tools変更はCI path-ignoreに該当しないためCIも対象となる。Docs workflowの成功だけではRust/Frontendのビルド・テストを証明しない。
+- CIのLinux apt source調整はrunner上の一時環境に限定され、Windows側はPowerShell script parserとSMB共有テストを実施する。SMB試験用環境変数はWindows job内で設定される。Linux no-network checkerとWindows PowerShell parse checkは異なるOS/目的のゲートであり代替関係ではない。
+- Stressは通常CIと別schedule/manual workflow。固定試験に加えてroundごとのfault filtersを実行し、各cargo test出力に1件以上のpassed testがあることをgrepで検証する。これはフィルタの空振りを防ぐが、個々のfault pointの完全な網羅やOS電源断相当の保証ではない。既存P2-036のpanic unwindとOS killの区別を維持する。
+- Stress artifactはfailure()時のみuploadされるため、成功runの詳細ログがartifactとして必ず保存される設計ではない。成功runのjob log自体はGitHub runに残る。これを故障注入試験未実施の証拠と誤認しない。
+- Trial artifactのsha256は生成exeのハッシュをtrial.jsonへ記録するもの。Trial workflow内でダウンロード後のhash照合やRelease署名・配布物検証を行うものではない。window jobは同一runのartifactを取得してGUI window checkを行う。Trial成功はRelease ZIP/MSI/NSIS、ASR bundle、実機音声認識の受入完了を意味しない（既存RES-P3-100の境界を維持）。
+- Dependabotはgithub-actionsのみを対象とする。Rust crate/npm依存更新がこの設定だけで週次自動更新されると解釈しない。
+
+### Pass 3: adversarial / false-positive / operational risk
+- Stressのworkflow_dispatch input scaleはdescription/defaultのみで、数値型・最小/最大・許容範囲の検証がない。値は反復回数に直接使われ、job timeoutは60分。誤入力または過大値により、固定試験が成功しても反復部がtimeoutし、意図した反復数の完遂ができない。手動起動時の運用安全性として上限（例: 1〜適切な最大値）と数値検証を追加すべき。これを RES-P3-103 とする。GitHub workflow_dispatchを実行できる権限を持つ利用者による操作であり、外部未認証からの脆弱性とは判定しない。
+- Stress workflowのtimeout 60分は無制限実行を防ぐが、scale入力の不正/過大値を早期に説明的エラーとして拒否する機能ではない。seqに非数値が渡れば失敗する可能性があるため、入力値を明示的に検証してからloopへ渡すのが望ましい。
+- CI workflowのpush branch filterがmain/claude/**に限定される点は、PR workflowが別に定義されているため、通常のPR検証を欠くとは断定しない。直接pushでその他branchをCI対象外にする意図と整合。
+- Trial workflowのbranch限定は試用配布対象を限定する設計。branch名の固定が将来の作業ブランチ変更でworkflow未起動を招く可能性はあるが、現時点で意図と異なる実行漏れの証拠はないためfindingにしない。
+- CI/Docs/Stress/Trialいずれも今回の実行結果は未確認。workflow YAMLの静的レビューを成功run、branch protection設定、実機受入の証明に読み替えない。
+- actionはcommit SHA pinningされていることを確認。コメント上のバージョン表記とSHAの実際のrelease対応は今回ネットワーク検証していないため、コメントだけで最新版/安全性を断定しない。
+- 新規P0/P1/P2はなし。新規P3-103のみ。既存RES-P3-100、P2-036を再起票しない。
+
+### Batch 90 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| .github/dependabot.yml | 3-pass | github-actions ecosystemのみ |
+| .github/workflows/ci.yml | 3-pass | Rust/Frontend/Windows/Linux各ゲートを静的確認。未実行 |
+| .github/workflows/docs.yml | 3-pass | Markdown/package docs gate。通常CIの代替ではない |
+| .github/workflows/stress.yml | 3-pass | manual scaleに範囲/数値検証なし。RES-P3-103 |
+| .github/workflows/trial.yml | 3-pass | Trial artifact/window checkとRelease acceptanceを分離 |
+| 新規P0/P1/P2 | なし | workflow実行・実機の証拠なし |
+| 新規P3 | RES-P3-103 | Stress manual scaleの入力検証不足 |
+
+### Phase 0 path coverage update
+- Batch90で上記5パスをbaseline blob SHA付きで3-pass対象に追加。Batch89までの128 unique pathsに単純加算した最大133 unique paths。ただし既存の過去Batch対象欄との完全な機械的重複排除を再実行するまでは暫定値とする。
+- baseline treeは947 blobs、うちdocs 97、非docs 850、tree.truncated=falseを再確認。Batch90対象は非docsの5 workflow/config paths。
+- 非docs未照合は、前回の保守的な754件から単純に5件減る見込みだが、path-level ledgerの正規化・過去Batchとの重複排除後に確定する。未照合候補には引き続きapps/desktop、crates、packages、tools、root、fixtures、locales、assetsが多数残る。
+- **未検査領域は残存。全コードレビュー完了とは報告しない。** 次BatchではRust/TypeScriptの実装ファイルをpath単位で選び、関連テストも同じ3-pass対象として明示する。コードとテストの組を優先し、基準blob SHAと対象範囲を記録する。
+
+**結論:** Batch90は5 workflow/config filesを3-pass静的レビュー。新規P0/P1/P2なし、新規P3-103。コード修正なし、workflow実行なし、テスト/CI/実機再実行なし、mainマージなし。
