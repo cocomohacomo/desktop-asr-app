@@ -4246,3 +4246,68 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Taskbar / notifications | stream-driven updateと重複抑制を確認 | invoke failure retry、stream disconnect recovery |
 
 **結論:** Tauri command/event bridge、Core startup/ASR prepare、Frontend subscription/state sync、close confirmation/hung-page recovery、main/recorder window lifecycle、single-instance launch files/alarm、taskbar/notification、Actor bounded shutdownを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はAppShell statusWaitersのtimeout後残留（RES-P3-067）1件。Stream channelのretry exhausted時に利用者通知がない点はP3 observability候補として記録。既存shutdown/Player/AudioExportの課題は再確認のみ。コード修正なし。テスト/CI未実行。mainへのマージなし。次は未レビューのアプリ画面統合・各画面/モーダル・ファイル操作/OS連携を依存境界で分割して継続する。
+
+## Batch 59: Home / Import / FilePicker / Project metadata / Libraries / Export UI integration
+
+### 対象ファイル
+- apps/desktop/src/components/HomeScreen.tsx / HomeNewProject.tsx / ImportReview.tsx / FilePickerDialog.tsx と関連CSS
+- apps/desktop/src/app/AppShell.tsx の Home・import・open・save/export・screen navigation接続
+- apps/desktop/src/app/importFlow.ts / pathKinds.ts / projectMetadata.ts / projectMetadata.test.ts
+- apps/desktop/src/components/ProjectInfoPanel.tsx / ProjectCare.tsx / LibrariesScreen.tsx / DictionaryDialogs.tsx / VoiceprintList.tsx / AsrSettingsPane.tsx
+- apps/desktop/src/app/exportCommands.ts / transcriptExport.ts / transcriptExport.test.ts / ExportDialog.tsx
+- apps/desktop/src/backend/Backend.ts / tauriBackend.ts / mock/MockBackend.ts / mock/mockFs.ts / mock/projectOps.ts と関連テスト
+
+### 1回目: UI・command契約・データフロー
+- HomeScreenはproject/recent/recovery/leftover/backupsをevent由来propsで描画し、RecentProject stateごとにOpen/ReadOnly/Refresh操作を分ける。本文検索は2文字以上で300ms debounceしSearchProjects command、結果はquery一致時だけ表示。最近一覧のfilterはname/folder部分一致。
+- HomeNewProjectは録音/予約/メディア導線を分離。nativeDrop有効時はDOM FileListからの取り込みを避け、Tauri onFileDropを使用。MockではDOM dropのFile.nameだけをonDropPathsへ渡す契約であり、Mockの実ファイル内容を読み込む機能ではない。
+- AppShell acceptMediaは先頭pathを使って出力folder writableを確認し、単一ならInspectAudio、複数/batchならbatch output folderを確認。ImportReviewは単一ファイルのinspection verdictがsupported/environmentDependentのときだけImportを許可し、title長・busyも制御。batchはpath一覧と出力先をEnqueueBatchへ渡す。
+- runImportはImportAudio accepted後に任意titleをSetProjectMetadata、SaveAs、save status settle待ち、StartRecognitionの順に行う。batchはEnqueueBatch accepted後にHomeからBatch screenへ移る。失敗時はaccepted結果を見て処理を止める箇所と、metadata command結果を確認せず続行する箇所が混在する。
+- FilePickerDialogはBackend.fileRoots/listDirectoryを使う独自picker。filterは拡張子、directoryは常時表示、openManyはCtrl/Meta/Shift selection、saveはfolder navigation時にfile nameを維持、folder modeは選択folderを返す。Enterでtyped pathを確定、double clickでfile open / directory navigate。
+- Backend.choosePathsがundefinedならUI prompt/FilePicker fallback、nullならcancel、string[]ならOS選択結果。AppShellはOS選択arrayを改行joinした後、改行/comma/semicolonで再splitしている。独自FilePickerも同じdelimiter parserを使う。
+- ProjectInfoPanelはProjectMetadataViewをstructuredCloneしたdraft、tidyMetadata serialization、metadataProblem、800ms debounce/blur/shortcut/unmount commitでSetProjectMetadata。echo配列で自分のevent反映と外部更新を区別し、recordedAt/recordedEndAtだけの自動補完では入力中draftを保つ。readOnlyは編集/commit禁止。
+- Project metadataはcore上限と同じ200-char line、4000-char text、100 items、重複/empty custom keyをUIで検査。recordedAt parserはNFKCと和文/全角表記を扱い、invalid dateは元文字列として保持。custom field key候補はlocalStorageに最大50件。
+- LibrariesScreenはvoiceprint/dictionary/settings tabsを切替。dictionary selectionはactive project dictionariesと同期、termsはselectedDict一致時だけ表示。CreateDictionary後は最大1秒pollして新規idを待ち、initial terms/CSVを順に投入。辞書CSV exportは対象dictionaryのterms responseを待って書出し。voiceprint backup/restoreはpassphraseを先に確認し、辞書/voiceprint/settings操作はCore commandへ委譲。
+- ExportDialogは形式・話者・時刻・文書情報を選択。exportCommandsは書出し前にcommitDraftsしてlatestDocumentを取得し、audioはExportAudio command、text/docx/csv/subtitleはfrontend buildExport、保存はBackend.writeFileかbrowser download。CSV formula injection escaping、Markdown escaping、DOCX ZIP/OOXML、subtitle split/time allocationの実装とtestを照合。
+
+### 2回目: failure・race・path/resource・save/export
+- FilePickerDialogの初期directory読込はalive flagでunmount後のsetStateを抑止し、候補dirを順番にlistDirectory。go()の複数連打にはrequest generationがなく、遅い先行listDirectory応答が後発navigation後に到着するとdir/entriesを巻き戻す可能性がある。UIの高速連打時に限るP3 race候補。goの例外rejectも呼出側でcatchされないため、Backend filesystem errorはunhandled rejectionになり得る。
+- FilePicker crumbsはdirをslashで分割後、先頭からpathを再構成するため、POSIX absolute path /home/user/... の先頭slashが消える。breadcrumbをクリックするとrelative pathをlistDirectoryへ渡す。Windows drive path (C:/...)では先頭driveを保持する。Linux/macOSのabsolute pathでbreadcrumb navigationが壊れる明確なP3候補 RES-P3-068。
+- paths(raw)およびAppShell chooseMediaのOS string[]再結合後parseは改行/comma/semicolonをseparatorとするため、合法なfilename/path内のcomma/semicolonを区切りと誤認して1つのpathを複数に分割する。Tauri choosePathsの配列は最初から構造化されているのにjoin後splitでpath情報を破壊する。単一import/複数import/FilePickerの手入力に影響するP3候補 RES-P3-069。
+- FilePickerのdirOf/crumbsはWindows区切りを先にnormalizeしない。Tauri path bridgeがslash-normalized pathを返す場合はWindowsで概ね動くが、backslash raw pathのbreadcrumbは単一crumb化する可能性。Tauri path normalizationとplatform integration test不足として記録。
+- openMany Shift range selectionでlastClickedが現在shown listに存在しない場合、index=-1をsliceへ渡し末尾側から予期しない選択集合になる可能性。directory移動時はselected resetするがlastClicked.currentはresetされず、filter/dir変更後のShiftクリックで古いpathを起点に誤選択し得る。P3 candidate。
+- FilePickerのlistDirectory連続要求はcancelされず、unmount guardは初期ロードだけでgo()にはない。dialog unmount後のgo応答がsetStateを呼ぶ可能性。遅延応答で表示folderが古くなるraceを優先して扱う。
+- ProjectInfoPanel commitはonSave Promiseのrejectをcatchしていない。正常なBackend契約はCommandResultをresolveするが、Tauri invoke rejection/bridge failureではechoesにvalueを残し、sent.currentもvalueのまま、error表示も出ず、同じ値の次回commitをskipする可能性。rejected CommandResultではechoを削除しsentを戻す実装あり、Promise rejectは別経路。
+- ProjectInfoPanel unmount cleanupでcommitRef.current()を呼ぶ。readOnly/invalidならno-op。pending timerはcommit内でclear。unmount時のasync onSave完了後にsetErrorが走る可能性はあるが、state update後のunmountはReactで無視される。複数in-flight commitsはecho FIFOで外部更新を区別するものの、古いcommit rejectionがsent.currentを巻き戻す条件はsent.current===valueに限定。
+- AppShell runImportはImportAudio accepted後のSetProjectMetadata結果を検査せずSaveAsへ進む。通常ImportReviewのtitle validationとCore validationは同一制約で拒否は通常起きないが、contract mismatch/metadata command failureではtitle未保存のままproject保存・画面遷移・recognitionへ進む可能性。P3 failure-path candidate。
+- AppShell placeForはdirectoryWritableがrejectするとacceptMedia全体がrejectし、drop/choose handler側でcatchしていない。tempDir rejectも同様。OS permission/path raceではImportReviewを出さずunhandled rejectionになる可能性。Backend API error handling/integration test不足。
+- LibrariesScreen CreateDictionaryはcreate command accepted後にdictionaries event更新をpollする。timeout時にinitial terms/CSVは適用されず、作成された空辞書が残る。後からeventが来ても再試行なし。command acceptedとprojection更新遅延の競合に関するP3候補。
+- LibrariesScreen CSV exportはdictionaryTermsが前回と同一objectでないこととdictionaryId一致を確認してから出力。RequestDictionaryTermsがrejected/timeoutの場合exporting stateが残り続ける。異なる辞書への切替/同時exportでは単一exporting stateが後の要求で上書きされ、先の応答は捨てられる。
+- RestoreVoiceprints / SetVoiceprintActive / DeleteVoiceprint等はCoreのworking/state gateに依存。UI側は一部Refreshボタンのみworking disableで、連続操作はCore拒否を受ける設計。二重実行・dialog close後late responseのintegration coverage不足。
+- ProjectCareのRestoreRevision/RestoreBackupはHomeScreen側onCommand wrapperでrunGuardedを通す。HomeScreenから復旧を押すとaccepted時editorへ遷移。BackupProjectはpath存在でdisableだがreadOnly時はUIから呼べる可能性がありCore rejectionに依存。
+- Export timestamp formatter clock(samples, rate)はrate=0/non-finiteや極端samplesを防御しない。Core DocumentViewのaudio sampleRateは正値契約だがMock/malformed eventで無効rateが来るとInfinity/NaN表示。subtitle cueはend>startのsegmentだけを出力し、逆転/zero durationを除外。
+- exportCommands.writeOutはpath選択後にwriteFile失敗をcatchしerror notice。音声ExportAudioはpath取得後void session.runで、非同期command Promiseのrejectをcatchしない。Browser downloadはdownloadBytesへ委譲。
+- transcriptExport splitCueはend-startが負の場合cues側filterで排除される。rateが0の場合はNaN/Infinityで時間計算。speakerBlocks partial spanのoffsetはcallerが正規化済みselectionを渡す契約。CSV formula injection test、Markdown multiline escape、DOCX ZIP CRC test、subtitle timing/splitting testは存在。Large document peak memory/ZIP32 size limitsは別途stress test不足。
+
+### 3回目: counterexample・false positive・test gap
+- 新規P0/P1/P2なし。RES-P2-012..023のRust/VDoc/ASR/segment editing findingsはこのUI境界で重複登録しない。RES-P3-067 statusWaitersはBatch58で登録済み、ここでは再確認のみ。
+- 新規P3正式候補 RES-P3-068: FilePickerDialog crumbsがPOSIX absolute pathのroot slashを落とし、Linux/macOSでbreadcrumb navigationがrelative pathになる。
+- 新規P3正式候補 RES-P3-069: FilePicker/AppShellのcomma/semicolon delimiter parserが合法なpath中の文字をseparatorと誤認し、OS dialogの複数pathもjoin後splitで破壊する。
+- P3候補（正式IDなし）: FilePicker go() concurrent directory requestのresponse ordering、Shift selection anchor stale、ProjectInfoPanel onSave Promise reject後のsent/echo stale、AppShell SetProjectMetadata rejectionを無視するimport flow、placeFor permission/temp lookup rejection未処理、LibrariesScreen dictionary create/export response timeout/rejection state cleanup、audio export command rejection handling、clock invalid rate defensive guard。
+- false positiveとして除外: HomeNewProjectのMock DOM dropがFile.nameのみを渡すのはMock BackendのfixtureとnativeDrop分離のため。ImportReviewで単一inspectionがnullならdisable、batchはCoreが各fileを検査する契約。canImport(environmentDependent)はCoreがこのPCで実デコード可能と判定した場合だけ許可。HomeScreen検索はquery一致を要求するため古い結果を表示しない。ImportAudio accepted後のSaveAs失敗でも取り込み済みdocumentは存在する。ProjectInfoPanelのCommandResult rejected経路はecho削除/sent rollback/error表示。sourceFolder/joinPathはslash/backslash両対応。audio ExportAudioを待たないのはActor通知で完了する設計。
+- 既存テスト（静的確認）: importFlowのverdict/name/folder/fallback、projectMetadataのtidy/limits/duplicate/recordedAt/localStorage/metadataRows、transcriptExportのspeaker partial spans/SRT/VTT/CSV/formula injection/DOCX ZIP CRC/Markdown escaping/subtitle split、MockBackend project metadata rejection、TauriBackend channel open/close lifecycle、Dictionary CSV parse/safety/library selectionを確認。FilePickerDialog自体のunit testは見当たらず、ProjectInfoPanel component-level async failure testsも確認できない。
+- 追加テスト不足: POSIX root breadcrumb and parent navigation、comma/semicolon filenames through native choosePaths and typed multi-path input、FilePicker go() out-of-order responses/unmount/permission failure/Shift anchor reset、AppShell import title command rejection and SaveAs failure/late inspect response/new selection race、directoryWritable/tempDir rejection、ProjectInfoPanel transport rejection followed by retry/unmount/rapid edits/external metadata update、LibrariesScreen dictionary create event delayed beyond 1s/CSV request rejection and overlapping exports/voiceprint concurrent actions、audio export command invoke rejection、large DOCX/CSV/SRT output memory and ZIP32 boundary、clipboard unsupported/permission denied。
+- Static review only. Vitest、TypeScript/lint、Tauri build、Windows/macOS/Linux実機file picker、OS native drag/drop、permission denied/network share、clipboard API、巨大文書exportは実行していない。
+
+### Batch 59 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Home / Recent / Recovery | command/event projectionとquery debounceを確認 | stale search work抑止、画面統合test |
+| Import / Batch | Inspect→review→Import/SaveAs/Recognitionとbatch flowを確認 | metadata command rejection handling、permission lookup failure |
+| FilePicker | roots/list/filter/multi-select/save/folder/submitを確認 | POSIX breadcrumb root loss (RES-P3-068)、path delimiter ambiguity (RES-P3-069)、navigation race |
+| Project metadata | limits/tidy/echo/debounce/commit lifecycleを確認 | transport reject後のretry/echo cleanup |
+| Libraries / Dictionary | selection、terms request、create/import/export、voiceprint操作を確認 | delayed/rejected response cleanup |
+| Transcript export | text/Markdown/subtitle/CSV/DOCX/audio routeを確認 | malformed rate、audio command rejection、large output stress |
+| Backend / Mock | choosePaths/writeFile/listDirectory/drop contractを確認 | path fidelity・platform integration test |
+
+**結論:** Home/Recent/Recovery、media import/Batch、FilePicker、Project metadata、Libraries（voiceprint/dictionary/settings integration）、transcript/audio exportのUI・Backend境界を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3はPOSIX breadcrumb root loss（RES-P3-068）、comma/semicolonを含むpathのdelimiter誤認（RES-P3-069）の2件。その他の非同期失敗・race・large exportは追加検証候補。コード修正なし。テスト/CI未実行。mainへのマージなし。次は各画面の残り（Editor/Timeline/Transcript、Recording、Batch、Settings/Dialogs、Notice/Modal、CSS/a11y）を複数Batchへ分割して継続する。
