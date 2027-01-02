@@ -6536,3 +6536,88 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - コード修正、テスト実行、CI実行、mainマージは行っていない。
 
 **結論:** Batch99は6ファイル・682行を3-pass静的レビュー。新規findingなし。テストギャップを記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 100: Backend契約・MockBackend・購読/編集/バッチ操作の3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+- apps/desktop/src/backend/Backend.ts（177行、blob e2285ee06e6cb1e79743539315642535cdfba790）
+- apps/desktop/src/backend/channelSubscription.ts（102行、blob d1b18df194f3f0a083feffe421afe93d2b9876c1）
+- apps/desktop/src/backend/channelSubscription.test.ts（115行、blob 98d897530bc92cf76d44e6e0090a2d29594cde9b）
+- apps/desktop/src/backend/index.ts（22行、blob 50fb839f1a25471ca87548ed3d509588543b552e）
+- apps/desktop/src/backend/mock/MockBackend.ts（1,358行、blob 9c348a3e67985b51eee80f951b6593985672d04e）
+- apps/desktop/src/backend/mock/batchOps.ts（440行、blob 69a4eb747d65bdda0dd628296affb2c3e224ae30）
+- apps/desktop/src/backend/mock/changeLog.ts（46行、blob b4363b5aedac5503379945bfc3011ba8aca800a4）
+- apps/desktop/src/backend/mock/editOps.ts（1,031行、blob 70982346de72e80991a0f63810ebf2bcdb193a9a）
+- apps/desktop/src/backend/mock/importCheck.ts（60行、blob 7daba916bf0b37f595e546cc50b005872a90cc6e）
+- apps/desktop/src/backend/mock/inputDevices.ts（169行、blob a8cb707c52083156449d24efc3b781df3ff14e9a）
+- apps/desktop/src/backend/mock/mockFs.ts（75行、blob f8113756ee53517391e26c4d3486a03beb771a39）
+- apps/desktop/src/backend/mock/projectState.ts（149行、blob 4c45c0e851078162e0f9b93b4c67315d6b333e58）
+- apps/desktop/src/backend/mock/recognitionOps.ts（311行、blob 9472d3b8243da1dc5b6cdd002dfe60bb6c08dd6e）
+- 合計13ファイル・4,055行。baseline refから各ファイル本文とblob SHAを取得。Backend contract、購読retry、Mock command dispatch、timer cleanup、DocumentPatch/DocumentSnapshot、batch/edit/input-device state transitionsを確認。本番Tauri backendとCore実装は境界参照であり、今回の主対象には含めない。
+
+### Pass 1: API契約・状態遷移・データフロー
+- Backend interface: invokeはaccepted/rejectedのみを返し、状態はsubscribeイベントで伝える。subscribe直後にDocumentSnapshot、順序保証あり。DocumentPatch欠番はGetDocumentSnapshotで再同期。高頻度Streamは間引き可。Optional OS dialog/file drop、file APIs、recorder window、alarm、launch filesなどのcapability contractを列挙し、Tauri/Mock差を確認。
+- backend/index: isTauri()でTauri/Mockを切替、URL queryまたはhashからScenarioNameをallowlist選択し、未知scenarioはidleへfallback。
+- channelSubscription: generation tokenで旧channelのhandlerを無効化。open遅延中にstopされたらopen完了後にclose。失敗は指数backoffでretries回、最終failed。stop時はretry timerをclear、active subscriptionをclose。状態遷移pending→ready/failed/closed。
+- MockBackend: subscribeはhandlersへ登録後、snapshotをqueueMicrotaskで配送。invokeは状態変更後にCoreEventをqueueMicrotask配送。command handlerをproject/settings/batch/recognition/edit/input-device等へ分配し、Mock scenarioで録音/再生/partial/recognitionを疑似進行。
+- Mock timer群: batch scenarioの2秒timer、recognition timer、recording/playback/input level stream timerを追跡。clearStreamTimers/clearRecognitionTimers/clearBatchTimersの利用箇所とBackend APIにdisposeがない点を確認。
+- batchOps: EnqueueBatchは空配列拒否、jobをqueued追加し先頭queuedをrunning化。Pause/Resume、CancelBatch/CancelBatchJob、RetryBatchJob/RetryFailedBatch、Relocate/Removeをstate transitionとして追跡。advanceRunningBatchはrunning jobをcompletedへ、次のqueuedをrunningへ昇格。
+- editOps: stale revision拒否、save中拒否、cross-segment edit、split/break paragraph、CreateChunk/ClearRange/ExtractChunk、Join/Merge segments、MoveSegmentBoundary、MergeChunks、AssignSpeaker、ReplaceInSegments、review/note、speaker delegationを追跡。DocumentPatchのbaseRevision/docRevision、undo、dirty、StatusChangedを確認。
+- inputDevices: selected/default/meeting state、channel bounds、level test timer、device changeでtest stop、InputDevicesChangedとInputLevel streamを確認。
+- changeLog/projectState/mockFs/importCheck: mock-only history accumulation and 1000 event cap, sample project fixtures, mock path tree/download, extension-based inspection verdictを確認。
+
+### Pass 2: 並行性・異常系・リソース・境界値
+- **新規 RES-P3-110**: Mock batchのRetryBatchJob/RetryFailedBatchはfailed/interruptedをqueuedへ戻すだけで、running jobが無い場合に最初のqueuedをrunningへ昇格しない。MockBackendはbatch scenarioで2秒ごとにadvanceRunningBatchを呼ぶが、advanceRunningBatchはrunning jobが存在しなければ即returnし、queued jobを起動しない。したがって全ジョブがfailed/interrupted/completed/cancelledでrunningが無い状態からRetryBatchJob/RetryFailedBatchを実行すると、UI上はqueuedのまま永久停止する。既存running jobがある場合のみ、そのjob完了時に次のqueuedが起動する。Mockのバッチ再試行表示/操作の不整合でP3。コード修正・再現テストなし。
+- **新規 RES-P3-111**: mock editOps.ts::commitCutは新規Chunk IDと、範囲切断時の右側Chunk IDをnewSegmentId()で生成する。newSegmentIdはid("s", ...)を返すため、ChunkView.id/chunkIdsにSegment用prefixのIDが混入する。通常のsplitChunkAtはid("c", ...)を使うため生成規則が不一致。CreateChunk/ClearRange/commitRecut等のMock経路で発生するMock contract fidelity issue。IDが単なるopaque stringとして許される可能性はあるが、同一Mock内でChunk ID生成規則が不統一であり、シナリオ/テスト/デバッグ上の誤認を生む。P3。production Coreへ影響すると断定しない。コード修正・再現テストなし。
+- channelSubscriptionのretry timerはdelayMs * 2**tries。retries=0なら初回失敗で即failed。openがresolve後にclose済み/世代不一致ならclose(id)を試行。close失敗は握りつぶす設計。handlerが同期throwするとchannel producerのイベント配送スレッドへ伝播する可能性はあるが、購読helperの責務外でありfindingにしない。
+- channelSubscriptionはactive subscriptionIdを一つだけ保持し、attempt再試行はopen reject時のみなので、成功したidを上書きする並行attemptは作らない。古いchannel handlerはgeneration mismatchでdrop。retry timer fire直後にstopしてもattemptはclosedを確認する。試験は登録遅延完了、retry、旧channel抑止、timer clear、最終failedを確認。
+- MockBackendには全体dispose/unsubscribe timer APIがない。Mock instance作成時にscenario=batch timerが開始し、recognition/input level/recording/playback timerもcommandで生成される。画面/Storybook lifetimeとinstance lifetimeが一致する想定だが、テストでinstanceを多数生成して破棄する場合にtimerが残る可能性がある。個別timer cleanup関数はあるものの、MockBackend公開APIから呼べない箇所がある。現行利用がアプリ/Storybook session singletonか不明なためP3候補のテスト/ライフサイクルギャップとして記録し、実際のリークを確定しない。
+- MockBackend emit/emitStreamはqueueMicrotaskでhandlerを順に実行する。handler throw時は後続handler/eventが同一microtask内で実行されない可能性があるが、Tauri event dispatcherとの同等保証が不明。テスト用mockのイベント配送意味論としてエラー隔離テストがない。新規findingにはしない。
+- batchOpsのCancelBatchはrunning/queuedを即cancelledにする。Mockでは実workerやpublish stageはなく、timerはadvanceRunningBatchがrunningなしでreturnするため、Core RES-P2-029のactive worker cancellation raceをこのMockコードに転写して指摘しない。
+- batchOpsのEnqueueBatch IDはDate.now()+index。異なるEnqueueBatch commandが同一msに同じindexで実行されるとID collisionし得る。JS command invokeは同期処理だが、同一tickに連続呼出し可能。UIは通常一回のenqueueにまとめると考えられるが、同時複数enqueueはAPI上禁止されていない。Mock専用のID uniqueness riskとしてP3相当候補。ただし時刻同値を再現する試験なし、production Coreは別ID generatorのため新規確定findingにせず、test gapへ記録。
+- editOps::commitCutはchunk ID prefix不整合のほか、newSegmentIdのserial counterをchunk生成でも消費するため、後続Segment IDが飛ぶ。連番欠番自体は安全性問題ではない。CreateChunkは既存Segmentの重なりを拒否するが、音声totalSamples範囲/既存chunk重なりはcommand producer/Core contractに依存し、このMock関数単独で全境界を保証しない。
+- editOps::outsideOfは時間区間を文字数へ等間隔写像し、切断後のspeakerSpansを先頭speaker一つへ平坦化。コメントも時間と文字を等間隔と仮定するMock approximation。production Coreの正確なalignment動作として扱わない。範囲境界、ゼロ長segment、複数speaker、non-monotonic segment順のテストが不足。
+- editOps::ExtractChunkは選択境界を後端から分割し、同じsegment内の両境界でも元IDを保持する左側を基準に後続の前側splitを行うため、indexずれの懸念を検証。extractedSegmentsは同一segment範囲をindex/countへ変換し、後端split→前端split後に選択区間がindex+1となるケースを確認し、誤検出としない。
+- editOps::MergeSegmentsはdocument orderで隣接することを検証し、最早時刻のspeakerを継承。segment time orderとdocument orderが異なる場合の意味はCore contractに依存。MergeChunksもdocument chunk order隣接を確認。lockedチェックの抜けがある操作はMock fidelityの観点でテスト不足だが、Core側command validationの代替ではないためP2へ昇格しない。
+- inputDevices.SetInputChannelsは負のchannel indexを拒否せず、upper boundだけを検証する。UIは0-based channel indexを送る前提で、負値が実経路から送られる証拠なし。Mock fuzz test gapとして記録。meeting ID parserは余分なseparator fieldを無視するが、IDはUI内部で生成するためfindingにしない。
+- changeLogは全recordをメモリ保持し、eventは最新1000件だけ返す。omittedは常に0であり、totalは全件数。長時間Mockで編集を繰り返すとメモリが増えるが、Mock lifetime/実用範囲の上限がなく、Mock-only P3候補としてテスト/設計ギャップを記録。
+- P0/P1/P2新規なし。新規P3はRES-P3-110/111。
+
+### Pass 3: cross-file / adversarial / false-positive / regression
+- Backend interfaceのsubscribe直後snapshot/ordered eventsとchannelSubscription再接続後のsnapshot再送契約を照合。channelSubscriptionはopen成功後にready通知するが、snapshot自体はCoreがsubscribe登録時に送る責務。再接続の途中で受けた旧generationイベントはhandlerでdropし、再接続snapshotで状態を再構築する設計。
+- createBackendはTauri環境判定を先に行い、Mock scenarioはURLの許可リストから選ぶ。scenario文字列を任意コード/パスへ渡さない。
+- MockBackendのinvokeはproject/settings/batch handlersを先に呼び、edit/recognition commandのreadonly gateを後段で適用する。各handlerは対象commandのみを処理し、nullなら次のhandlerへ進む。未知commandはNotImplemented。handler orderingとmutator closureのdocument/status参照を確認。
+- Batch Retry P3-110をMockBackend timerに接続して再検証。batch scenarioのtimerはadvanceRunningBatchのみを呼び、retry command handlerはqueued化だけを行う。runningがないと永続queuedになる条件を確認。実際のUIがRetry後に別commandを送る経路は対象13ファイル内にないため、mock内部で完結する問題と判定。
+- Chunk prefix P3-111をCreateChunk/ClearRange/commitRecut→commitCut→ChunkView/SegmentView.chunkIdsへ追跡。right split chunkも同じnewSegmentIdを使用する。通常のsplitAtはsplitChunkAtからc-prefixを採番するため、同じMockのchunk ID形式が操作経路で不統一。production CoreのID仕様と混同しないようMock限定と明記。
+- MockRecognition timersはCancelJob後に旧timer callbackがrunning checkを見てinsertHeardを抑止する。timer arrayには完了済timerが残り、clearRecognitionTimersは配列内の全timerをclearして配列を空にする。大量再認識を続けるとtimer handleが蓄積するが、Mock session限定でありP3のmemory hygiene候補。test/long-session未実施。
+- MockInputDeviceのSetInputDeviceは変更時にlevelTest timerを停止し、同一device再選択でもstopしてからstate更新。SetInputLevelTestは先に既存timerを停止し二重intervalを防ぐ。MockBackendがdestroyされても自動clearされない点は上記lifecycle gapと共通。
+- MockChangeLog.recordはSegment ID単位の差分を保存し、text以外のspeaker/metadataだけ変わった場合はrecordを作るが、record payloadはbefore/after textだけなので変更内容の説明が限定的。これはmock history fidelityであり、Core historyの仕様と混同しない。
+- mockFsはMapにある既知dirだけ列挙し、writeFileは親dirが既知の場合のみ一覧更新し、常にdownloadBytesを呼ぶ。path canonicalization/symlink/securityを模擬しない。実filesystem security issueへ外挿しない。
+- importCheckは拡張子・ファイル名の文字列だけでverdictを決める。missing/broken substring判定がsupported extension判定より先であるため、ファイル名にmissing/brokenが含まれる正常音声をunreadable/broken扱いするが、Mock scenario fixtureとして意図的な判定用。実ファイル内容を検査するものではない。
+- EditOpsのDocumentPatchはcrossSegmentEdit/MoveSegmentBoundary/MergeSegmentsなど差分patchを発行し、他の複雑操作はDocumentSnapshotを発行。revisionは各mutationで+1。save中拒否が全編集コマンドで一貫しているわけではなくMock command coverageに差がある。production Core validationへ依存するため、Mock限定で新規P2としない。
+- 既存RES-P2-021/022/023（実Frontend selection/draft path）、RES-P2-024 timeline order、RES-P3-108 draft projection timeoutは本Mockの編集操作と別責務。今回のMock approximationを既存findingの解決/再発と誤認しない。
+- 既存RES-P2-029 batch cancel raceはCore worker/publish lifecycleの問題。本Mock batch timerは実workerを持たないため再評価対象外。
+- 3-passで新規P0/P1/P2なし。新規P3はRES-P3-110/111。その他はMock限定のテスト/長時間session改善候補。
+
+### Batch 100 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| Backend.ts / index.ts | 3-pass | UI/Core contract boundary and backend selection |
+| channelSubscription.ts / test | 3-pass | generation/retry/late-open/close |
+| MockBackend.ts | 3-pass | command routing/events/timers/lifecycle |
+| batchOps.ts | 3-pass | retry queue promotion gap |
+| editOps.ts | 3-pass | text/time/chunk/segment mutation mock fidelity |
+| changeLog.ts / projectState.ts / mockFs.ts / importCheck.ts | 3-pass | mock history/fixtures/filesystem/inspection |
+| inputDevices.ts / recognitionOps.ts | 3-pass | device and recognition timers |
+| 新規P0/P1/P2 | なし | production Coreへの外挿なし |
+| 新規P3 | RES-P3-110/111 | Mock retry queue stall / chunk ID prefix inconsistency |
+| 実行検証 | 未実施 | Vitest/typecheck/build/Storybook/Mock long-session/Core parity |
+
+### 残り3回のcoverage計画
+- Batch100完了時点で残り2回（Batch101〜102）。baseline treeは947 blobs、tree.truncated=false。
+- 計画書内のbacktick付き完全path文字列は188件しかなく、過去Batchの対象節が表記揺れするため、これはreview済みpath数ではない。未検査候補数759も単純な未記載数であり、対象節に別表記で記録されたファイルを含むため、真の未検査数ではない。正規化台帳は未完成。
+- Batch101/102では未レビュー候補の本番Core/契約/永続化/テストを優先し、各対象にbaseline blob SHAとPass1/2/3を記録する。残り2回で947すべての3-passを終えられるかは未確定。最終回にexact path mappingを再確認し、未検査0の場合のみ完了と報告する。
+- コード修正、テスト実行、CI実行、mainマージは行っていない。
+
+**結論:** Batch100は13ファイル・4,055行を3-pass静的レビュー。RES-P3-110/111を記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
