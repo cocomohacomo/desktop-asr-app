@@ -6073,3 +6073,63 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchは同じapp配下の未照合ファイルから、編集/選択/履歴・保存・Timelineの関連実装とテストを小ブロックで続ける。
 
 **結論:** Batch91は10ファイル・702行を3-pass静的レビュー。新規P0/P1/P2なし、新規P3-104。コード修正なし、テスト/CI/実機再生検証なし、mainマージなし。
+
+
+## Batch 92: selection / find-replace / timeline / undo-caret testsの3-passレビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/documentSelection.test.ts`（184行、blob `2a44a5d3d84ff04b7b8ec180cda56e18726091e4`）
+- `apps/desktop/src/app/findInText.test.ts`（76行、blob `ee666d113472a6962fb1f772f202f786475a9b2a`）
+- `apps/desktop/src/app/replaceText.test.ts`（54行、blob `7c4e1a1f3adb0cfa460a1b6e00dd82a1bdd6d75b`）
+- `apps/desktop/src/app/timelineEdit.test.ts`（76行、blob `f8ff055e70fe86d1e0995600ca63d1b3b540ab2d`）
+- `apps/desktop/src/app/timelineView.test.ts`（392行、blob `27e950b87da456fe7f9e0bb7487ecade3323dbfc`）
+- `apps/desktop/src/app/undoCarets.ts`（32行、blob `bf5887b7e52871d193d5fd5119b626c300bf3bc7`）
+- `apps/desktop/src/app/undoCarets.test.ts`（31行、blob `eda396a7289922865a3fe5ff35a5ca0de954f97a`）
+- 合計7ファイル、845行。全対象ファイルをbaseline refから取得。documentSelection / find / replace / timelineの実装本体は過去Batchの対象節に既出であり、今回は新規レビュー対象に加算せず、テストと実装契約の照合に限って参照。undoCarets.tsは今回初めて明示的3-pass対象とした。
+- 呼出元の `apps/desktop/src/app/bodyEditing.ts` と `apps/desktop/src/components/Transcript.tsx` はUndoCaretの保存・復元経路を追跡するため必要箇所を確認したが、今回の3-pass対象ではない。
+
+### Pass 1: テスト意図・仕様境界・実装契約
+- documentSelection tests: 文書順に正規化する複数Segment選択、UTF-16からgrapheme offsetへの変換、grapheme途中/未知ID/空選択の拒否、paragraph breakのbefore/after意味、複数行挿入、IME中の構造編集抑止、端での発話移動を確認。
+- findInText tests: 全角/半角・大文字/小文字fold、空query、発話ごとのUTF-16範囲、段落内Segment境界をまたぐ一致、段落境界をまたがないこと、キャレット起点の前後移動とwrapを確認。
+- replaceText tests: 複数一致を同一Segment内で後方から編集すること、grapheme offsetへの変換、空置換をdeleteへ変換、跨Segment一致を先頭replace＋後続deleteに分解、空になるSegment判定を確認。
+- timelineEdit tests: Shift caret anchor、segment/chunk/gapの境界、chunk端とinner boundaryのgrip範囲、未知ID、切り出し範囲のclampを確認。
+- timelineView tests: zoom保存/範囲、tick spacing/format、speaker lane/color、visibleRange、時間↔座標、boundary key/action、chunk/segment boundary制約、再生follow、segment scroll、録音時刻、overlap laneを確認。
+- undoCarets: 最大50件のFIFO保持、文書スナップショット一致（id/text/start/end）、直近一致を検索し、一致位置以降を消費して一度だけselectionを返す設計を確認。bodyEditingのExtractChunk/JoinIntoChunk/ReRecognizeSelection後の記録とUndo復元、Transcriptのboundary focus前記録・forget経路を追跡。
+
+### Pass 2: adversarial / 境界値 / 回帰テストの十分性
+- documentSelection: reverse drag、同一Segment内のparagraph break前後、空文字/複数行、発話横断、ZWJ family emoji、IME keyCode 229を確認。テストhelperはparagraph-mark編集をmock textOpsへ適用し、代表ケースの結果を検証するが、Core実装やDOM Selection APIの統合試験ではない。
+- findInText: Segmentをまたぐ一致はrest partsへ分割し、画面上のspace挿入と段落境界の扱いをテスト。limit=5000の上限、異常なlimit、Unicode case-foldで長さが変化する文字、検索結果大量時の性能は今回のテストに含まれない。実装foldは長さが変わるlowercase変換を元文字へ戻すため位置対応を維持する契約を参照。
+- replaceText: grapheme途中の一致を除外する契約、複数Segmentへの置換順、空Segment警告を照合。重複/任意順で与えられた外部TextMatch配列や、検索後に本文が変化したstale matchはテスト対象外。現行呼出契約はfindMatchesの非重複・出現順結果を前提とするため、この不足だけではfindingにしない。
+- timelineView: テスト入力は時間順/開始順に整列された配列が中心。文書順と時刻順が異なる非単調入力を対象にしたテストは見当たらず、visibleRange/segmentAtTime/startedIndex/followTarget/bandLanesの時間順前提は既存RES-P2-024のテスト不足と整合。重複起票せず、同RESの未解決証拠として扱う。
+- undoCarets: テストは同一内容・境界違いの不一致、構造境界を含む一致、連続Undo、1回限りの復元を確認。LIMIT=50超過、同一スナップショットの重複、入力配列/Segment objectの後続mutate、同一内容でID順だけが変わるケースは直接テストされていない。実際の保存箇所ではDocumentView.segmentsをスナップショットとして保持する。immutability契約を今回の参照範囲だけで確定できず、mutationによる実害は断定しない。
+- undoCarets.takeCaretはfindLastIndexで最後に記録された同一状態を選び、splice(index)でその項目と新しい項目を消費する。Undoが履歴を逆順にたどる用途と整合し、既存テストの連続復元とも一致。選択復元失敗時の代替changedPoint経路もbodyEditingで確認。
+- 新規findingなし。テスト未実施のため、ここでの判定はテストコードと実装静的読解のレビューであり、実行成功の主張ではない。
+
+### Pass 3: cross-file / false-positive / known issue重複確認
+- selection → TextOp → backend mock testの対応、findMatches → matchParts → replaceOpsのUTF-16/grapheme変換、timelineEdit → timelineViewのboundary共有、UndoCaret保存 → waitDocument後のtakeCaret復元を追跡。
+- documentSelection.testの跨Segmentケースは選択範囲/ops列を確認するが、Coreへの実送信・Undo transaction境界・実ブラウザIMEの振る舞いは証明しない。これらをテスト済みと誤認しない。
+- findInText.testのfoldテストはASCII英数字の全角半角・大小文字に限定。一般UnicodeのNFKC/locale casefoldを仕様として保証するテストではない。実装コメントも全角英数記号とlowercaseの長さ保持変換に限定しており、現行仕様からの欠陥とは判定しない。
+- replaceTextの跨Segment置換テストは先頭部分だけを置換して残りを削除する実装契約を確認。後続Segmentが空になる場合の通知テストもあり、P2-011（user-created speaker deletion）等とは異なる領域。
+- timelineView testsが時間順入力に偏る点はRES-P2-024（document orderとtime orderの不一致をTimeline binary searchが扱えない）に統合。新規P2/P3として再起票しない。timelineEditの境界clampテストはP2-024の非単調配列問題を解消しない。
+- undoCaretsのsnapshot aliasingはDocumentViewがimmutable snapshotである場合は成立しない可能性があり、今回の証拠だけでバグ認定しない。将来、mutable配列を渡す呼出元が追加される場合はcopy/freezeまたは契約テストが必要。
+- 新規P0/P1/P2/P3なし。既存RES-P2-024を再確認。既存RES-P2-021/023等のgrapheme/selection issuesとも同一原因ではない。
+- Vitest/typecheck/build、実ブラウザIME、Undo/Redo実機操作、Timeline実機操作は実行していない。
+
+### Batch 92 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| documentSelection.test.ts | 3-pass | paragraph mark / IME / cross-segment |
+| findInText.test.ts | 3-pass | fold / cross-segment / caret navigation |
+| replaceText.test.ts | 3-pass | grapheme / reverse-order / cross-segment replace |
+| timelineEdit.test.ts | 3-pass | caret / gap / boundary grip |
+| timelineView.test.ts | 3-pass | time-order assumptions; RES-P2-024 |
+| undoCarets.ts + test | 3-pass | snapshot equality / FIFO / consume semantics |
+| 新規P0/P1/P2/P3 | なし | RES-P2-024のテスト不足を再確認 |
+
+### Phase 0 path coverage update
+- Batch92で上記7 pathをbaseline blob SHA付きで明示。過去Batchの「### 対象」節との完全path境界照合に追加した結果、unique pathは**442/947**。内訳はdocs **70/97**、non-docs **372/850**、未照合docs **27**・non-docs **478**（計505）。
+- 既存対象節に既出のdocumentSelection.ts / editorCommands.ts / editorCommands.test.ts / findInText.ts / replaceText.ts / timelineEdit.ts / timelineView.tsは再加算しない。今回の新規unique pathは7件。
+- 3-passの静的レビューであり、Vitest、typecheck、build、実機・ブラウザ統合試験は未実施。対象節のpath照合だけでは、他の全ファイルの3-pass証跡を保証しない。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchではapp配下の未照合UI/編集hookと、crates/editing等のUndo/selection coreをpath単位で選び、実装と対応テストを分割レビューする。
+
+**結論:** Batch92は7ファイル・845行を3-pass静的レビュー。新規findingなし。既存RES-P2-024の時間順前提とテスト不足を再確認。コード修正なし、テスト/CI/実機再検証なし、mainマージなし。
