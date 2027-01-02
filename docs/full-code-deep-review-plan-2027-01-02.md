@@ -3113,3 +3113,77 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | six test files and relevant tests statically reviewed | Vitest execution; no runtime results claimed |
 
 **結論:** Mock edit/recognition/speaker/text/trim/change-historyの6モジュールと6関連テストを3passで静的Deep Review。Mock-only P3としてRES-P3-059〜063の5件を登録。Core側のSaving/lock/marks/cancellation contractを照合し、製品Coreの新規P0/P1/P2は確認されず。テスト実行なし。コード修正なし。mainへのマージなし。次段階はASR Adapter未レビュー残り（error/event/library/options/power/sys/voiceprint）とBatch残余（db/identity/recover/lib）、続いてFrontend app/hooks/components/CSS、contract-ts/build/release scriptsへ進む。
+
+
+## Stage 1 追加バッチ44: ASR Adapter ABI/Voiceprint + Batch DB/Identity/Recovery（2027-01-02）
+
+### 対象と取得範囲
+
+以下を全範囲取得し、ネイティブABI境界、ネイティブ所有メモリ、エラー変換、Voiceprint DB、SQLite永続化、入力同一性、クラッシュ回復、Batch runnerの実ファイル読み出しまで3passで確認した。
+
+- crates/asr-adapter/src/error.rs（85行）
+- crates/asr-adapter/src/event.rs（266行）
+- crates/asr-adapter/src/library.rs（512行）
+- crates/asr-adapter/src/options.rs（424行）
+- crates/asr-adapter/src/power.rs
+- crates/asr-adapter/src/sys.rs（365行）
+- crates/asr-adapter/src/voiceprint.rs（466行）
+- crates/batch/src/db.rs（554行）
+- crates/batch/src/identity.rs（174行）
+- crates/batch/src/recover.rs（168行）
+- crates/batch/src/lib.rs（219行）
+- Static test cross-check: crates/asr-adapter/tests/voiceprint.rs、crates/batch/tests/publish_recover.rs
+- Cross-layer: crates/app-core/src/batch.rs、crates/app-core/src/recognition.rs::AudioTrack、crates/app-core/src/feeding.rs::supply_file、docs/asr-integration-assessment.md、tools/poc/asr-host/src/main.rs
+
+以前のバッチで確認済みの asr-adapter engine.rs / live.rs / journal.rs と batch publish.rs / staging.rs は既存結果を参照し、今回それら全体を再レビューしたとは数えない。Cargo/native integration testは実行していない。
+
+### 1回目: ABI/API contract・ownership・state invariants
+
+- AsrErrorはDLL load/version/incompatible/options/create/call/stopped/decode/backlogを分離し、ネイティブ負のエラーコードをCall variantに保持。ERR_BUSYの判定はコード一致で行う。
+- sys::Apiの関数テーブル、C型、AsrConfig/AsrEventのフィールド順・サイズを確認。既存ユニットテストは64bit ABIの構造体サイズとフィールドoffsetを照合する。Library::loadはAPI関数の存在、major/minor互換、Event/Configのネイティブサイズがアプリ写し以上かを確認。
+- Event::copy_fromはイベント文字列をアプリ所有Stringへコピーし、char_timesはNULL/負数/0/256KiB超を拒否。sys::ownedは各C文字列を1MiBで上限化。ネイティブコールバック中だけ有効なポインタを永続化しない設計を確認。
+- LibraryのNativeSamplesはApi Arcを持ち、ネイティブバッファの解放関数をDropで一度だけ呼ぶ。デコードmetadataはchannels 1..64、sample rate 1..768kHz、frame/sample lengthのusize/isize上限、NULL pointer整合を検証してから所有バッファへ移す。mono変換は新しいPCM bufferへ平均化する。
+- VoiceprintStoreは&mut self呼び出しで非同期並行を防ぎ、Sendのみunsafe impl（Syncは付けない）。DLLの寿命をArc<Api>で保持し、Dropでnative DB handleをclose。ファイルロック/再読込/暗号化/STORE busyの責務はネイティブライブラリ側と分離。
+- Voiceprint profile/detail JSONはrequired fields、ID非空、samples u32、status enum、seconds finite/nonnegativeを検証。list/getのJSON decode failureはERR_FORMATを持つCallに変換。パスフレーズやstore pathのoption stringは ; = NULを拒否。
+- EngineOptionsはlive/offline preset、Noneはnative default、options stringは明示設定だけを出力。delimiter検証、path/language/dictionary/extra serializationを確認。ネイティブ側に妥当性を委ねる数値optionがあること自体は仕様とし、Rust側の重複validator不足を欠陥扱いしない。
+- power::StayAwakeはスレッドローカルなSetThreadExecutionStateのRAII、Dropで解除。Tauri alarm workerが同スレッド内で値を保持する。disable_power_throttlingはstartupで一度呼び、失敗はログに記録。Windows API handle/thread契約に違反する呼び出しは見つからなかった。
+- JobDbはWAL + synchronous FULL + quick_check + schema version、staging_id列はIMMEDIATE transactionで後方互換追加。enqueueはtransaction内、seq順、random ID。各状態更新はparameterized SQL、u64→i64 overflow拒否。
+- read_jobは負数・未知state/stage・attempts overflowを壊れたJobだけFailedへ倒し、next_runnableはそのJobをスキップして次へ進む。進捗doneがestimate totalを超えることは表示値の性質として許容。
+- InputIdentityはregular file、size/mtime、OS file identity、first/middle/last範囲fingerprintを組み合わせる。relocation時はpath-specific metadataを切り離しfingerprintを照合。app-core runnerは実行時にfull SHA-256をDBへ記録し、再試行/再指定で同一性をさらに確認する。
+- recover.rsはPublishing/Unconfirmedのtarget/staging SHAを照合して冪等に再開し、他者所有/partial-looking fileは消さず別名公開を優先。Running stagingは自分のstampと照合後に扱い、Completedはoutputの有無/sizeを確認して欠損を再実行扱いにしない。
+- batchの公開/回復テストは各fault point、既存file no-overwrite、staging置換、出力先切断、冪等回復、InputIdentityの変更/移動、前バージョンDB互換を静的に確認。実行はしていない。
+
+### 2回目: FFI resource ceiling・input consistency・failure ownership
+
+- RES-P2-019候補: sys::read_string_rcは64KiB bufferでnative callbackを呼び、返却lenが容量以上ならbuffer.resize(len + 1, 0)で返却値どおりに拡張する。lenはi32非負値で最大約2GiBを指定できる。明示上限が無く、Voiceprint DB list/get/path、Engine init warnings/export、Library options_dump等のnative string/JSON出力が巨大または破損した長さを返すと、巨大確保によるOOM/allocator abortを誘発し得る。初回buffer長のほか、拡張後のbuffer.len()をi32へcastするためi32::MAXを超えた次回呼び出しの長さ表現も安全でない。既存のMAX_NATIVE_TEXT_BYTES=1MiBはeventのC-string copyにしか使われていない。戻り値長を割当て前に検証するhard capと、上限超過エラーが必要。
+- Voiceprint DB listにはprofile数上限をRust側で課していないが、native storeがデータ正本であるため、まずは応答バイト数のhard capを設けるべき。適正capは正規のprofile件数/JSON payloadサイズを測って決める。単に1MiBに固定すると正当な大規模storeを拒む可能性があるため、event string capとは別のvoiceprint JSON capを設ける設計が望ましい。
+- RES-P2-020候補: Batch::runはjob.input.check()→batch::file_sha256(input)→DBのcontent_sha256照合/初回記録の順で入力を検査する。その後AudioTrack::open(path)で形式/framesを調べるが、AudioTrackはreader handleを保持せずAudioSource pathを保持する。実際にPCMを供給するfeeding::supply_fileは後で改めてaudio::open_source(source)を呼ぶ。ゆえにSHA-256を検証した実体と、認識が実際に読むファイル実体が同じopen handle/snapshotへbindされていない。
+- Counterexample: batch runnerがfull SHAを確定した直後からdecoder readerをopenするまでに、別プロセスや同期クライアントが同じpathのファイルを置換/更新すると、Job DBには検証済み側のSHAが残る一方、ASRは差し替え後の音声を読む。feed中の同一pathへのin-place writeでも、readerが固定snapshotを保証しない限り後半データの不整合が起こり得る。再試行時のhash guardは次回開始前の検出であり、このrun中に読んだデータとの一致は保証しない。
+- 入力同一性の既存処理（stat/fingerprint/full SHA）は、hash実行時点でのファイル内容検証として正しい。問題は検証後の再openと長時間stream readの間、同じimmutable inputを保証しないこと。検証済みのhandle/snapshotからdecodeする、またはprivate immutable staging copyをhashして同じcopyをfeedするなど、検査と使用対象の結合が必要。
+- Batch DBのtransaction/SQLite durability、publish/recover output no-overwrite、file stamp、symlink metadataの検証は本件の入力TOCTOUとは別の境界で適切に実装されている。出力側のrobustnessを理由に今回の入力raceを誤検出としない。
+- Library::configはzeroed MaybeUninitを確保してからnative asr_config_init_sizedを呼び、戻り値を捨ててassume_initする。zeroedにより即座の未初期化メモリUBは防いでいるが、native init failureを検出できず、既定値が設定されないall-zero configでengine createまで進む可能性がある。docs/asr-integration-assessment.mdはsuccess時にstruct size（positive）を返すとし、tools/poc/asr-hostはrc > 0をassertしている。失敗コードを伝搬すべき候補としてRES-P3-064に分類。
+- Eventのf64値をcopy_from時に一括sanitizeしていない点も追跡。timestampはCore to_sampleでnonfinite/negative/clamp処理し、lost_head_secは閾値比較で異常値が直接index/alloc sizeに使われない。今回の確認範囲からデータ破壊・panicにつながる新たなcounterexampleは確定せず、P2/P3に登録しない。
+- read_string_rcの現在のsys unit testsはABIサイズ/offset中心であり、native length上限超過やi32最大値近傍を検証していない。Voiceprint parse unit testsはJSON schemaの型/値異常を確認するが、native関数の巨大返却長はカバーしない。native integration testsはASR_LIB/ASR_ROOT/ASR_AUDIOが必要なignored testが中心。今回のテスト実行なし。
+
+### 3回目: Counterexample・cross-layer verification・false-positive review
+
+- RES-P2-019を登録。crates/asr-adapter/src/sys.rs::read_string_rc。Native returned lengthが最大i32近傍まで増大できるのにbuffer expansionにhard capが無く、最大約2GiB allocation/次callでのi32 length cast overflowが起こり得る。呼び出し先はVoiceprint JSON/list/detail/path、options dump、engine export/init warnings等。データ形式が壊れている場合や巨大store outputでprocess OOM/abortにつながる。正当payload sizeを考慮した上限を割当て前に検証し、上限超過をAsrErrorにする。現状の1MiB native text capが他APIに適用されているため、一貫性の欠落も確認。
+- RES-P2-020を登録。crates/app-core/src/batch.rs::run、crates/app-core/src/recognition.rs::AudioTrack::open/open_source、crates/app-core/src/feeding.rs::supply_file。Batchの入力SHA-256検証対象と後刻のdecoder readが同じhandle/snapshotに束縛されていない。ハッシュ確認後のpath置換/変更でJob DBに記録したSHAと実際に認識した音声が不一致になり得る。入力の不変snapshot/verified handleを通してhashとdecodeを一貫させる。
+- RES-P3-064を登録。crates/asr-adapter/src/library.rs::Library::config。asr_config_init_sizedのpositive success size / nonpositive failure returnを検査せず、zero-initialized configをそのままnative engineへ渡す。異常native libraryの時にdefault config適用失敗を隠し、engine createの二次エラー/不正設定にする可能性。failure returnをAsrError::Create/Callへ変換する。
+- Native return numeric fields、profile/sample parse、AudioShape size checks、DB state corruption, retry/recover flowを再反証し、3指摘以外に新しいP0/P1/P2は確定しなかった。P3はRES-P3-064のみ。
+- Tests were inspected statically only. Native/library/SQLite integration and fault-injection tests were not executed.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Native ABI | struct sizes/offsets/function presence/version checksを確認 | Windows配布DLL ABI smoke and failure injection |
+| FFI text memory | C-string 1MiB cap/event char capを確認 | RES-P2-019 native out-buffer length cap |
+| Voiceprint store | Send/Drop/locking/status/list/get/enroll/backup-related calls and JSON validationを確認 | real encrypted DB corruption/large profile store integration |
+| Engine options/config | live/offline preset, delimiter validation and defaultsを確認 | RES-P3-064 config init failure handling |
+| SQLite Job DB | WAL/FULL/transaction/schema extension/invalid row isolationを確認 | multi-process writer/process-kill SQLite stress |
+| Input identity | stat/file-id/fingerprint/full SHA/relocation checksを確認 | RES-P2-020 hash-to-decoder immutable input binding |
+| Recovery/publication | staging ownership, SHA, idempotence, no-overwrite crash recoveryを確認 | real power-loss/network-share fault injection |
+| Tests | adapter voiceprint + batch publish/recover tests statically reviewed | cargo test/native library execution |
+
+**結論:** ASR Adapter残り7モジュールとBatch残り4モジュールを3passで静的Deep Review。新規P2としてRES-P2-019（native returned string lengthによる無制限allocation）とRES-P2-020（Batch input hashと実際のdecoder read間のTOCTOU）、P3としてRES-P3-064（native config init return未検証）を登録。既存のVoiceprint locking/JSON validation、SQLite durability、Batch publish/recoveryは今回範囲で新規P0/P1を確認せず。テスト/native integration未実行。コード修正なし。mainへのマージなし。次段階はFrontend app純粋ロジック/hooks/componentsを領域単位で進め、CSS/contract-ts/Tauri commands/build/release scriptsを網羅する。
