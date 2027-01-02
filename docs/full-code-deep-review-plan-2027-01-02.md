@@ -2776,3 +2776,73 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Security/config | two-window capability/CSP/local resource bundling/Linux render overrideを確認 | built artifact CSP/permissions verification |
 
 **結論:** Tauri peripheral runtime/window/filesystem supportの14ファイルを3passで静的Deep Review。新規P0/P1/P2なし。RES-P3-056を登録し、RES-P3-016/034の適用範囲をTauri about/exportへ拡大。テスト/実機検証なし。コード修正・mainへのマージなし。Tauri lib.rs/IPC registrationとfrontendは次段階でレビュー継続。
+
+
+## Stage 1 追加バッチ39: Tauri lib.rs・IPC command registry・Core/ASR startup and shutdown bridge（2027-01-02）
+
+### 対象と取得範囲
+
+以下を全範囲取得し、command registration、frontend Backend contract、startup/teardown、Core/Engine/Audio ownership、path/file access境界を照合した。
+
+- apps/desktop/src-tauri/src/lib.rs（1130行）
+- apps/desktop/src/backend/Backend.ts（177行）
+- apps/desktop/src/backend/tauriBackend.ts（250行）
+- apps/desktop/src/app/AppShell.tsx（1851行、IPC call sites/import/export/save routingの該当範囲）
+- apps/desktop/src/app/exportCommands.ts（159行）
+- apps/desktop/src/app/importFlow.ts（67行）
+
+実native ASR/OS/WebView/file dialogは未使用。静的レビューのみ。
+
+### 1回目: IPC contract・startup dependencies・command registry
+
+- Core event/stream channels are separate. subscribe_events uses subscribe_posted and receives ordered initial snapshot; non-JSON channel errors remove subscription. JSON serialization errors are logged and only that event is skipped, with later patch revision mismatch requiring frontend snapshot resync.
+- execute_command uses spawn_blocking so Core synchronous commands do not occupy Tauri async runtime. Rejection logging extracts only the enum variant, never user text/path arguments.
+- Tauri handler registry includes Backend surface: contract_version, execute_command, event/stream subscribe/unsubscribe, choose_paths, path_exists, directory_writable, import_temp_dir, write_export_file, app_info/read_notice, recorder/frame/taskbar/notify/close guard, hung-page page_alive/close ack, launch files, alarm and documents dir. Frontend tauriBackend invocations were cross-checked against the handler list.
+- load_asr requires paired SHERPA_EMBED_ASR_LIB and SHERPA_EMBED_ASR_ROOT overrides, otherwise searches executable-adjacent portable asr and resource-dir asr. Library::load and bundle_check reject missing model bundles before engine creation.
+- LiveEngines reuses sysinfo sampler (3s refresh), uses EngineTurn + one-second silence warmup for live ASR, offline preset/no warmup for batch, and explicitly configures normalization/correction/dictionary/diarization/language/input mode before option serialization validation.
+- Core prepares on its own worker; audio player and ASR loading run in scoped threads while UI main thread creates WebView. Missing ASR selects demo Core but keeps editing/import/recording/playback services available.
+- RunEvent::Exit explicitly calls CoreHandle.shutdown because Tauri managed state Drop isn't relied on. During HungPage replacement, ExitRequested is cancelled while page.reopening.
+- Frontend callsite confirmation: AppShell.placeFor calls directoryWritable on the source folder before default project save path; if false, it uses tempDir and SaveAs to a new VDoc at that returned directory. Both file probe and temp fallback are in the production import-to-SaveAs path.
+
+### 2回目: filesystem trust boundary・concurrency・ownership
+
+- **RES-P2-016**: lib.rs::directory_writable builds a predictable hidden probe filename from process ID and calls File::create, which truncates existing files and follows symlinks. If that exact file exists, it is truncated then removed; if it is a symlink, its target is truncated and the link removed. Frontend calls this during media import to test source folder writability. A pre-existing .desktop-asr-write-probe-PID file can be silently destroyed, and a symlink target can be truncated. Use create_new with an unpredictable name, reject existing entries via symlink_metadata and delete only the file created by this call. Static code path confirmed, no reproduction run.
+- **RES-P2-017**: lib.rs::import_temp_dir returns one predictable directory under std::env::temp_dir()/desktop-asr, calls create_dir_all and ignores errors, and doesn't verify owner/private permissions or reject symlinks. On Linux with default TMPDIR this is under shared /tmp; directory inherits umask (commonly 0755) and imported VDoc is saved there. Typical 0644 file mode can make transcript/audio readable to other local users; a pre-existing symlink/path may redirect fallback saves. Use per-user unpredictable directory with private ACL/mode, verify no-follow ownership, and propagate create failure. Environment-dependent, but production fallback path reaches it.
+- ExportGrants only grants generic transcript/history export; write_export_file consumes one-use grant before atomic same-parent temp/rename. Settings/key-binding JSON pickers are separate workflows and don't use this raw-byte command in inspected AppShell routing.
+- directoryWritable's probe is the only Tauri function creating a writability test file in user-selected source folder; other path existence checks are read-only.
+- Voiceprint store opens only when native sealing is available; plaintext fallback is prohibited. LibrarySealer shares Library/user directory and DB backup receives sealer only when seal_available.
+- Engine creation waits for startup page handshake while UI is being shown; player open runs concurrently with ASR load.
+- directory_writable ignores remove_file failure, so probe can remain if cleanup fails. Included in RES-P2-016.
+- import_temp_dir ignores create_dir_all failure and returns path anyway; later SaveAs fails, included in RES-P2-017.
+- No further P1 confirmed.
+
+### 3回目: Counterexample・callsite validation・failure path
+
+- For RES-P2-016, PID is not a collision-resistant nonce. A normal pre-existing hidden file with current PID is sufficient for File::create to truncate it before directory_writable returns true and remove_file deletes it. Unix symlink target truncation is an additional local case.
+- For RES-P2-017, AppShell.acceptMedia tests source parent; for unwritable source resolveImportFolder chooses Backend.tempDir; single import sets importSavePath to that folder plus suggested VDoc name; runImport runs ImportAudio, metadata update and SaveAs to the fallback path before StartRecognition. This is persisted project data, not scratch-only data. Shared /tmp is the confidentiality concern, although custom TMPDIR may be per-user.
+- Generic file export grants bind canonical parent and selected path. Settings/KeyBindings path kinds aren't routed to write_export_file by inspected exportCommands; project SaveAs uses Core ProjectState path/lock checks. No missing-grant issue assigned.
+- path_exists follows symlink for a non-destructive overwrite prompt only; actual Core SaveAs performs FileStamp/lock/target policy.
+- choose_paths calls blocking dialog APIs in an async command. This may block a Tauri runtime worker, but calls are user-driven and no main-thread deadlock was established; performance needs runtime measurement, not P2.
+- import_temp_dir is predictable/shared under Linux default /tmp and has no private ACL/no-follow guard. RES-P2-017 maintained.
+- Paired ASR environment override semantics and Core shutdown/Exit ordering match the documented startup/teardown contract.
+- 3回目の反証で新規P0/P1なし。RES-P2-016/017を登録。
+
+### 追加指摘
+
+- **RES-P2-016**: apps/desktop/src-tauri/src/lib.rs::directory_writable。PID-based probe uses File::create (truncate/follow symlink) and then removes it. AppShell invokes it on source folders before import/default SaveAs. Existing hidden file can be destroyed, symlink target can be truncated. create_new + unpredictable nonce + no-follow check required.
+- **RES-P2-017**: apps/desktop/src-tauri/src/lib.rs::import_temp_dir。Predictable shared OS temp directory is used as persistent fallback SaveAs destination without private permissions, owner/no-follow validation or create error propagation. On Linux default /tmp and common umask, VDoc/audio may be readable by other local users. Per-user unique private directory and owner/ACL verification required.
+- **RES-P3-056** from Stage 38 remains for alarm::set_alarm checked SystemTime range.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| IPC registry | Backend invokes vs Tauri generate_handlerを照合 | runtime invoke smoke test |
+| Event channels | initial snapshot/order/stream/error behaviorを確認 | reconnect/runtime verification |
+| Startup/ASR | model location/bundle/warmup/config/fallbackを確認 | native DLL/model integration |
+| Service ownership | Player/Microphone/VoiceprintStore/Sealer/Library lifetimeを確認 | Windows/macOS native fault |
+| Filesystem commands | path grants/export/writability probe/import fallback/launchを確認 | RES-P2-016/017 remediation tests |
+| Shutdown | single instance/hung page reopen/RunEvent::Exit Core.shutdownを確認 | GUI hang and process exit on OS |
+| Platform/config | plugin/capability/CSP/portable dirs/Linux renderingを確認 | packaged artifact verification |
+
+**結論:** Tauri lib.rs・IPC registry/Frontend bridge・Core startup/shutdownの6ファイル範囲を3passで静的Deep Review。新規P2はRES-P2-016/017。RES-P3-056はStage 38既出として継続。テスト/native/OS実機なし。コード修正・mainへのマージなし。次段階はfrontend全域・Tauri command consumer・CSS/UX/state contracts。
