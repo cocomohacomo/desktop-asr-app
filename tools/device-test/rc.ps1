@@ -10,7 +10,7 @@ try {
     Say "取り込み $Get"; if (Test-Path dist) { throw 'dist が既にある' }
     $ErrorActionPreference = 'Continue'; gh run download $Get -R cocomohacomo/desktop-asr-app -n desktop-asr-windows-x64 -D dist 2>&1 | Out-Null; if ($LASTEXITCODE) { throw 'ダウンロードに失敗' }; $ErrorActionPreference = 'Stop'
     $sums = Get-ChildItem dist -Recurse -Filter SHA256SUMS.txt | Select-Object -First 1
-    foreach ($l in Get-Content $sums.FullName) { $h, $n = $l -split '\s+\*?', 2; $f = Get-ChildItem dist -Recurse -File | Where-Object Name -eq $n.Trim() | Select-Object -First 1; $g = (Get-FileHash $f.FullName).Hash; if ($g -ne $h) { throw "SHA-256 が違う $n" }; Say "照合 OK $n $h $($f.Length)" }
+    foreach ($l in Get-Content $sums.FullName) { $h, $n = $l -split '\s+\*?', 2; $f = Get-ChildItem dist -Recurse -File | Where-Object Name -eq ($n.Trim() -replace '^.*/') | Select-Object -First 1; $g = (Get-FileHash $f.FullName).Hash; if ($g -ne $h) { throw "SHA-256 が違う $n" }; Say "照合 OK $n $h $($f.Length)" }
     Expand-Archive (Get-ChildItem dist -Recurse -Filter *portable.zip)[0].FullName app; Say "展開 完了"
   }
   if ($Run) {
