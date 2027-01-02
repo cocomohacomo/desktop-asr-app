@@ -2276,3 +2276,70 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test reliability | timeouts/temporary state/OS cfg/fake cryptographyを確認 | RES-P3-044 absolute deadline化 |
 
 **結論:** App Coreの5 integration test filesを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness候補RES-P3-044を登録。テスト実行・CI確認なし。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ32: History・live ASR・long recording・new chunk・notice IPC tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下5ファイルを全範囲取得し、fixture、test doubles、environment contract、event ordering、timeout、cleanup、assertionを確認した。
+
+- crates/app-core/tests/history.rs（474行）
+- crates/app-core/tests/live_asr.rs（896行）
+- crates/app-core/tests/long_recording.rs（271行）
+- crates/app-core/tests/new_chunk.rs（808行）
+- crates/app-core/tests/notice_labels.rs（408行）
+
+関連するProject revision/backup, Actor recording/ASR, LiveEngine/MeetingSource/feeding, AudioTrack, domain recognition/structure, TextStage/speaker, noticeLabels.ts/Notice IPC fixtureと照合した。3passすべて静的レビューであり、テスト・実ASRモデル・実機録音は未実行。
+
+### 1回目: Behavior coverage・range/timeline・fixture assumptions
+
+- History testsはProject saveごとのrevision parent graph、revision restore後の分岐、autosave interval validation/due/locked state、Actor backup generation/unchanged skip/restore、新規project first backup on shutdown、pending save markerによるtemp VDoc leftover scan/inspect/recover/discardを確認。
+- Live ASR integration testsは実ASR library/modelを環境変数でロードし、imported file→Final commit、別channel simultaneous finals→document time ordering/overlap、短いrangeのinput_mode fallback、opposite-phase stereo mixing、live recording/partials toggle、settings/hotword/dictionary/English rebuild、real sealer DB backup、real batch engine reuse、meeting mic/PC echo suppression/re-recognitionを確認。全項目がignoreであり、既定test runでは実行されない。
+- Long recording testは16kHz stereoを9h30m相当（4GB超の保存データ）生成するIgnored scenario。record→stop→crash recovery→SaveAs→reopen→全音声recognition feed→SaveAs copy→WAV export後に先頭/4GB境界近傍/末尾のsamplesとframesを比較する。
+- New chunk testsは空白範囲へのCreateChunk、ASR範囲clamp/前後context、manual text edited flag、500ms minimum、SplitAtのalignment/nearest time、speaker check、recut/clear、外側text preserve、cross-channel overlap/early-late char times、paragraph preservationを多数fixtureで検証する。
+- Notice labels testはsyn ASTでproduction Rust/Tauri sourceにあるliteral Notice codeを抽出し、noticeLabels.tsのtitle網羅性と、serde serialized Notice IPC fixture（unknown code/empty body/HTML-like body/duplicate/order）を比較する。
+- このpassで新規production P0/P1 audio/text/recovery contract欠陥は確定しなかった。
+
+### 2回目: Resource・timing・environment dependency・cleanup
+
+- LiveEngine testsは一件ごとにreal library/modelをspawnし、ASR_AUDIO等の外部fileを読む。ignoredを外してCIへ無条件投入すると、model assets/license/OS native library無しでは開始不能。現在のignore/environment guardは目的に整合する。
+- short_range_uses_the_known_input_mode は最初に20秒のaudio readを要求し、その後にseconds * 16,000 * channelsでsamples sliceする。ASR_AUDIO_MULTIが20秒に満たない場合、明示的な長さassertではなくslice panicとなる。test input contractを明示的に検証する改善候補。
+- live_asr.rs::record_live は実時間Paced sourceを録音し、recording_dirにprocess ID + SystemTime Debug表記の一時directoryを割り当てる。終了後にdirをremove_dir_allせず、再実行時も異なるtime suffixで作るためrecording journal/part file等の残留・temp audio data蓄積の可能性。**RES-P3-045** としてcleanup漏れを登録。
+- record_liveのevent loopは100ms receive timeout時のみ60秒経過を検査する。Partial/Status等のeventが絶えず届く場合、絶対時間上限が適用されない。live ASRの他loopやlong_recording App::waitは1イベントごと60/300秒待つため同様に総時間上限を持たない。既存RES-P3-044のabsolute deadline timeout patternの関連ケースとして追記対象。
+- history.rs::wait_for は10秒、live_asr.rsのreal integration event waitは60秒/90秒、long_recording.rs::waitは300秒のrecv_timeoutを使うが、いずれもnon-matching eventでtimeoutがresetされる。
+- long_recording.rsは18GB前後のdisk spaceを要求し、Ignored指定・test docsにrelease runを明示。失敗時cleanupは関数末尾のみなので、panic時は大容量temp directoryが残る可能性がある。**RES-P3-046** としてfailure-safe cleanup candidateを登録。
+- meeting_recording_writes_each_voice_once はASR_AUDIO_MEETINGを一旦Vec全量へ読み、その後MeetingMicがcloneして再度Vec所有する。会議録音全体をメモリ上に保持するテスト専用pathで、実MeetingSourceのstreaming memory特性を測るtestではない。Scopeの誤読防止として記録。
+- settings_reach_the_real_engine はdata dirを最後に削除するが、temp_dir直下のlive-settings-PID.vdoc file自体はremoveしていない。再実行時同一PID pathを上書きする可能性はあるが、single test processの一時artifact残留としてP3整理候補に留め、別IDは発行しない。
+- Notice scannerのAST walkはCoreEvent::Notice struct、notice(...) call、NoticeLevelを含むtuple、vec!内部を認識する。任意macro展開、動的コード文字列、runtime-generated notice codeは静的ASTだけでは拾えない。現在のproduction literal constructor usageに合わせたscannerと判断。動的codeはUI fallbackへ流れるため重大欠陥とはしない。
+- このpassでproduction P1/P2なし。
+
+### 3回目: Counterexample・cross-channel/range boundary・test false positive
+
+- New chunk fixturesはrecognized char timesが範囲外にずれる実機値、speech startよりchar timeが早い値、隣channelの次発話の先頭重複、partial text normalization/paragraph移動を含み、re-cut後の前後text/range exactnessを検査。半端な範囲に長さ0のSegmentを残さないassertもある。
+- short_range_uses_the_known_input_mode の20秒sliceはinput file duration前提を満たす環境なら安全だが、一般的な短いmulti-channel audioを渡した時のpanicはコード上成立する。テスト専用の環境契約欠落としてP3に留める。
+- record_liveのtemp directoryはloop成功時にもcleanupが無い。recording journal/owner markerの保存先として使われるため、source text/PCMの一部がtempへ残る可能性がある。通常OS temp cleanupに任せるのではなくDrop guard/explicit removeが望ましい。RES-P3-045維持。
+- long_recordingはtest全体にignoreが付き、4GB境界を含むlarge file scenarioの実行責任を手動/専用環境へ限定。check_audioはFileAudioのread_atで四地点を照合し、expected sampleをusizeへ変換しても64bit runnerのFRAMES以内。32bit環境では4GB近傍sample offsetをusizeへ変換できないため、実行可能なrunnerは64bitに限定する必要がある。コメント/ignored commandにplatform restrictionが明記されていない点を **RES-P3-047** として記録。
+- Notice scanner testはtest-only itemの除外後もproduction-after-test itemを検出するtest fixtureを持つ。cfg(test) test moduleのcodeが本番Notice一覧へ混入しない。一方、ASTが把握できないdynamic codeは意図的に範囲外。
+- history.rs/live_asr.rs/long_recording.rs per-event timeout resetはイベントが継続する場合にabsolute deadlineを超過し得る。RES-P3-044に関連テスト群を追記し、新規IDは重複発行しない。
+- 3回目の反証で新規production P0/P1/P2なし。RES-P3-045/046/047を登録。
+
+### 追加指摘
+
+- **RES-P3-045**: crates/app-core/tests/live_asr.rs::record_live。real recording integration helperが作成するrecording_dirを成功後に削除しない。録音journal/part/temp audio dataがtempへ残り、繰り返し実行で蓄積し得る。Drop cleanup guardが必要。
+- **RES-P3-046**: crates/app-core/tests/long_recording.rs::recording_over_4gb_survives_recovery_save_reopen_and_export。大容量temp directory削除がtest正常終了末尾だけにあり、panic/failure時に最大約18GBのデータを残し得る。RAII cleanupが望ましい。
+- **RES-P3-047**: crates/app-core/tests/long_recording.rs。4GB境界sample checkでu64 offsetをusizeへ変換するため、32bit runnerではrepresentabilityが保証されない。64bit-only test gating/documentationが必要。
+- **RES-P3-044**: absolute deadlineを持たないper-event wait helperの対象にhistory/live-ASR/long-recording testsを追加。non-matching eventsが継続する場合のtest hang risk。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Revision history | save parent/restore branch/autobackup/leftover recoveryを確認 | test run・backup FS crash |
+| Real ASR | import/multichannel/input mode/phase/partials/settings/batch/meeting flowsを確認 | ASR library/model実機 |
+| Long recording | 4GB+ recovery/save/reopen/recognition/export/read_at testを確認 | 18GB stress未実行・64bit runner |
+| New chunk | range/recut/clear/speaker/paragraph/channel overlap casesを確認 | randomized/property test実行 |
+| Notice UI contract | Rust/Tauri literal code scanner + TS labels + serde fixtureを確認 | runtime-generated Notice coverage |
+| Test cleanup/timing | ignored/resource/environment/timeout pathsを確認 | RES-P3-044〜047のtest reliability cleanup |
+
+**結論:** History/live ASR/long recording/new chunk/notice IPC testの5ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness/cleanup候補RES-P3-045〜047を登録し、RES-P3-044の適用範囲を拡大。実ASR/4GB stress/tests未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
