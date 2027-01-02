@@ -1050,3 +1050,75 @@ contract/src/bin/export-ts.rs、contract tests、store testsはコードとし�
 | Test support | domain/editing/contract/store test codeを確認 | tests未実行・fuzz/property未実行 |
 
 **結論:** Contract/Store/Domain・Editing test supportの17ファイルについて、wire/DB契約、メモリ/transaction/test設計、malformed input/error/反証の3passを実施。新規P0/P1/P2なし。RES-P3-014を登録。テスト/benchmark/TS生成比較は未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ10: App Core settings・backup・lock・batch・import（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下10ファイルを全範囲取得して確認した。settings.rs、lock.rs、db_backup.rs、batch.rs、audio_cache.rsは行範囲指定で分割取得し、実装とtest moduleを照合した。
+
+- crates/app-core/src/audio_cache.rs
+- crates/app-core/src/backup.rs
+- crates/app-core/src/batch.rs
+- crates/app-core/src/child_process.rs
+- crates/app-core/src/db_backup.rs
+- crates/app-core/src/import_check.rs
+- crates/app-core/src/lock.rs
+- crates/app-core/src/project_metadata.rs
+- crates/app-core/src/settings.rs
+- crates/app-core/src/settings_file.rs
+
+child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確認した。テスト実行、実機OSのlock semantics、電源断試験、長時間batch/native hang再現は未実施。
+
+### 1回目: state・data integrity・filesystem trust boundary
+- AudioCacheは同一directoryのin-process gate + stable cross-process file lockを使い、quota/prune/copyを直列化。cache filenameはSHA-256+extension、再利用時はsame sizeだけでなくhash照合。copyは1MiB bounded buffer、temp file、sync、hash verification後rename。cancel時はtempを削除し、MAX_CACHE_BYTES=2GiBを超えるcacheを拒否。
+- BackupStateはautosave/backupの起点・running/manual flag・project dirty/path/trimを分離。backup restoreは既知backup ID、project switch guard、target pathを確認。leftoverは起動時検査と利用者の明示回収/削除。
+- Batch jobはinput identity、全体SHA-256、stop flag、engine readiness、realtime governor、per-job Core、staging、publish/recoverの順。Publishing stateではrecognitionを繰り返さずresumeを試み、Lost時だけ再認識へ戻す。進捗DB更新は1秒周期、stop pollは100ms。
+- Shared project lockはcreate_newで所有権を確保し、host/user/PID/process-start/instanceを記録。読めない/他host/生存中/生死不明はfail closed。stale lock takeoverはstable OS guard + claim + observed bytes再照合で直列化。claimはpendingへwrite+sync後hard_linkで公開し、crash windowをtestする。
+- App DB backupはSQLite VACUUM INTO、integrity/schema/summary検査、seal→unseal→size/SHA照合、manifest公開の順。manifestとsealed fileの両方がある世代だけlistに出す。create/extract/replace/pruneはOS operation lockで直列化し、世代上限7。
+- Restoreはintentを先にsyncし、DB sidecarを先に動かし本体を最後にrename。失敗時はrollback、process kill時はstartup recoveryで旧/新DBのどちらかへ収束。sidecar collisionは全体をpreflightしてから移動。
+- Settings importは16MiB上限、format/version、hotword/backup interval、辞書名/term validationを先に確認し、Store::importのsingle transaction後にmemory stateを更新。UI displayはobjectのみ受ける。
+- Project metadata trimはrecorded_at/end_atをISO風日時として解析して切り取り秒を加減する。custom fields/extraを保ち、title/metadataをvdoc validatorへ通す。
+- このpassで新規P0/P1のlock race・backup transaction破損は確定しなかった。
+
+### 2回目: concurrency・memory・performance・recovery
+- AudioCacheは同一directoryの複数instance間でもArc<Mutex> registryでgate共有し、OS file lockを併用。hash/copyは固定長buffer。全cache fileをquota計算するため、cacheが多数ある場合のdirectory scanはO(file count)だが、MAX_CACHE_BYTESが上限。SHA-256再確認コストは前回レビュー候補と同じく測定待ちであり、P2再登録しない。
+- Batch EngineCacheは設定一致時だけrecognizerを再利用し、RouteをJobごとに付け替え、new_sessionで古いsessionを分離。設定変更時は古いengineをdiscardしてから新engineを作るため、model二重保持を避ける。stop時cancel、終了後feeder join、正常完了かつ次Jobありの場合だけcache keep。
+- **RES-P3-017**: batch recognizeはFed::Finished受信後にfeeder.join()を無期限に待つ。stop時はrecognizer.cancel()をpoll loopから繰り返すため通常は解除される設計だが、native feed/finishがcancelで戻らない場合はJob threadが永久待機し、engine release/次Job処理も進まない可能性。native cancellation guaranteeとtimeout/reaper policyを故障注入で確認する。
+- Lock claim guardはstable inodeで、OSがprocess crash時に解放。claim ownerのPID/start identityを照合し、経過時間だけでlive ownerを消さない。Linux /proc statのfield 22、Windows start ticks、macOS ps lstartを使う。legacy lockはprocessStart無しでもPID生存中なら安全側でactive。
+- DB backup createはDBを一度Vecへ読み、seal、Vecをdropしてからunseal verificationするため、seal/unsealの同時二重bufferを避ける。全DBを一括VecにするためDBサイズに比例したpeak memoryは残るが、現行storeの辞書件数/語数制限と実DB規模を測定せずP2には昇格しない。
+- DB backup testsはoperation lock競合、stale claim、crash point、restore/rollback/parent sync failure、WAL/SHM sidecar、multiprocess backup/restore/pruneを広く網羅するコードを確認。実行PASSではない。
+- Settings stateはengine/dictionary/hotword versionを分け、hotword applyの古いversion結果を捨てる。辞書JSONはengine config生成時に作り、dictionary_versionで再生成を制御。設定値の上限はhotword 200、各word 64 chars、辞書側制約はStoreに委譲。
+- settings read pathの一部はsetting/query errorを.ok().flatten().unwrap_or_default()で既定値扱いする。壊れたJSON shapeを既定値へ落とす仕様とSQL I/O errorの区別が曖昧なため、storage warningが漏れないかは候補。DB read fault injectionがなく、現時点でP2へは昇格しない。
+- 性能/peak RSS/大量辞書/長時間cache prune/long-running batchは未計測。
+
+### 3回目: path validation・date/time・I/O error・反証
+- **RES-P2-004**: crates/app-core/src/db_backup.rs::finish_interrupted_restore はrestore-intent.jsonからdb/aside/restoredのPathBufをdeserializeした後、backup directory内への所属や期待されるpath関係を検証せずにis_file/rename/move_dbへ渡す。通常はreplace()がdbを実アプリDB、aside/restoredをbackup dir内に作るが、intent fileが壊れた/改変された有効JSONであれば、asideを任意の既存ファイル、dbを任意の不存在パスとして復元時にrenameさせる可能性がある。復元処理はDBを開く前のstartup pathで実行されるため、信頼できないintent pathを使った意図しないファイル移動・データ所在喪失の境界。dbはアプリDBとして許可されたroot/expected filename、aside/restoredはbackup dir配下の正規化済み専用prefix/nameに限定し、拒否時はintentを保持して何も動かさない必要。local data tampering/corruptionが前提で、外部remote exploitではないがdata-loss riskとしてP2登録。malformed-intent fixture未実施。
+- **RES-P3-015**: crates/app-core/src/project_metadata.rs::delayed はdayを1..=31だけで検証し、月ごとの日数/閏年を検証しない。例: 2026-02-31T12:00を受理し、days_from_civilで別月の日付へ正規化してしまう。trim後のrecorded_at/end_atが誤った日付になる。日付の実在性を確認する境界テストが必要。
+- **RES-P3-016**: crates/app-core/src/settings_file.rs::read_versioned はmetadata(path).len()で16MiBを確認後にstd::fs::readする。検査とreadの間に同じファイルが差し替え/拡大されると、上限を超えるbytesを無制限readするTOCTOUが残る。File::take(MAX_FILE_BYTES+1)等で実readを制限する必要。ローカル同時書換えが必要で通常到達性は低い。
+- **RES-P3-017**: crates/app-core/src/batch.rs::recognize のfeeder.join()はtimeoutなし。cancelがnative feedを確実に解除する契約か確認し、解除不能時にJob threadを保持し続けない仕組みを検討。
+- **RES-P3-018**: crates/app-core/src/settings.rs::Settings::use_store / refresh_dictionaries / engine_dictionary は複数のStore read errorを.ok()/unwrap_or_default()/skipで吸収する。破損JSON shapeをdefaultにするsetting()仕様とは別に、SQL I/O/DB corruptionの読み取り失敗まで静かに既定値/空辞書に見せる可能性。storage_problem/noticeへの伝播を確認する。現時点ではP3確認候補。
+- Restore intentのdb/aside/restoredを正規化したpathで比較する実装は未確認。intent fileが存在しない/壊れている場合はエラーで保持するが、有効JSONのpath内容は未検証。RES-P2-004を反証後も維持。
+- Lockのstale takeoverはclaim guard下でobserved bytesを再読込し、owner_process_alive==Some(false)を再確認してからremove。並行contenderのtest codeはthread/multiprocessでexactly one ownerを確認。競合の静的反証で追加欠陥は見つからない。
+- Project metadata日付の不正例はテスト未追加。設定file size TOCTOU、batch cancel hang、Store read errorは故障注入未実施。
+- 3回目の反証で新規P0/P1なし。RES-P2-004を登録し、RES-P3-015〜018を登録/確認候補化。
+
+### 追加指摘
+- **RES-P2-004**: crates/app-core/src/db_backup.rs::finish_interrupted_restore。restore-intent.json内のdb/aside/restored pathを信頼してrenameする前にroot/prefix/path relationshipを検証しない。改変/破損した有効JSONで任意のファイル移動・データ所在喪失につながり得る。確度: probable / malformed intent fixture and allowed-path contract required.
+- **RES-P3-015**: crates/app-core/src/project_metadata.rs::delayed。日付が月内に存在するか/閏年かを検証しない。
+- **RES-P3-016**: crates/app-core/src/settings_file.rs::read_versioned。metadata size checkとstd::fs::readのTOCTOUで16MiB上限を実readで保証しない。
+- **RES-P3-017**: crates/app-core/src/batch.rs::recognize。feeder.joinにtimeoutなし。native cancel guaranteeを確認。
+- **RES-P3-018**: crates/app-core/src/settings.rs。Store read errorを既定値/空一覧へ吸収する経路があり、DB read failure通知が漏れる可能性。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Audio cache | quota/hash/temp/cancel/cross-instance lockを確認 | symlink/FS race・2GiB boundary・SHA cost benchmark |
+| Project backup | due/running/restore/leftover stateを確認 | actor callback stale generation・filesystem fault |
+| Batch worker | engine cache/route/governor/feeding/save/publishを確認 | native cancel hang・late callback stress・thread join timeout |
+| Shared project lock | process identity/claim/guard/stale takeover/releaseを確認 | NFS/SMB lock semantics・OS実機 |
+| App DB backup | seal/hash/manifest/prune/restore/WAL/intent recoveryを確認 | malformed intent path validation・large DB peak RSS |
+| Settings | validation/version/apply/project overrides/dictionary commandsを確認 | Store read I/O error propagation |
+| Import | audio probe/settings versioned import/size capを確認 | settings file read TOCTOU |
+| Metadata | ISO-like time trim/title/extra preservationを確認 | calendar date validity tests |
+
+**結論:** App Coreの10ファイルについて、state/filesystem integrity、concurrency/memory/recovery、path/date/error/反証の3passを実施。新規P1なし。RES-P2-004を登録し、RES-P3-015〜018を登録。テスト/benchmark/実機検証は未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
