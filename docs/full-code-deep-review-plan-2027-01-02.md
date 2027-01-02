@@ -6189,3 +6189,58 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでは未照合のapp hooksとcrate modulesを優先し、実装/テストの関連単位で分割する。
 
 **結論:** Batch93は5ファイル・585行を3-pass静的レビュー。新規findingなし。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 94: 辞書ライブラリ / 用語カテゴリ / 一括編集グリッドの3-passレビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/dictionaryLibrary.ts`（39行、blob `d3867b7c40c2f23bcb2da4a58a95aed26861a0a2`）
+- `apps/desktop/src/app/dictionaryLibrary.test.ts`（27行、blob `0f39ff0f36f2183824d096f839d4f209b1a166c2`）
+- `apps/desktop/src/app/dictionaryTerms.ts`（89行、blob `d83278aa93a4e40ffb7e423bf06b99b3d3c62b89`）
+- `apps/desktop/src/app/dictionaryTerms.test.ts`（100行、blob `65212c50cabe346ad84ea5c1d1aeb89c3a4aa233`）
+- `apps/desktop/src/app/dictionaryGrid.ts`（163行、blob `557c59475ee43ee0052f020bf2b7a454708e3989`）
+- `apps/desktop/src/app/dictionaryGrid.test.ts`（65行、blob `041873bc28ca2f49fe4b339534e7805a80a128e2`）
+- 合計6ファイル、483行。すべてbaseline refから取得し、既存の「### 対象」節に同一pathがないことを確認。新規unique pathは6件。
+- 関連契約の追跡として `dictionaryCsv.ts`、`limits.ts`、`dictionaryBulkSave.ts`、`DictionaryBulkGrid.tsx`、`DictionaryTermList.tsx`、`DictionaryDialogs.tsx`、`LibrariesScreen.tsx`、`crates/app-core/src/dictionary_csv.rs`、`crates/store/src/lib.rs` を参照。今回の新規coverageには加算しない。
+- Rust `store::check_text` は `chars().count()` でUnicode scalar value数を数え、辞書名を含むテキスト上限64を検証する。作成UIは `name.trim()` をCoreへ渡すことを呼出元で確認。
+
+### Pass 1: 制御フロー・データ変換・API契約
+- dictionaryLibrary: 辞書名の空/長さ/重複検査、exceptIdによる自己除外、共通辞書を除く一覧順selection、順序非依存のselection比較を追跡。LibrariesScreenではSet由来の選択とDB IDを比較し、ProjectDictionariesのID一覧と照合する。
+- dictionaryTerms: category抽出・日本語locale sort、用語/読み/別名/categoryの部分一致検索、none/category filter、draftからのtrim/null化とalias分割、複数termのcategory置換/rename、固定行高のvirtual visible rangeを確認。
+- dictionaryGrid: monotonic serial key、既存Termからの行変換と末尾空行、blank判定、alias split/dedup、複数セルpasteの行列拡張、行ごとのvalidation/duplicate検出、行からTermへの変換とboost保持、added/removed/changed差分計算を追跡。
+- 各テストが主要正常系（辞書名、選択順、カテゴリ検索/編集、virtual range、grid paste、重複・validation、boost保持、diff）を確認することを対応付けた。
+
+### Pass 2: Unicode / 境界値 / 整合性 / 計算量
+- **新規 RES-P3-105**: `dictionaryNameProblem` が辞書名長をJavaScript `trimmed.length`（UTF-16 code unit数）で判定する一方、Rust `store::check_text` は `chars().count()`（Unicode scalar value数）で64文字上限を判定する。BMP文字では一致するが、補助平面文字はJS lengthで2、Rust char countで1となる。例として絵文字33文字はJS length=66のためUIで拒否されるが、Core基準では33文字として受理可能。辞書名入力のUIがCoreより狭い範囲を拒否する契約不一致。現行テストはASCII `x` 65文字のみで、補助平面文字境界を覆わない。優先度P3（入力互換性/境界不一致）。コード修正・テスト追加は未実施。
+- dictionaryTerms.visibleRangeはrowHeightを除算するため0/負値/非有限値なら不正な範囲を返し得るが、実際の2呼出元（DictionaryTermList / DictionaryBulkGrid）は正の固定定数ROW_HEIGHT=36/34を渡す。外部入力で変更される契約は確認できず、現行呼出経路での欠陥とはしない。
+- sameSelectionは長さ一致＋Set membershipで比較するため、重複IDを含む任意配列では集合としての誤一致があり得る。ただし実際の呼出元はorderedSelection（Set由来）とDBの主キー/ProjectDictionaries由来のID列であり、ID重複を生成する経路は今回確認できなかった。重複入力を前提とした欠陥としては起票しない。
+- gridDiff/termsFromRowsはtermをMap keyとして扱うため重複termがあると差分/boost保持に曖昧さが出るが、rowProblemsが重複行を検出し、Coreのcheck_termsも重複termを拒否する。保存前validationを通る通常経路では整合する。
+- pasteIntoGridは入力行・列の既存indexを前提とする。呼出元は現在のセルindexとGRID_COLUMNSの値を渡し、通常のUIイベントから負の行/不正列を渡さない。巨大pasteのメモリ上限はこの関数内にはないが、入力元のCSVサイズ制限とは別経路であり、現時点で実害/仕様上限を確定できずfindingにしない。
+- dictionaryNameProblemのcase-insensitive重複検査はCoreの完全一致検査より厳しいが、UI側の重複拒否として一貫しており、データ破損や保存失敗を生じるものではない。
+- 新規findingはRES-P3-105のみ。P0/P1/P2なし。
+
+### Pass 3: cross-file / false-positive / regression / test coverage
+- LibrariesScreen → orderedSelection → SetProjectDictionariesの経路を確認。common辞書は選択対象から除外され、チェック済み追加辞書は一覧順で送られる。activeIdsはprojectDictionariesから生成され、sameSelectionの順序非依存比較と整合する。
+- DictionaryCreateDialogはdictionaryNameProblemで検証し、submit時にname.trim()をCreateDictionaryへ渡す。Coreのcheck_name → check_textが最終的な永続化境界となる。RES-P3-105はこのUI事前検証で有効入力を先に拒否する問題であり、Core側の不正データ受理やDB破損ではない。
+- DictionaryBulkGrid → pasteIntoGrid/rowProblems/termsFromRows → saveDictionaryGrid → onSaveの経路を追跡。保存拒否/例外ではdialogを閉じず、成功時のみ閉じる既存save helperの契約と接続する。
+- DictionaryTermListの検索/カテゴリfilter/選択/一括変更/削除/転送、カテゴリrename/deleteとterms更新を追跡。カテゴリとtermを同時更新するCommand経路はCoreのset_categories transaction/check_termsに接続される。
+- dictionaryTermsの検索はlowercaseによる部分一致で、NFKC/locale case foldingではない。実装コメント/現行仕様に一般Unicode正規化保証はなく、仕様外挙動を欠陥と誤認しない。
+- dictionaryGridのalias separatorは「、」「,」「|」で、CSV import側のseparatorは「、」「|」。Gridの列編集はカンマも区切りとして扱う独立UI仕様であり、CSV parserとの不一致をバグ扱いしない。
+- 既存テストに補助平面Unicodeの辞書名上限テストがないことを確認。Vitest/typecheck/build/Cargo testは実行していない。
+- 新規P0/P1/P2なし。P3はRES-P3-105を追加。
+
+### Batch 94 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| dictionaryLibrary.ts + test | 3-pass | Unicode辞書名長のUI/Core不一致 RES-P3-105 |
+| dictionaryTerms.ts + test | 3-pass | search/category/virtual range |
+| dictionaryGrid.ts + test | 3-pass | paste / validation / diff / boost保持 |
+| 新規P0/P1/P2 | なし | 保存経路/ID一意性/固定行高を照合 |
+| 新規P3 | RES-P3-105 | UTF-16 lengthとRust scalar countの上限不一致 |
+
+### Phase 0 path coverage update
+- Batch93後のunique明示path **445/947** に今回の新規6 pathを追加し、**451/947**。内訳 docs **69/97**、non-docs **382/850**。未照合は**496 path**（docs 28、non-docs 468）。
+- この数値はbaseline treeの完全pathと各「### 対象」節を照合した明示path数。3-passの証跡はBatchごとのPass 1/2/3記録とbaseline blob SHAを別途確認する。参照のみのファイルはcoverageに加算しない。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでも未照合のapp実装/テストまたはcrateモジュールを関連単位で選び、3-passを継続する。
+
+**結論:** Batch94は6ファイル・483行を3-pass静的レビュー。RES-P3-105を新規記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
