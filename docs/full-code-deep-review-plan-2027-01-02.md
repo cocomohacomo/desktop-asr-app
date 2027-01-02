@@ -5803,3 +5803,57 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは未監査のdocs/ADR/POC・画像資産を続行し、並行して各Batchのpath-level証跡を再構成する。
 
 **結論:** Batch86は3文書・計786行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード修正なし、テスト/CI/実機/benchmark再実行なし、mainマージなし。
+
+
+## Batch 87: P0-2履歴台帳・APR音声/メモリレビュー・UI/Core配線レビュー・R22〜R30バックログ/進捗の3-pass再監査（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `docs/p0-2-remaining-work-ledger-2026-12-20.md`（553行、blob `d161883cae5beae0b57f2c936c931b6ae8305cab`）
+- `docs/product-level-review-audio-memory-asr-editing-2026-12-12.md`（366行、blob `e564112656e0f0d16338907e292fe4760be1acc6`）
+- `docs/product-review-ui-core-wiring-2026-12-19.md`（79行、blob `237b45b43d1721d32a26a8ea5c1dd8e8af41f65c`）
+- `docs/r22-r30-code-only-backlog.md`（117行、blob `ea443f0cd6e464c15c0bd6845355500da170178c`）
+- `docs/r22-r30-progress.md`（157行、blob `4e61e22753a4205ee21743c783b58e6b5e0836ed`）
+- 合計1,272行。各文書全体を読み、Batch 72〜86の既存RES/後続実装記録と照合。記載された古いCI/Stress/実機結果は今回再実行していない。
+
+### Pass 1: 文書の責務・構成・技術的主張
+- P0-2 ledger: edit journalのgeneration/cursor/owner/lock、shutdown deadline、Recovery candidate→boundary save→replay→final save、cleanup、backup pair、P0/P1実機ゲート、各PR #141〜#155・補遺1〜8・2026-12-22時点の正本表を確認。PR/commit/test/runの証跡と「CIで確認」「未実施」「実機依存」を分離。
+- APR product review: APR-01〜07、PCM frame boundary、Final mailbox/cursor/spill、TextStage projection、queue duration、memory sampling、Segment selection、AudioCache容量競合、APR-02-Bの永続cursorとCore replay idempotencyの境界を確認。
+- UI/Core wiring review: SHUT-001 explicit Core shutdown、WIN-001 close guard、WIRE-001 rejected command reporting、PERF-001 delayed waveform、UX-001 mini-window navigation、A11Y-001 aria-live、WIRE-002 waveform removal、WIN-002 save-and-exit、NOTIF-001/MW-001/UX-002 residualsと当時のtest summaryを確認。
+- R22-R30 code backlog: scope/exclusions、CODE-01〜22、P0/P1 ordering、fault injection、CI gates、real-device exclusionsを確認。
+- R22-R30 progress: W0〜W7、R22 journal/DB restore、R23 PCM gaps/emergency parts、R24 EventPump, R25 queue, R26 encryption, R27 Open concurrency, R28 UI memoization/virtualization, R29 notices, R30 stress、CODE-01〜22 implementation chronologyを確認。
+
+### Pass 2: 現行baseline・後続記録との時系列照合
+- P0-2 ledgerの最終「正本」は2026-12-22 / `8729086` 時点の状態であり、文書冒頭や補遺のPR #143〜#155の個別「次ステップ」を現在の未完了作業として再掲しない。特にP0-01〜04のkill matrix完了、P0-05 fail-closed residue、P1の一部完了、P0-07 Windows実機受入の残りを、後続acceptance ledger/Batch75と区別。
+- APR-01/03/04/06、APR-05/07、APR-02-B cursor foundationのPR #34〜#40時点の実装済み記録と、その時点で未完了だったCore replay idempotency/owner-session recovery/queue spill/Actor integrationを現行baselineの状態へそのまま転用しない。後続Batch・RESの実装照合結果を優先し、APR文書は履歴として扱う。
+- UI/Core wiring reviewの「是正済み」は当時のコミット/テスト証跡に限定。NOTIF-001、MW-001、UX-002、Windows device itemsは当時の残件であり、現行受入状態は最新acceptance ledgerを参照する。古いPRレビューのPASSを現行baselineの実機PASSへ昇格しない。
+- R22 backlog/progressの「未着手」「修正」「実装」はR22〜R30の当時の進捗表。後続のBatch80〜86で照合済みのbatch cancel、directory sync、recovery, ASR correlation、Offline engine status等は最新RESを優先し、古い一覧を現行残課題へ再起票しない。
+- R22 progressおよびcode-only backlogにある `arm_crash` = panic / 「後始末を走らせない・プロセス停止の代わり」という記述は、Rust unwindでDropが実行され得る点で既存 **RES-P2-036** と同一。新規findingにせず、既存RESへの参照対象として再確認。
+- P0-2 ledgerのP1-05 storage classification、P1-01 concurrency stress、P1-02 performance、P0-07 device acceptance等を、後続コード/acceptance記録に照合。CI green・古いStress run・過去Windows実機報告を現在のmainの再試験結果とみなさない。
+
+### Pass 3: adversarial contradictions / false-positive rejection
+- P0-2 ledgerは2026-12-22の「正本」節を明示し、上位の古い「残作業」記述はその節にない場合解消済みとする時間軸を持つ。PR #155やPR #143の古い「次の実装順」を現在の未完了と誤認しない。P0-07の実機受入だけは後続acceptance ledgerにも未確認項目が残る。
+- APR文書はPR #40候補ブランチ時点を明示し、APR-02-BのCore idempotency/owner-sessionを未完了とする。後続実装の存在を確認せず現在も未実装と断定しない。逆にAPR-02-C/D/Eの未着手は、Final losslessnessやqueue boundednessの一般保証が完成したことを意味しない。
+- UI/Core wiring reviewはSHUT-001/WIN-001等の修正後記録を含むが、古い画面・状態・契約のスナップショット。残件表のNOTIF/MW/UXは履歴として読み、最新のUI実装/受入台帳と区別する。
+- R22 backlog/progressは `arm_crash` のpanicをkillと同等に説明する記述が複数箇所に残る。既存RES-P2-036の根本原因と一致し、重複起票を避ける。子プロセスkill試験が存在する範囲まで無効とは扱わない。
+- 各文書は歴史的な作業時点・branch/HEADを明示しているため、古い状態表示自体を独立不具合とは判定しない。現行の正本・RESと参照関係を明確にする必要はあるが、今回の静的再監査では新規独立P0/P1/P2/P3を追加しない。
+- 本Batchではソースコード・CI・stress・Release・Windows実機を再実行していない。文書に引用された既存証跡の再評価であり、現行コード挙動を新規実証したとは扱わない。
+
+### Batch 87 判定
+| 文書 | 判定 | 留意点 |
+|---|---|---|
+| P0-2 remaining work ledger | 553行3-pass | 正本は2026-12-22 / 8729086時点。P0-07実機ゲートは後続台帳で確認 |
+| APR audio/memory/product review | 366行3-pass | PR #40候補時点の履歴。APR-02残件は現行状態と再照合が必要 |
+| UI/Core wiring product review | 79行3-pass | 当時の修正・残件表。現行UI/受入PASSとは別 |
+| R22-R30 code-only backlog | 117行3-pass | 実装バックログの履歴。実装完了の現在証明ではない |
+| R22-R30 progress | 157行3-pass | `arm_crash` 記述は既存RES-P2-036 |
+| 新規P0/P1/P2/P3 | なし | RES-P2-036の重複起票なし |
+
+### Phase 0 path coverage update
+- Batch87で上記5 docs pathsをbaseline blob SHA付きで明示し、各1,272行を3-pass対象として記録。
+- Batch72〜86の対象一覧と重複排除し、過去Batchのpath単位証跡があるものだけを確定対象とする。単なる相互参照・検索ヒットはレビュー済み証拠にしない。
+- docs 97件の正確な残数は、全Batchの明示的対象pathを重複排除してから算出する。暫定の旧集計値を再利用しない。
+- 947 tracked blobsのpath-level 3-pass ledgerは未完成。apps/desktop、crates、packages、tools、.github、locales、root、test/fixture/generated/config/assetsの各ファイルに過去レビュー範囲を一対一で対応付ける作業が残る。
+- Pen 2資産の全画面/全レイヤー検査、PNG比較画像4件の視覚検査、asset参照/出典の確認も未完了。
+- **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは残りの未確認docs（実装引継ぎ・リリース・UX計画等）を続行し、並行して947-path coverage ledgerを再構成する。
+
+**結論:** Batch87は5文書・計1,272行を3-pass静的レビュー。新規P0/P1/P2/P3なし。既存RES-P2-036の重複記載を再確認。コード修正なし、テスト/CI/stress/実機再実行なし、mainマージなし。
