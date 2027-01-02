@@ -5421,3 +5421,61 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下11文書を全文�
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残り文書を継続し、ソース/テスト/設定のpath単位coverage mappingを並行して進める。
 
 **結論:** Batch79の11文書を3-pass静的レビュー。新規P3はRES-P3-096のみ。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機を今回実行していない。mainへのマージなし。
+
+
+## Batch 80: ASR統合・ライブラリ機能・UI対応・CI/過去レビュー記録の3-passレビュー（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の6文書:
+- `docs/asr-feature-coverage.md`（23行）
+- `docs/asr-integration-assessment.md`（242行）
+- `docs/asr-library-features.md`（188行）
+- `docs/ci-failure-patterns-and-preflight.md`（72行）
+- `docs/code-review-2026-12-07.md`（33行）
+- `docs/review-response-2026-12-08.md`（33行）
+- 実装照合: `crates/asr-adapter/src/sys.rs`、`crates/asr-adapter/src/lib.rs`、`crates/asr-adapter/src/live.rs`、`crates/app-core/src/actor/recognition.rs`、`crates/app-core/src/actor/asr_recovery.rs`、`tools/package/asr-files.txt`、`.github/workflows/release.yml`、`packages/contract-ts/src/generated` の該当契約/UI配線。
+- 3-passは文書全体の要求/根拠/現行性、実装照合、誤認・失敗経路の観点で実施。外部sherpa-embed-asrリポジトリの全ソースをこのBatchでレビューしたとは扱わない。
+
+### Pass 1: ASR API・イベント・性能・UI機能・CI運用
+- ASR統合assessment §1〜§8のC ABI、構造体互換、PCM、callback thread、pointer lifetime、Finalization worker、backpressure、cancel/destroy、voiceprint store、Linux試作ホスト測定の前提を確認。測定はLinuxコンテナ・特定ライブラリ/モデル版の記録であり、Windows実機性能保証ではない。
+- asr-library-features §1〜§1.8の0.20.0 ABI、event struct 256 byte、input mode/relabel/channel、native decode、Windows path/ORT、voiceprint model更新、2027-01-02のf9d8ba5更新と、関数利用一覧を確認。
+- asr-files.txtとrelease.ymlを照合し、campplus_split|campplus_ja_k2.onnx fallback、モデル取得/分割、release packaging、ASR bundle manifestと配布成果物照合の方針を確認。
+- asr-feature-coverageは2026-12-17時点の契約/UI対応スナップショット、code-review/review-responseは2026-12-07/08時点の修正・残課題スナップショットとして扱い、現在の未解決バグ台帳へ無条件に転記しない。
+- CI preflightのRust fmt/Clippy/workspace test/no-network/frontend/Ubuntu/Windowsの順序、fixture scanner AST要件、同一SHAでの全job確認ルールを確認。
+
+### Pass 2: 現行実装との照合
+- `crates/asr-adapter/src/sys.rs` のHEADER_VERSION=0.20.0、AsrEvent末尾のlost_head_sec、bounded native string copy、C ABI関数解決と、asr-library-features §1/§1.8の互換方針を照合。配布一覧とrelease workflowは新しい話者モデルを含む構成を参照し、旧モデル名への固定は見つからなかった。
+- asr-library-featuresの「アプリはsplit modelを配布し、fallbackはwhole model」という説明は `asr-files.txt` の選択行とrelease.ymlのsplit_campplus_trunk.py実行に一致。
+- asr-feature-coverageのRecoverAsrJournal UI対応は後続J5 backend/contractの実装記録と整合する。画面上の表示・操作を今回実機で操作したわけではない。
+- **RES-P3-097**: `asr-integration-assessment.md` §8.7 item 5はNORMALIZED/CORRECTIONに時刻が無いため、FINAL/LLM_CONTEXT IDまたは到着順で結び付ける方式を「Adapterで決める（要追加調査）」としている。一方、後続実装 `crates/app-core/src/text_stage.rs` はstream/channel/t0/t1を含む確定キーでNORMALIZED/CORRECTIONを照合する実装を持ち、ADR-0007とBatch77でも確認済み。現行実装の採用方式と未解決の調査メモが同じ文書に残り、未実装と誤読される。§8.7 item 5を現行方式・制約へ更新し、到着順fallbackが現行実装にあるかは別途コード証拠に沿って記述する。優先度P3、確度confirmed。
+- CI preflight文書の手順は現在のworkflow運用原則（Ubuntu/Windows/Frontendすべて、exact SHA）と整合。今回のレビューコミットに対するCIは未実行であり、CI成功の根拠には使わない。
+- 旧code-review/review-response文書の残課題（CodeMirror 6、UIスクロール、第二保存先、ASR追いつき等）は当時の履歴として保持されている。後続のADR/レビューで解決・再定義されたものを現行未解決と二重計上しない。CodeMirror 6のアーキテクチャ記載は既存RES-P3-090に統合。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 3: 反証・誤認排除
+- ライブラリ試作のLinux性能値、合成音声精度、2026-12-05の試験結果を現行f9d8ba5モデルやWindows製品機の性能保証へ転用しない。最新ライブラリ変更の定量値も文書記載の試験条件に限定する。
+- Native ASR callbackのスレッド/Final順序、char_times pointer lifetime、destroy後callbackなしの主張は、対象ライブラリ版と実行試験条件に限定。アプリ側のjournal/Actor durable pathを含むend-to-end exactly-onceとは別の保証。
+- Release workflowのモデル取得とchecksum/manifest検査は静的に確認したが、workflow run/NSIS/ZIP実生成を今回実行していない。署名はsecret有無でoptionalと明記される。
+- CI fixture scannerの注意事項はscanner実装の変更時のガードであり、全テストが現在passしたという報告ではない。前回のCI #72等の履歴は現行SHAのCI結果に読み替えない。
+- 旧文書の「未対応」は日付付き履歴であり、後続実装が存在する場合はその履歴自体を誤りと断定しない。現行設計の読者に誤解を与える具体的な未更新記述のみRES-P3-097へ限定。
+- false-positive除外: 古いABIサイズ248のLinux試作値は歴史的測定、現在のsys.rs 256との矛盾ではない。CodeMirror 6はRES-P3-090。既存UI/queue課題は各既存RES番号へ統合。新規P0/P1/P2なし。
+
+### Batch 80 判定
+| 文書/領域 | 判定 | 残作業 |
+|---|---|---|
+| ASR feature coverage | 23行3-pass | 実機UI受入は別途 |
+| ASR integration assessment | 242行3-pass | §8.7 correlation note更新（RES-P3-097） |
+| ASR library features | 188行3-pass | Windows実機/長時間実音声性能は別途 |
+| CI preflight | 72行3-pass | 現行SHAのCI実行は未実施 |
+| code-review / review-response | 66行3-pass | 履歴として保持、現行課題へ重複転記しない |
+| 新規指摘 | RES-P3-097 | Text Stage event correlationの古い「要追加調査」記載 |
+| 新規P0/P1/P2 | なし | 既存指摘を継続 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch80で上記6文書をファイル単位で3-pass確認。Batch79までの48件と合わせ、**docs確認済み54/97、残り43文書**。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残りの文書群とsource/test/configのpath mappingを進める。
+
+**結論:** Batch80の6文書を3-pass静的レビュー。新規P3はRES-P3-097のみ。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
