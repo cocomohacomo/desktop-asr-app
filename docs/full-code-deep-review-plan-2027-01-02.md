@@ -5479,3 +5479,68 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の6文書:
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残りの文書群とsource/test/configのpath mappingを進める。
 
 **結論:** Batch80の6文書を3-pass静的レビュー。新規P3はRES-P3-097のみ。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 81: コア過去レビュー・Windows再試験指示・実機受入/UX作業文書の3-passレビュー（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の8文書を全文確認:
+- `docs/core-multistage-review-2026-12-17.md`（271行）
+- `docs/claude-cli-windows-retest-2026-12-19.md`（156行）
+- `docs/claude-remaining-recovery-verification-handoff.md`（441行）
+- `docs/cursor-real-device-verification-plan.md`（279行）
+- `docs/cursor-remaining-verification-2026-12-19.md`（795行）
+- `docs/cursor-ui-work-instructions.md`（300行）
+- `docs/cursor-ux-acceptance-instructions.md`（182行）
+- `docs/cursor-windows-test-instructions.md`（150行）
+- 実装/契約の照合は、これまでにレビューしたapp-core、events、audio、ASR、UI契約、distribution、acceptance ledger、故障注入文書の結果を参照。今回、実機試験やコード変更は実施していない。
+
+### Pass 1: 目的・要求・証跡の完全性
+- core-multistage-reviewのP1/P2一覧、PR #101/#102後の完了状態、MEM-001/MEM-003の実測待ち、PERF-003/MEM-002/PERF-002等の後続実装条件を確認。古い初期レビューの未実装記述と、後半の統合済み/未計測記述を分離。
+- Windows再試験指示の対象FAIL、実機環境、再試験コマンド、証跡採取、対象SHA固定を確認。実行した場合に限って結果節を更新する指示であり、CLI手順が存在することを再試験完了と扱わない。
+- recovery handoffのjournal/recording/shutdown/queue/DB durability、fault injection、stress CI、PR/mergeの段階的作業条件を確認。古い基準SHA/PRを現在のmainと混同しない。
+- 実機verification planの録音/デバイス切断/ディスク逼迫/強制終了/IME/複数Segment編集/UIアクセシビリティ/性能/配布更新/アンインストールの項目、環境記録とデータ保全手順を確認。
+- cursor-remaining-verificationの項目別OK/NG/未実施、環境・ログ・観察事実を確認。C1-1/C5-1のNG、複数の未実施、保存時DirectorySyncUnavailable警告、配布モデル欠落、PowerShell 5.1でのpack script問題等を「当該セッションの観察」として区別。
+- UI work instructionsのv0.20.0契約、Pen designからReactへの画面移植、正本文書/型契約/禁止変更領域、画面単位の作業条件を確認。
+- UX acceptance instructionsのWindows実機受入と、Mock/単体/Linux CIで確認した内容の区別を確認。
+- Windows test instructionsのNSIS/MSI/portable作成、WebView2、ASR bundle、IME/録音/復旧/配布試験と未実施項目を確認。
+
+### Pass 2: 現行状態・後続文書との整合
+- core-multistage-reviewのMEM-001/MEM-003/PERF-003等は後続実装進捗を同じ文書内に追記している。冒頭の「次のコード改善」と後半の「実装済み/計測待ち」は時系列スナップショットとして解釈し、冒頭だけを現行未実装と誤認しない。
+- EventPump無界キューの初期P1は、後続のbounded/backpressure設計と実装に置換されている。Batch76のRES-P3-095はADRの一般説明と現行背圧の不一致として既に記録済みであり、過去レビュー記述から重複起票しない。
+- recovery handoffは複数PR/段階の実装を促す文書であり、後続APR-02 J3/J4/J5の実装済み範囲と、bounded queue/spill等の未完了範囲を分けて読む。Batch79のRES-P3-096および既存P2/P3課題と照合し、同一事象を増やさない。
+- cursor-real-device-verification-planとcursor-remaining-verificationは実機検証の正本/履歴関係にあり、acceptance-ledgerが残項目の正本と指定される。各項目のPASSは記載された対象SHA/端末/操作範囲だけに適用し、別SHAの出荷判定へ自動継承しない。
+- 2026-12-19実機記録のNG/未実施は、当時のビルドと機器条件での観察。後続コードが修正済みでも、新しい実機証跡がなければ現在の実機PASSと扱わない。逆に古いNGだけを根拠に現在のコード欠陥と断定しない。
+- UI/UX/Windows test instructionsは作業時点の契約/branch/対象SHAに結びつく指示書。現行のUI仕様と異なる箇所はbasic-specification/ui-state-contract/acceptance-ledgerを正本として扱う。これら指示書の存在はUI実装やWindows実機検証の完了証拠ではない。
+- 新規P0/P1/P2/P3は確認しなかった。既存指摘との重複も追加しない。
+
+### Pass 3: adversarial review・誤認防止
+- 実機試験は destructive fault injectionを含むため、複製プロジェクト/音声・原本保全・証跡採取の条件を確認。ディスク満杯/強制終了/USB切断/OS再起動を実施していない状態をPASSへ読み替えない。
+- Windows test instructionsの過去のビルド成功は、stage-asr.ps1を手動ステージで代替した事実やNSIS/MSI実機試験未実施を含む。配布スクリプト正常動作/インストール/アンインストール/WebView2/ASR認識の実機成功を意味しない。
+- cursor-remaining-verificationのC1-1保存拒否とC5-1辞書一覧遅延は、ユーザー観察の再現事実として保持するが、現行mainの再現をこのレビューで行ったとはしない。C5-1は画面離脱/再訪で更新、2万語の永続化は確認された一方、3語の再起動後状態は未確認という限定を保持。
+- 保存警告DirectorySyncUnavailableはファイル置換完了と親directory sync未確認の区別を維持し、データ消失/耐久保証を推測しない。配布ASR configs/英語モデル不足、声紋品質不足、Waveform初回表示等も、当時の環境/手順に限定。
+- core review内のP1/P2は、後続Batchの既存RES指摘・実装済み状態と照合し、古い一覧を現在の未解決件数に加算しない。
+- 指示書の「UIだけ変更」「mainへpush」等は当時の担当者向け手順であり、今回の作業制約（コード変更禁止/計画書のみ）を上書きしない。
+- false-positive排除後も、新規P0/P1/P2/P3はなし。
+
+### Batch 81 判定
+| 文書 | 判定 | 残作業 |
+|---|---|---|
+| core multistage review | 271行3-pass | 旧課題は後続進捗/現行RESへ照合済み。実測は別途 |
+| Windows CLI retest | 156行3-pass | 記載FAILの再試験は対象SHA固定で実施 |
+| recovery handoff | 441行3-pass | APR-02残課題/実機検証は既存台帳に従う |
+| real-device verification plan | 279行3-pass | 全実機項目はacceptance ledgerに従い証跡化 |
+| remaining verification | 795行3-pass | C1-1/C5-1ほか未実施/NGの再試験 |
+| UI work instructions | 300行3-pass | 現行仕様との最終整合はUI契約を正本にする |
+| UX acceptance instructions | 182行3-pass | Windows実機受入の証跡 |
+| Windows test instructions | 150行3-pass | NSIS/MSI/portable実機試験・PowerShell環境確認 |
+| 新規指摘 | なし | 既存RES/acceptance項目を維持 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch81で上記8文書をファイル単位で3-pass確認。前回までの文書レビュー54件に加算し、**docs確認済み62/97、残り35文書**（重複パスは除外する最終機械照合を継続）。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残り文書を種別ごとに3-passし、source/test/configのpath coverage mappingを継続する。
+
+**結論:** Batch81の8文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし。Windows実機/CI/自動テストは今回実施していない。mainへのマージなし。
