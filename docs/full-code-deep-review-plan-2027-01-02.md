@@ -4035,3 +4035,69 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | UI/stream | status vs high-frequency stream separation、rAF batching、widget controlsを確認 | multi-window stream lifecycle/device state e2e |
 
 **結論:** Recording lifecycle、input device/level test、audio Recorder/capture/device worker/meeting lanes、live ASR feed/catch-up、journal persistence/gap/unsaved-tail/emergency recovery、shutdown marker policy、関連UIとtestsを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補として「recording source reopen thread spawn failureでWaitingForDeviceが解除されず、UI再開不可のまま停止のみ可能」を記録。その他の異常系fault injection/stress test不足を明示。コード修正なし。テスト未実行。mainへのマージなし。次はAudio journal format/reader/recovery/merge、resampler/source adapters、meeting/echoの全経路をさらに深掘りし、既存RES-P2/P3との重複を避けて確認する。
+
+## Batch 56: Audio journal format/reader/recovery/merge・resampler・source adapters・meeting/echo・RF64/extract
+
+### 対象ファイル
+- crates/audio/src/journal.rs
+- crates/audio/src/reader.rs
+- crates/audio/src/resample.rs
+- crates/audio/src/source_adapters.rs
+- crates/audio/src/meeting.rs
+- crates/audio/src/echo.rs
+- crates/audio/src/extract.rs
+- crates/audio/src/rf64.rs
+- crates/audio/src/pulse.rs
+- crates/audio/src/host.rs
+- crates/audio/src/lib.rs
+- 関連する各ファイル内の unit tests（静的確認のみ。未実行）
+
+### 1回目: format・契約・境界・データ整合性
+- Journal v1 headerはmagic/version/channels/rate/created_ms/reserved/CRCを固定32 byte LEで符号化。decodeはmagic、header CRC、version、channel(1..=64)、sample rate>0を検証。blockはmagic/frames/first_frame/CRC/bodyで、CRC対象はframes・first_frame・PCM body。未知versionは拒否し、旧形式を誤読しない。
+- Writerはcreate_newで既存ファイルを上書きせず、header sync後に利用可能とする。persistは最大65,536 frames単位でwrite+syncし、persisted_len/framesを成功単位で進める。失敗時はpersisted_lenへtruncateし、成功済みprefixだけpendingから除き、失敗block以降を保持。finishは失敗時にWriterを返してpendingを回収可能。
+- recoverはJournalReaderで完全block prefixを走査し、壊れた/途中のtailをvalid offsetへtruncate+sync_all。open_appendはrecover後のmetadata lengthとrecovered frame数を引き継ぐ。Readerはblock frames上限、channels乗算、body byte上限64MiB、連続first_frame、CRCを検証し、壊れたtailをclean EOFと区別する。
+- merge_partはmainを先にpersistし、formatとstart<=persisted_framesを検証。既存範囲のoverlapはPCM bit patternで照合し、同一部分だけskip、不一致は拒否。追記分はblock単位でpersist。part_is_mergedは別ReaderでPCMを比較し、全part blockが一致しdamaged tailがない場合だけtrue。全録音をRAMに載せずcursorで逐次比較する。
+- index_blocksはheader/各block header/連続frame/サイズ/EOF内bodyを検査してblock indexを構築し、JournalAudioは要求blockのみCRC検証してcache。FileAudioはSymphoniaを使い、長さ推定を避けるMP1/2/3/ADTSの再probe、Matroska packet skip、FLAC/MPEG/MP4 seek・reopen、破損packetのsilence fill/damaged rangesを分離。
+- AudioReader.read_atは要求start/maxを基準に範囲を返し、FileAudioは近傍pendingを再利用し遠距離はseek。SliceFile/AudioSourceはvdoc内byte sliceをMediaSourceとして扱い、拡張子は形式hintとしてのみ使用。RF64/BW64はds64/fmt/data chunkを走査し、PCM 8/16/24/32bit・float32/64bitをフレーム単位でdecode。RF64 readerは要求範囲だけを読む。
+- StreamResamplerは入力をmono downmixし、rubato FFT FixedSync Inputで16kHz/targetへ変換。先頭delayをskipしfinishでzero padしてceil(input_frames*target/rate)へ合わせる。ChannelResamplerは各channelを独立変換し、最短の共通出力長でinterleave。Conformは録音target rate/channelに合わせ、device切替時のchannel mismatchはmono mixを複製し、振幅上限を元入力peakに制限。
+- PickChannelsは重複選択を除去し順序を維持。Meteredはchannel peakをinterval単位でdBFS化。MeetingSourceはmic/PCを独立Conform laneにし、open時刻差の先頭silence、SLACK以内待機、遅延時silence fill、late samples discard、片lane loss/reopen、両lane loss通知、2ch interleaveを管理。EchoRemoverは16kHz stereoの相互回り込みを遅延推定・適応filter・gateで抑え、入力/出力時刻長を維持し、録音PCM自体は変更しない。
+- extractは音声packetをAAC/M4Aへcopy可能か判定し、packet timing/codec config/hash/再probe後のshapeとpacket identityを照合。不適合形式・破損・表現不能時はfalseとしてfallback可能。Pulse monitorはFloat32LE dataをbounded ring writerへ供給し、no_move/20ms fragmentでmonitor sourceを固定。Linux host選択はALSAとPulse loopbackを分離。
+
+### 2回目: corruption・failure・overflow・concurrency・resource
+- Journal header partial write/sync失敗時はcreate側が新規作成した不完全fileをremove。block write/sync失敗時はtruncateを試み、truncate失敗も別messageとして記録。persist後のpending.shrink_toで巨大spill capacityを保持し続けない。
+- Readerはheader EOFをFormat error、block header/body EOF・magic/CRC/frame continuity不一致をdamaged tailとして扱う。recoverは破損以降を切り捨てる。index_blocks/read_block_atはbody allocationを64MiB以内に制限し、遅延CRC検証で未読blockを即時decodeしない。mergeはoverlap比較にto_bitsを用いNaN/符号付きzeroを含むPCM一致性を保つ。
+- merge_partの追記中persist失敗時はmain.pendingをclearするが、source partは呼び出し側で削除されず残るため再試行元は保持される。既存overlap不一致/part damaged tail/format不一致/start不整合はpartを成功扱いしない。recovery側のmarker取得・part削除条件はBatch 55までのrecovery reviewと合わせて確認対象とした。
+- FileAudioは破損packetのdecode error/IO errorを飛ばし、後続packetのtimestamp gapをsilenceへ変換。MP3等のcounted lengthと実読込不足はnote_shortage/damagedへ反映。seek失敗後のformat Option=None、再open、decoder reset、pending clearの状態遷移を確認。read_atの連続/遠距離/EOF/短い末尾の分岐を追跡。
+- RF64はchunk count 4096、fmt read 40 bytes、ds64 table entry countを制限。chunk位置/size+padding、data body end、block alignmentをchecked arithmeticで検証。data truncationは完全frameのみ返す。Pulse fragmentはrate/channelsから算出し、Writer側ring bufferでcallbackからconsumerへ受け渡す。
+- Resamplerはrate/channels/target=0を拒否。ChannelResamplerは各channelに同じframe sequenceを与え、出力の共通最短frameだけinterleave。ConformはSource panic時に可能な変換済みpartial audioをoutへ渡してpanic再送出し、変換エラーはSourceRead::Failed。stop後はresampler tailをflushし、空readで終了。
+- Meeting lane reopenは独立thread+channel、受信側drop後のopened sourceはsend失敗でdropされる。stop時にReopening receiverをdropし、sourceへstop。align/emit/finishのqueue操作とlane別drop accountingを確認。EchoRemoverは非finite入力をzeroへ置換、HOP単位処理、held audioの学習passとoutput passを分離、finish時にdelay分silenceを流してreceived-delivered長へtrim。
+- Echo FFT処理は毎hopにwindow/spectrum/estimate/power/ready/time等のVecを生成し、履歴も複数channel分保持する。既存RES-P3-037のallocation/performance懸念を再確認し、同じ内容の重複登録はしない。既存RES-P3-038..041の音声経路のclamp/arithmetic/pulse buffer/drop concernsも重複登録しない。
+
+### 3回目: counterexample・false-positive・test gap
+- 新規P0/P1/P2なし。RES-P2-012 VDoc same_format extension hint、RES-P2-013 FLAC STREAMINFO min block size、RES-P3-034/035 VDoc metadata/duration alignment、RES-P3-037..041 audio echo/extract/source/pulse pipeline、RES-P3-007/009等の既存境界懸念を照合。今回確認範囲で同一根因を別IDに重複登録しない。
+- 新規P3候補: MeetingSource::Lane::reopenはthread spawn失敗時もReopening{cancel, opened}を保持する。spawn errorはlogのみで、sender threadが存在しないためreceiverはDisconnectedとなるが、take_reopenedはtry_recv().ok()?でEmpty/Disconnectedを区別せず、Reopeningをclear/retryしない。片lane loss後のthread spawn failureまたはreopen closure panicで、そのlaneは録音終了まで復帰しない可能性がある。もう片laneの録音継続とstopは可能で、直ちに全音声消失/破損とはならないためP3 resilience candidate。spawn失敗・worker panic・channel disconnectを注入し、再試行/notice/状態解除を検証する。
+- 新規P3候補: RF64 WAVE_FORMAT_EXTENSIBLE parse_fmtはfmt>=40時にSubFormat GUIDの先頭2byteだけをtagとして扱い、残りGUID bytes、cbSize、validBitsPerSample、channel maskを検証しない。非標準/破損GUIDでもData1がPCM/float tagなら受理し、誤ったsample decodeにつながる可能性。通常の標準PCM/float extensibleは動作するためP3 validation/compatibility hardening候補。正規GUID/不正GUID/valid bits境界/short fmtのfixtureが不足。
+- Journal testsはheader/block CRC、truncated tail、writer retry、partial storage failure、spill merge idempotency/overlap mismatch、bounded block、reader random access等のunit coverageがあるが、process kill/power-lossの実FS crash test、truncate自体のfailure後の再起動、sync成功応答と媒体永続性差、同一journalへの複数writer競合、極端な長期frame counter overflowは未確認。
+- Reader testsは各codecのread/seek/EOF/damaged gaps/FLAC/MKV/MPEG regressionsを静的に確認したが、巨大・敵対的timestamp、u64境界、SliceFile offset+target境界、並行ファイル置換/truncate、symlink/TOCTOU、codec fuzz/property corpusを追加候補とする。index_blocksはheader index段階でbody CRCを検証せず、実データread時にread_block_atが検証する設計であり、open時に全PCMを読み込まないための遅延検証。これ自体はfalse positive。
+- Resampler tests cover length ratio, time alignment, small-chunk equivalence, stereo isolation, invalid zero format. Missing: randomized chunk boundary/channel split, many rates/extreme rate ratio, empty input/finish repeated/process-after-finish contract, long duration counter overflow, NaN/Inf/very large samples, per-channel unequal failure injection. Existing API documents incomplete interleaved frame remainder is ignored; that is not a defect if caller contract supplies whole frames.
+- Source adapter tests cover PickChannels order/dedup/range, Metered peak, Conform stereo conversion/tail flush, panic partial audio and peak limiting. Missing: channel count changes after source replacement, malformed partial frames, callback panic, dropped_frames multiplication overflow and device switch with differing channels/rates. Existing RES-P3-041 overlap retained.
+- Meeting tests cover aligned reads, slack/late discard, one lane lost/reopened, single-lane start, both lanes lost, drops notice and stop drain. Missing: reopen spawn failure/disconnected receiver, reopen closure panic, both lanes repeated loss, simultaneous loss/reopen/stop race, queue growth under a permanently stalled lane, very large burst/checked reserve arithmetic, clock drift over long sessions.
+- Echo tests cover delay discovery, crosstalk suppression, own voice preservation, chunking/finish length and finite input path. Missing: adversarial white noise/silence/near-end double talk, lag outside search range, abrupt clock drift, long-running memory/allocation profiling, repeated finish and nonfinite/very high amplitude corpus. Existing allocation-heavy path remains P3 performance candidate, not P2 correctness.
+- RF64 tests cover PCM/float encodings, arbitrary read position, odd chunk padding, malformed/truncated files, unsupported encoding, zero channels and overflow ds64 fixture. Missing: malformed extensible GUID/subformat, validBits/channelMask, ds64 table duplicates/missing entries, RIFF declared-size mismatch, data size not frame-aligned, huge but sparse file and exact u64 seek boundaries.
+- Extract tests cover AAC copy/reopen/hash/packet shape and fallback for unsupported/invalid media. Missing: very large sample tables/atom-size boundaries, malformed AAC descriptors, timestamp arithmetic near u64/i64 boundaries, write/flush/seek fault injection and cancellation mid-copy.
+- Static review only. cargo test/clippy, fuzz/property tests, crash/power-loss, real PulseAudio/PipeWire/ALSA loopback, long-session memory profiling, actual audio device, codec corpus and ASR runtime were not executed.
+
+### Batch 56 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Journal format/writer/recovery | v1 header/block CRC、bounded block、persist boundary、tail repairを確認 | crash/power-loss、truncate/sync fault、multi-writer test |
+| Spill merge | overlap PCM identity、idempotent retry、part retentionを確認 | partial merge + process restart integration |
+| Journal/File/RF64 reader | lazy block CRC、seek/decode gap、slice/RF64 range readを確認 | fuzz、malformed extensible GUID、u64 boundary |
+| Resampler/Conform | delay trim、flush、channel isolation、panic partialを確認 | randomized chunk/rate/channel tests |
+| Source adapters | channel pick、meter、format conversionを確認 | replacement channel changes、callback panic |
+| Meeting lanes | align/silence/reopen/finish lifecycleを確認 | reopen spawn/disconnect recovery (P3 candidate)、long drift/queue stress |
+| Echo | delay estimate/filter/gate、length preservationを確認 | allocation optimization、adversarial acoustic corpus |
+| Extract/Pulse/host | AAC remux verification、monitor format/host separationを確認 | write fault, real server/device and codec corpus |
+
+**結論:** Audio journal format/writer/reader/recovery/merge、FileAudio codec seek/decode、RF64、resampler/channel converter/source adapters、MeetingSource、EchoRemover、extract/Pulse/hostを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補はMeeting lane reopen worker spawn/disconnect時の永久復帰停止と、RF64 WAVE_FORMAT_EXTENSIBLE GUID検証不足の2件。既存RES-P2/P3の重複は避けた。コード修正なし。テスト未実行。mainへのマージなし。次はAudio playback/output/player、VDoc audio slice integration、audio export/replace周辺の境界と関連UIをレビューする。
