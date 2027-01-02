@@ -4923,3 +4923,65 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 
 **結論:** MenuEditorsとeditorCommands/menuLayout、ProjectInfoPanel/SideMenuの保存配線、projectMetadata.ts、TypeScript contract、Mock、Rust Core/VDocのmetadata validationおよび音声trim時の日時補正を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3は **RES-P3-086**（不正な暦日がmetadataとして受理され、trim時に別の有効日時へ暗黙正規化される）。UI/Core検証差、ProjectInfoPanelのunmount flush、メニュー操作の統合テスト不足は候補・受入項目として記録。コード修正なし。テスト/CI/実機検証未実行。mainへのマージなし。次Batchは残存ファイル棚卸しと照合し、起動・権限・エラー表示、未確認CSS/テスト、build/package/docs/lockfileを重複なく分割して継続する。
 
+## Batch 71: CI / build・配布 / E2E・実機検証スクリプト（2027-01-02）
+
+### 対象と境界
+- .github/dependabot.yml、ci/docs/release/stress/trial workflows。
+- root Cargo.toml / package.json / pnpm-workspace.yaml、apps/desktop/package.json、src-tauri Cargo.toml / build.rs / tauri config / capabilities / NSIS strings。
+- tools/check-docs.mjs、check-messages.mjs、check-no-network.sh、check-version.sh。
+- tools/package/*（asr-files manifest、source pins、bundle checker/test、stage-asr variants、portable packers、third-party-notices generator）。
+- tools/e2e/*、tools/device-test/app-check.mjs、tools/design/*、tools/trial/*。
+- Cargo.lock / pnpm-lock.yaml は形式・pin・integrity・importer整合を静的確認。lockfile全依存の脆弱性調査は完了扱いにしない。
+- Batch58/68のTauri runtime実装は再レビューせず、workflow/config/scriptからの呼出し・権限・配布契約を照合。
+
+### 1回目: architecture / contract / dataflow
+- CIはWindows/LinuxでRust fmt/clippy/test、Windows SMB共有テスト、Linux no-network検査を実行。Frontend jobはNode 22 + pnpm frozen install、version/license/message check、PowerShell/shell syntax、typecheck/test/buildを実行。ActionsはSHA pin。CI permissionsはread-only、Release contents write、Trial contents/actions read。
+- docs workflowはMarkdown変更・package script変更で相対リンク/anchorとASR bundle checker testsを実行。CIのMarkdown ignoreと対応。
+- ReleaseはASR source repo/commit/versionをasr-source.envで固定し、英語モデルはSHA-256を検証。ASR staging後に全ファイルsize/hash manifestを生成し、portable ZIPとNSISを展開してmanifest照合。third-party noticesも再生成一致を確認。
+- asr-files.txtが必須/確認のみ/optional/代替ファイルを定義し、stage scriptsとcheckerが共通参照。checkerはASR root下の通常ファイル・実ディレクトリを確認し、symlink・特殊ファイル・root外pathを拒否。manifestは全ファイルsize/SHA-256を比較。
+- Third-party notices generatorはWindows/Linux targetのCargo runtime dependency graphとnpm production dependenciesから一覧を作り、ライセンス本文を集約。ASR配布物のライセンスは別ディレクトリ。
+- Tauri capabilitiesはmain/recorderにcore:defaultのみ。CSP connect-srcはIPCに限定。check-no-networkはdesktop-asr normal dependency graph、capability、CSP、UI fetch/WebSocket/EventSource等を検査。
+- root/package manifestsはworkspace importerと一致。packageManager pnpm 10.28.0、CI Node 22。Cargo workspace resolver 3、edition 2024、rust-version 1.85、unsafe_code forbid、clippy all/pedantic warning。Cargo/pnpm lockは依存バージョンとintegrity/checksumを固定。
+- Trial updaterは成功したworkflow runからartifactを取得し、trial.jsonのexe SHA-256とASR commit互換性を確認してからexeを置換。Window-checkは試験専用データ領域で起動し、窓操作と終了を確認。
+
+### 2回目: lifecycle / failure / path / security
+- **RES-P2-034**: stage-asr.sh / stage-asr-windows.sh はユーザー指定OUTに直ちに rm -rf "$OUT"、stage-asr.ps1 は Remove-Item -Recurse -Force $Out を実行する。OUTが誤ってASR source root（DIST/ROOT/Repo）やrepository root等に一致・包含しても検査がない。例えば stage-asr.ps1 -Dist D:\asr -Repo D:\asr-src -Out D:\asr-src では、RepoをResolve-Pathした後に同じフォルダを再帰削除し、入力ソースを消す。Linux版も同じ。最小対策は正規化後のOUTをDIST/ROOT/Repoと比較し、同一/祖先/子孫の危険な重複を拒否すること。回帰テストは同一パス、OUTがsourceの親、repo root、通常の安全な別ディレクトリ。確度 confirmed。優先度P2。
+- tools/device-test/app-check.mjs は各テスト失敗をcatchしてresに記録し、最後にprocess.exit(0)を無条件実行する。失敗を含む実行でもOS exit codeが0となり、runnerが終了コードだけで判定すると成功扱いになる。ログには失敗が出るが機械判定の契約は破綻。**RES-P2-035**。最小対策は全試験成功時だけ0、いずれか失敗なら1、初期化/cleanup失敗も非0。失敗1件・複数失敗・全成功・起動失敗を検証。
+- tools/e2e/perf.mjs はcatchでFAILを表示しfail screenshotを撮るが、process.exitCodeを設定せずfinallyでquitするため失敗でもNodeが0で終了し得る。手動計測向けでCI未接続のためP3候補（RES-P3-088）。
+- tools/trial/vdoc.ps1::Update-App は現行exeをdesktop-asr.exe.oldへMove-Itemした後、新exeを直接exe pathへCopy-Itemする。download/hash照合は先行するが、rename後のcopyがdisk full/permission/IO errorで失敗すると通常exe pathが欠落し、旧版は.oldに残るものの次回起動で自動復旧しない。temporary pathへcopy/hash確認後にreplaceし、rollback/backup restoreを持つべき。確度 probable（IO失敗注入未実施）。**RES-P3-087**。
+- Releaseのsherpa-onnx tarballはversion固定URLから取得するが、英語モデルのようなSHA-256検証はない。HTTPSとversion pinはあるがartifact integrityの独立検証が欠ける。公式checksum/署名の有無を確認し利用可能なら固定hashを検証するhardening候補。P2には上げない。
+- check-asr-bundle.mjsはlstat後にmanifest readを行うため、共有/同時書換え可能なディレクトリでTOCTOU耐性は限定的。ただしrelease runnerの専用staging treeで攻撃者が同時操作できる経路は今回確認できず、独立不具合にはしない。
+- Trial updaterはexe hashをartifact内trial.jsonと照合するがtrial.json自身は同じartifact由来で署名されない。GitHub Actions artifactを信頼する試用版の前提と、配布releaseの署名要件を混同しない。
+- Stage scriptsはbundle checkerを通しsymlink/non-regular entriesを最終manifest段階で拒否する。portable packersは必須項目を再検査する。二重検証として有効で、冗長バグとは判定しない。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P2-034 counterexample: OUTがRepo rootと同じディレクトリ。PowerShell scriptはRepoをResolve-Pathした後、Remove-Item -Recurse -Force $OutでRepo全体を消し、その後のコピー/必須ファイル検査が失敗する。Linux版もOUTにrm -rfを実行する。入力と出力のpath identity/overlap guardがない。
+- RES-P2-035 counterexample: 1つのtest functionがthrow。loop catchはres[t]にエラー文字列を格納し残りの試験を続行。最後は結果をconsole.logした後、無条件でprocess.exit(0)。個別test failureの経路がfalse green。初期アプリ未終了ガードのprocess.exit(2)とは別経路。
+- RES-P3-087 counterexample: exe download/hash検証が成功し、旧exeのMove-Item成功後にCopy-Itemが失敗。通常exe pathが存在しないままUpdate-Appがthrow。callerはexeがないため例外を再throwしStart-Processに到達しない。.oldは残るが自動restoreなし。通常成功経路のhash照合は有効で、失敗時atomicityだけを指摘。
+- RES-P3-088 counterexample: 長時間認識timeout、保存失敗、WebDriver disconnectでcatchに入ってもprocess.exitCodeが設定されず、ログにFAILが残るだけ。shellの終了コードで判定するとfalse greenになる。app-checkとは別ファイル・別修正箇所。
+- False-positive exclusions: CIのMarkdown ignoreはdocs workflowがMarkdown変更を拾うため二重実行回避と整合。Release contents:writeはGitHub Release作成に必要。Windows installMode currentUserとWebView2 bootstrapperは明示設定。ASR bundle checkerはsymlink/path traversalを検出。Stage scriptsのOUT削除は通常の出力ディレクトリ再生成には意図された挙動だがsource/workspace path衝突guard欠如を残す。
+- Test gaps: Stage scriptsのOUT collision/overlap試験なし。app-checkのexit status contract testなし。perf.mjs failure exit code testなし。trial updaterのcopy/replace failure injectionとrollback testなし。Release sherpa-onnx tarballのSHA/signature検証なし。E2EはCI通常jobに含まれず、README記載の実機/Linux WebDriver試験は未実行。Design compareはPlaywright/Chromium依存で未実行。NSIS install/upgrade/uninstall、WebView2 bootstrapper、署名付き/署名なし配布の実機確認は未実施。
+- Lockfiles: pnpm lockfile v9、importersはroot/apps/desktop/packages/contract-ts。npm package specifierとresolved versionは一致しregistry packageにintegrityがある。Cargo.lock v4はregistry package checksumを保持。脆弱性DB照合・license再生成・依存最新性は未実行。DependabotはGitHub Actionsのみ対象でCargo/npm更新は自動監視対象に含まれない（運用改善候補）。
+- Stress workflowはrun helperで各filterに1件以上のpassed testがあることを確認し、選択漏れをfalse passにしない。CI cargo test / pnpm test / typecheck / buildはworkflowに存在するが本Batchでは実行していない。
+- Tool quality candidates: design compare scriptはbrowser.closeをfinallyで保証せずpage load失敗時にChromium processが残る可能性。固定1500ms待機でMock画面描画を待つためflaky候補。penrender.pyはframe未発見時StopIterationを表示するが開発補助ツールのCLI errorで優先度低。check-docsのdecodeURIComponent malformed escapeやcheck-messages parser edgeは追加unit testがなく別Batchで確認する。
+
+### Batch 71 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| CI / workflows | action SHA pin、read-only permissions、Rust/Frontend/Windows/Linux gates | workflow実行結果・OS実機 |
+| ASR packaging | required manifest・symlink/path guard・artifact hash manifest | stage OUT collision guard、official archive checksum |
+| Test harness | app-check false-green、perf failure exit status missing | RES-P2-035 / RES-P3-088 |
+| Trial updater | artifact exe hash check | atomic replace/rollback RES-P3-087 |
+| Dependency / license | Cargo/pnpm lock pinned、runtime license generator | vulnerability scan、Dependabot Cargo/npm |
+| NSIS / portable | bundle manifest re-check、artifact extraction verify in release workflow | install/upgrade/uninstall/WebView2/SmartScreen実機 |
+| Design / E2E | WebDriver/Playwright/Perf tools static review | Windows/Linux実行 |
+
+### Phase 0 棚卸し照合（暫定）
+- Baseline tree 8e9ba8e...を再取得。追跡ファイル947件、tree truncated=false。領域別はapps/desktop 442、crates 231、packages 118、docs 97、tools 34、.github 6、design 6、locales 2、root等。
+- Batch71でCI/build/package/E2E/device-test/design/trial scripts領域を静的レビューした。
+- 現時点でレビュー計画本文にパス文字列が明記されていないファイルが610件ある。これは過去Batchのスコープ説明がファイル単位でなく機能領域単位のため、610件すべてが未レビューという意味ではない。一方、パス照合だけでレビュー済みとみなすこともできない。ファイル単位coverage ledgerを作り、過去Batchの実際の取得範囲と照合する必要がある。
+- 未照合候補はdocs/ADR/spec/review/acceptance資料、design pen/画像、root dotfiles・license、残るexamples/benches/fixtures、Tauri NSIS/config、locale、generated contract、残存UI tests/CSS。Batch71だけでPhase0完全完了とは判定しない。
+- したがって **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batch以降でファイル単位coverage ledgerを段階的に埋め、未レビュー・対象外・既レビュー根拠を区別する。
+
+**結論:** CI workflows、workspace/package manifests、Tauri build/config/capabilities、配布スクリプト、bundle checker、license generator、E2E/device-test/design/trial toolsを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-034**（ASR staging output pathがsource/workspace rootと衝突した場合の再帰削除）と **RES-P2-035**（device-test runnerがテスト失敗後もexit 0）。新規P3は **RES-P3-087**（trial updaterのexe置換失敗時に旧版を自動復旧しない）と **RES-P3-088**（perf harnessが失敗時exit codeを非0にしない）。コード修正なし。テスト/CI/E2E/実機/脆弱性scanは未実行。mainへのマージなし。
+
