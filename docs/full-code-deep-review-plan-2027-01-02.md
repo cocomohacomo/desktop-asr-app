@@ -6354,3 +6354,54 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでは対象pathの履歴正規化と未検査pathの抽出を継続し、3-passレビューを行う。
 
 **結論:** Batch96は4ファイル・709行を3-pass静的レビュー。RES-P3-108を新規記録し、RES-P2-021を再確認。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 97: 外観適用・サンプル時刻フォーマッタの3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+- apps/desktop/src/app/appearance.ts（61行、blob 198685bf66be4140f287d62cd36d8ecd1dab21f3）
+- apps/desktop/src/app/format.ts（45行、blob e166da243b1e442cc289d64a0bf9ceada86259a9）
+- apps/desktop/src/app/format.test.ts（15行、blob 8638a4e279b8e99bc1d61853d41d593c02ebac67）
+- 合計3ファイル・121行。過去Batch内のフルパス出現を検索し、上記3ファイルが過去の明示対象として記録されていないことを確認して選定。
+- 関連参照（新規対象数に含めない）: apps/desktop/src/main.tsx（blob ce7972c8c78497bfa540c9b94fee1173abaaeec6）、apps/desktop/src/app/uiPrefs.ts（blob c53d3013c7d56260d5b2445f270fb2c3fdcd2389）、apps/desktop/src/app/lineHeight.ts（blob 14ce67107fe74cc4703dc4596078aaffaf2e5f4e）、apps/desktop/src/app/AppShell.tsx（blob 56b4379fe46cf7446a00428fe4e8021a80e528e6）、EditorStatus/VoiceprintDialog/PlayerBar/Timeline/Trim/ImportReview/projectMetadataのformat呼出元。
+
+### Pass 1: API契約・状態/データフロー
+- appearance.resolvedSchemeはthemeMode=system時だけOS dark preferenceを採用し、light/dark固定時はOS設定を無視する。toggleThemeModeは現在のresolved schemeの反対を固定themeModeとして保存するため、systemからのtoggleはOS現在値の反転に固定される。
+- appearanceAttrsはUiPrefsのtheme/font/buttonSizeをCSS varsへ変換。font idはFONTS検索、未知idは先頭fontへfallback。icon sizeはICON_SIZES検索、未知idはscale=1へfallback。theme paletteはdark/lightそれぞれのallowlist型。
+- applyAppearanceはdocumentElementのdata-theme/data-palette/colorSchemeと7つのCSS custom propertiesを更新。全変数が常に値を持つため欠落値でstaleになる経路はない。
+- main.tsxはroot存在を確認後、removeRetiredPrefs→startAppearanceをReact root renderより先に一度呼ぶ。StrictMode配下のcomponent effect再実行とは独立しており、StrictModeがstartAppearanceを二重実行する構造ではない。OS theme listenerとUiPrefs subscriberはmain window lifetimeに結び付く。
+- formatClock/formatShort/formatDurationはsample indexとsample rateから秒/ミリ秒を算出し、負値は0へclamp。formatDateTimeはinvalid Dateの場合に入力文字列をそのまま返し、valid時は端末local timezoneで表示。padは整数成分の2桁化。
+- format callsitesはEditorStatus/VoiceprintDialog/PlayerBar等のsample position表示、Trim/ImportReview/projectMetadataのduration表示。各呼出元はDocument Audio.sampleRateまたはBackend sampleRateを利用する。format.test.tsは基本の分/時/ミリ秒境界を静的確認。
+
+### Pass 2: 異常値・環境差・ライフサイクル・数値境界
+- resolvedSchemeはsystemDarkのdefault引数を使うため、明示dark引数を渡す単体検証が可能。window未定義時systemDarkはfalseへfallbackする。ただしapplyAppearanceのdefault rootはdocument参照であり、start/applyはbrowser entrypoint専用。SSRから直接呼ぶ契約はない。
+- startAppearanceはsubscribeUiPrefsのunsubscribe関数を保持せず、matchMedia listenerにもremove処理がない。ただし実際の呼出元はmain.tsxのmodule entryで1回だけ、listenerの寿命はwindow lifetimeと一致する。現構成で再起動/再mountのたびに同一windowへ積み増す経路は確認できず、リーク指摘にしない。関数を複数回呼ぶ将来の契約は明文化/guard候補。
+- matchMediaは存在をtypeofで検査してからaddEventListener?.("change")を呼ぶ。古いMediaQueryList.addListenerだけの環境ではOS theme変更追従がない可能性があるが、現行Tauri対象WebViewの実バージョン/サポート表をこの静的レビューでは検証できない。runtime compatibility issueとは確定せず、Windows WebView2/macOS WKWebView/Linux WebKitGTKの実機確認項目に留める。
+- format関数はrate=0/NaN/Infinityを内部検証しない場合、Infinity/NaNを含む表示文字列を生成し得る。しかし主要callsiteはDocument Audio.sampleRateまたは認識sampleRateを使用し、Core/domainでsample rateを正値に制約する契約を前提とする。今回の呼出元で0/非有限rateを生成する経路は見つからず、新規findingにしない。format単体のrate=0/NaN/Infinityテストは不足。
+- samplesの巨大値はNumber safe integerを越えるとミリ秒/秒への丸め精度が失われ得る。Document sample indexはCore u64由来でJS numberへ変換される境界があり得るが、format.ts単体の問題とせず、contract/bridgeでsafe integerまたはBigIntを保証するかは別途横断確認が必要。通常の音声長の範囲で実測/再現根拠がなく、P2/P3に昇格しない。
+- formatDateTimeはISO parserに受理される文字列をDateで解釈し、端末local timeへ変換する。関数名/コメントと表示目的に合致し、UTC表示と誤認させる実装ではない。タイムゾーンDST/invalid dateの追加testsはない。
+- P0/P1/P2/P3新規指摘なし。テスト実行なし。
+
+### Pass 3: 反証・呼出元横断・テストギャップ
+- appearanceの実callsiteはmain.tsxの一度だけで、AppShellはtoggleThemeModeを利用するだけ。RecorderWidgetも同じmain entryでappearanceが先に適用される。設定変更はuiPrefs.updateUiPrefs→listeners→applyAppearanceの同期連鎖。OS changeはMediaQueryList change event→applyAppearance。初期描画前に適用するためtheme flashを抑える順序。
+- UiPrefsは既にparseUiPrefsでthemeMode/lightTheme/darkTheme/font/buttonSizeをallowlist化し、bodySizeを有限値/13..28pxへclampする。appearanceAttrsのfallbackは防御的だが通常の永続化値はvalid。保存JSON破損時もparseUiPrefsが既定値を返す。uiPrefs内部のstorage failure/別window eventはBatch64の範囲で既存レビュー済みのため、今回の主対象に重複登録しない。
+- format callsitesは音声sampleRateが未設定/nullableの場合にUI側でfallbackまたは表示条件を持つ箇所がある。ImportReviewはrate truthyを確認してからformatDurationを呼ぶ。projectMetadata/TrimはAudio存在時にsampleRateを利用する。EditorStatus/VoiceprintDialog/PlayerBarはCore Audio/stream sampleRateを利用する。呼出元で0を明示的にformat関数へ渡すcounterexampleは今回確認できず。
+- format.test.tsは正のrateでclock 61.2s/3723.5s、short 76s/3676s、duration 132sを確認する。欠落: rate<=0/nonfinite、samples negative/nonfinite、safe integer上限、formatDateTime invalid/offset/DST、0時未満/24h超の期待仕様。これらは入力契約/UX仕様を定めた上で追加するtest gap。
+- False-positive review: startAppearanceがcleanupを返さないことは単独ではleakを示さず、main entryのwindow-lifetime singletonとして設計されている。formatClockのhoursは24でwrapしないため長時間録音で24h超を表示できる。formatShortも時間が1以上ならhourを表示する。formatDurationも時刻ではなく長さとしてhoursを保持する。formatDateTimeだけlocal timezoneであることはコメントどおり。
+- 3-passで新規findingなし。静的レビューのみ。Vitest/TypeScript/lint/build/ブラウザ/OS theme switching/複数window/長時間音声実機検証は未実施。
+
+### Batch 97 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| appearance.ts | 3-pass | main entry singleton、theme/font CSS vars、OS preference listener |
+| format.ts | 3-pass | sample/rate formatting、local datetime |
+| format.test.ts | 3-pass | 正常系のみ。異常rate/非有限値/date境界tests不足 |
+| 新規P0/P1/P2/P3 | なし | 入力制約はCore/contract呼出元に依存 |
+| 実行検証 | 未実施 | Vitest/TS/build/OS theme/複数window/長時間音声 |
+
+### Coverage reconciliation
+- baseline treeは947 blobs、tree.truncated=false。過去Batchの「対象」「対象と取得範囲」「対象ファイル」「対象と境界」等の記載形式を正規化せずに単純抽出した数値は正確なpath coverageではない。本文中の関連参照pathを主対象と誤認することも避ける必要がある。
+- Batch97では3主対象pathの過去計画書中のフルパス出現を確認し、いずれも過去の明示対象として記録されていないことを確認した。ただし全Batchの対象一覧正規化は未完了であり、全947ファイルの重複排除済み累計は引き続き未確定。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでも対象pathの正規化と未検査pathの抽出を継続する。
+
+**結論:** Batch97は3ファイル・121行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし、テスト/CI/実機検証なし、mainマージなし。
