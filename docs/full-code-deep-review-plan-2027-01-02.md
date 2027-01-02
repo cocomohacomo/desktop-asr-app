@@ -5908,3 +5908,48 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは未照合docsのうちUI/設計/受入・障害注入文書を優先し、並行して非docsのpath-level coverage mappingを進める。
 
 **結論:** Batch88は3文書・計624行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード修正なし、テスト/CI/Release/実機再実行なし、mainマージなし。
+
+## Batch 89: UI/pen整合・UI仕様ギャップ・機能UX実装計画の3-pass再監査（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `docs/ui-pen-alignment.md`（197行、blob `0ffa69df4cfa40c98845ab66e35c8cdf195e0774`）
+- `docs/ui-spec-gap-refactor-2026-12-16.md`（156行、blob `83f5206f9211498262812daab678d72e4278ef3f`）
+- `docs/ux-feature-implementation-plan.md`（279行、blob `912f734cac866ba67901cfeef962c989d508707f`）
+- 合計632行。各文書のbaseline全文を対象に、Batch 84〜88の既存RES、後続文書内の追記、UI仕様の更新履歴と照合。ソースコード、テスト、CI、実機は今回実行していない。
+
+### Pass 1: 要求・責務・記載範囲
+- UI/pen整合文書: Command/CoreEventの配線主張、APP-01〜17の画面差分、未対応一覧、WorkspaceShell/辞書ライブラリ、2026-12-17以降のv5.12〜v5.19追記、本文レイアウト修正を確認。特に「未対応」欄と後続追記を別の時点の記述として抽出。
+- UI仕様ギャップ文書: G1〜G13、D1〜D4の決定、R1〜R8、仕様改訂一覧、2026-12-16対応結果、v2.10編集支援追補を確認。R7の設定パネルfocus trapと、一般モーダルのfocus管理を同一実装とみなさず、対象コンポーネントの範囲を分離。
+- UX実装計画: UX-01〜17の要求・優先度・受入条件、必須不変条件、CI投入前ゲート、2026-12-11 main状態表、UX各第1段、A1〜A5/B1〜B3/C1〜C6/D1〜D3の追補を確認。実装記録・Mock試験・実機受入の証拠区分を抽出。
+
+### Pass 2: 後続記録・時系列照合
+- UI/pen整合文書の冒頭「未対応」欄は2026-12-10時点の一覧を基礎にしている一方、同一文書後半には2027-01-01のv5.19まで追記されている。APP-09の2段取り込み画面はUX実装計画のUX-08で実装済みの記録があり、APP-13辞書カテゴリとAPP-14ショートカットもUX-12/UX-11の実装記録および後続の画面更新と整合しない。従って冒頭一覧を現行未対応一覧として読むことはできない。APP-05キャレット状態、APP-02時間アンカー、APP-12試聴等は別途現行仕様・コードを確認しない限り未解決と断定しない。
+- UI仕様ギャップ文書はD1〜D4の決定後、R1〜R8と仕様改訂を完了したと明記し、残りをG12 pen.dev frame更新に限定。UI/pen整合文書の「旧レイアウトのpen frameのみ残る」と整合する。R7の設定パネル内focus trap完了は、既存RES-P2-030の汎用aria-modal dialog focus escape（対象は一般ダイアログ）を解消した証拠にはならない。既存RESを重複起票しない。
+- UX実装計画のUX-14第1段にある「実アプリCoreはlimitedByMemoryを常に空、FeatureStates未送信」という観察は、同文書後段のA1にあるEngineFactory::features、resources、set_features、memory-based gatingの実装記録と時間的に競合する。第1段時点の観察としては保持できるが、A1後も現行状態として有効な記述ではない。既存RES-P3-092（OfflineEngineStateの遷移/表示）とは対象が異なるため、同RESでA1のFeatureStates送信まで解決済みと推定もしない。
+- UX実装計画の基準仕様v3.14・基準commit 05f2237・2026-12-11 main表は当時のスナップショットとして扱う。現在のmain/基準仕様を示す値に読み替えず、後続の仕様・RES・実装記録を優先する。
+- UI仕様ギャップ文書のR1〜R8完了表は実装記録であり、現在の全画面・全OSでのアクセシビリティ、長大リスト性能、実機レイアウトを再検証した証拠ではない。過去Mock/Playwright記録も今回再実行していない。
+
+### Pass 3: adversarial / contradiction / false-positive
+- UI/pen整合文書の「未対応」欄と後続追記は、同一文書内に異なる時点の状態が併存しており、現行の未対応表としては誤読を誘う。APP-09/13/14の古い未対応表示を現行課題として再起票せず、冒頭一覧に「2026-12-10時点の履歴」と明示し、後続更新で閉じた項目を反映する必要がある。これを **RES-P3-101** とする。
+- UX実装計画UX-14のCore状態に関する第1段の観察は後続A1の同一文書内記録で更新されている。履歴として残すこと自体は誤りでないが、現行状態と読めるため「A1で更新済み、以後は後続RES/実装を参照」と明示する必要がある。これを **RES-P3-102** とする。RES-P3-092とは対象・結論が異なり、重複ではない。
+- UI仕様ギャップ文書のG12以外のR1〜R8完了は、同文書内の決定・対応結果・v2.10追補と矛盾しない。汎用dialog focus issueを設定パネルのfocus trap完了で解消扱いにしない。
+- UI/pen整合文書に記載された2027-01-02のWebKitGTK/Chromium挙動修正は、利用者報告と文書記載として記録されているが、今回のレビューでは再現・実機確認していない。完了した検証結果へ昇格させない。
+- 3文書の記述から新規独立P0/P1/P2のコード不具合は確定しなかった。既存RES-P2-030/P3-092等を重複起票しない。今回の新規は文書の時点表示・状態整合に関するP3のみ。
+
+### Batch 89 判定
+| 文書 | 判定 | 留意点 |
+|---|---|---|
+| UI/pen alignment | 197行3-pass | 冒頭の未対応一覧は後続v5.12〜v5.19追記と時点が混在。RES-P3-101 |
+| UI spec gap/refactor | 156行3-pass | D1〜D4/R1〜R8完了とG12残件を照合。一般dialog focus issueとは分離 |
+| UX feature implementation plan | 279行3-pass | UX-14第1段観察は後段A1で更新。RES-P3-102 |
+| 新規P0/P1/P2 | なし | ソース再検証なし。既存RESとの重複回避 |
+| 新規P3 | RES-P3-101、RES-P3-102 | 文書の時点・状態表示の整合性 |
+
+### Phase 0 path coverage update
+- Batch89で上記3 docs pathsをbaseline blob SHA付きで明示し、計632行を3-pass対象として記録。
+- Batch88までの保守的な明示対象125 unique pathsに3 pathsを加え、**128 unique paths**。docsは97件中**56件**が明示的対象に対応し、**41件**が未照合。これは対象欄の明示pathを重複排除した保守値であり、全体coverageの確定値ではない。
+- 非docs 850 pathsのpath-level 3-pass証跡は未完成。過去の機能別レビューをpath単位へ対応付け、source/test/config/fixture/generated/binary/assetsを区分する必要がある。
+- Pen資産2件の全画面・全レイヤー・asset参照検査、PNG比較画像4件の視覚検査、assets placeholderの扱いは未完了。
+- **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchではdocsの残りを続けるだけでなく、非docs 850 pathsのcoverage ledger再構成と、UI/設計画像資産の検査モードを明示して進める。
+
+**結論:** Batch89は3文書・計632行を3-pass静的レビュー。新規P0/P1/P2なし、新規P3-101/102。コード修正なし、テスト/CI/実機再実行なし、mainマージなし。
