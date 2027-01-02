@@ -5956,7 +5956,7 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 
 ## Batch 90: GitHub Actions / Dependabot pipelineの3-passコード・設定レビュー（2027-01-02）
 
-### 対象（baseline 8e9ba8ea7b9f7349a930e0e0f3f6e8d3）
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
 - .github/dependabot.yml（blob 2136c8e18cf5f7eac0680669fe593c55ce9d7b66）
 - .github/workflows/ci.yml（blob 222b89f10c9a1dfc46ad88bfd1922e8bd6c59625）
 - .github/workflows/docs.yml（blob e269e44bb43e422d9447ee1525ecaa25ae47b72d）
