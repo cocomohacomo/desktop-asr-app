@@ -3812,3 +3812,82 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Native AAC | Windows-only path and file handle semantics traced | Windows device test and shutdown interruption test |
 
 **結論:** Audio export actor/worker、VDoc encode path、atomic replace helper、Tauri export grant/file writer、backend IPC、StatusBar rejection feedbackを3 passで静的レビュー。新規P0/P1/P2なし。既存RES-P2-012を再確認し、RES-P3-004のshutdown lifecycle根拠を補強。コード修正なし。テスト未実行。mainへのマージなし。次はspeaker/voiceprint actions、recognition command dispatch、app-core actor command guardの残りをレビューする。
+
+## Batch 53: Speaker・Voiceprint・speaker relabel・backup/restore flow
+
+### 対象ファイル
+
+- crates/app-core/src/speakers.rs (369 lines)
+- crates/app-core/src/speaker_fix.rs (246 lines)
+- crates/app-core/src/voiceprint.rs (978 lines)
+- crates/app-core/src/voiceprint_backup.rs (361 lines)
+- crates/app-core/src/enroll_quality.rs (197 lines)
+- crates/app-core/src/actor/voiceprints.rs (161 lines)
+- crates/app-core/src/actor/recognition.rs (1,276 lines; relabel/recovery/voiceprint synchronization ranges and call sites)
+- crates/app-core/tests/speakers.rs (278 lines)
+- crates/app-core/tests/speaker_check.rs (236 lines)
+- crates/app-core/tests/voiceprint.rs (550 lines)
+- crates/app-core/tests/voiceprint_backup.rs (579 lines)
+- crates/asr-adapter/src/voiceprint.rs (466 lines)
+- apps/desktop/src/app/voiceprintSource.ts (53 lines)
+- apps/desktop/src/app/voiceprintEligibility.ts (54 lines)
+- apps/desktop/src/app/speakerUsage.ts (51 lines)
+- apps/desktop/src/components/SpeakerManager.tsx (314 lines)
+- apps/desktop/src/components/VoiceprintList.tsx (187 lines)
+- apps/desktop/src/components/VoiceprintDialog.tsx (86 lines)
+- MainEditor voiceprint dialog/command callbacks and actor voiceprint service lifecycle cross-check.
+
+### 1回目: ドメイン契約・状態遷移・データ整合性
+
+- Speaker create/rename/role/merge/delete, duplicate name normalization, stable SpeakerId, recognition label remapping, Undo/Redo SpeakerOp ordering and history integrationを追跡。
+- merge/deleteはdocument structure replacementとspeaker list/recognition labelsを1 transactionで更新し、base revision、saving rejection、speaker referencesの一貫性を確認。
+- SpokenFinalsのFinal stream/span/channel/label/named tracking、Relabel turn batching、speaker_count/turn_index handling、microphone overlap exclusion、manual assignment/reviewed protectionを確認。
+- apply_relabelはcurrent job/re-recognition/text recognition stateをguardし、document snapshotを作り、speaker identityの変更をDocumentChange + SpeakerOpとしてcommitする経路を追跡。
+- VoiceprintStore正本とDocument speakerの分離、VoiceprintState ready/loading/accessDenied/unavailable/working、single operation busy guard、専用worker、VoiceprintDoneのoutcome/status/profiles/auto_backup/backupsを確認。
+- Enroll range validation（recording、audio、sample bounds、3〜120秒、profile existence、passphrase validation）、mono conversion/PhaseMixer、quality assessment、engine reloadのタイミングを追跡。
+- Backup/restore: device sealed store vs passphrase sealed pack、7 generation retention、manifest SHA-256、source validation、set-aside, replace_store, store.reload, put_back, recognizer reload and noticesを追跡。
+- UI SpeakerManager/VoiceprintList: readOnly/storeReady/working/segment eligibility, speaker name matching, active segment and isolated segment selection, confirm-before-delete, merge/delete confirmation, command rejection displayを確認。
+- voiceprintEnrollBlockerのaudio/readOnly/locked/precision/sampleRate/duration/mixed-speaker constraintsとCore側の独立validationを照合。
+
+### 2回目: 異常系・競合・リソース・復旧
+
+- Voiceprint workerはCoreがworking=trueにしてからspawnし、actor側で1件ずつ処理。完了後はVoiceprintDoneをactor mailboxへ返し、done.changed()時のみrecognizer.reload_voiceprints。voiceprint_readyがworkingを拒否するため二重変更は抑止。
+- Native adapterのVoiceprintStore.reloadはResultを返し、list/statusはnative storeの現在状態を読む。VoiceprintStoreのstatus/list/enroll/rename/active/deleteのerror code分類とAccessDenied/OtherModel/Busy/NotFound/NotReadyを確認。
+- run_opは変更outcome後にstatus/listを取り直し、profilesをUIへ反映。変更失敗時はauto backupを作らず、Refresh成功時と成功した変更だけdevice backupを検討する。
+- Device restoreはset_aside→atomic replace→store.reload→statusの順で検証し、失敗時put_back→reloadする。既存RES-P2-008（Voiceprint recovery failure rollback）と照合。
+- Passphrase restoreはset_aside後にrecognizer.import_voiceprintsを実行し、成功後store.reloadを呼ぶ。import failure時にset_asideをput_backしない点は既存RES-P2-008の対象として再確認。store.reload()の戻り値も無視しているが、その後run_opがstatus/listを呼び、actorがdone.changed()時にrecognizer.reload_voiceprintsするため、今回の静的証拠だけで独立した誤成功/データ不整合とは断定せず、新規P2にしない。reload error injection testは不足。
+- VoiceprintBackups::listは.jsonをread_dirから列挙しserde parse、body existenceを確認する。manifest size fieldはlist/sourceで実データ長と比較されず、metadata/body読み込みはunbounded。app-managed backup folder内の破損/巨大ファイルで起動後のrefresh/backup listがメモリを消費する可能性はあるが、利用者profile内のローカルファイルで、実際の規模/到達性も未測定のためP3 hardening candidateに留め、P2へ昇格しない。
+- Backup generation uses timestamp ID and existence loop; body is written before metadata, metadata atomic write failure removes body. prune runs after successful manifest commit. source(Backup) re-reads list and body and validates SHA-256; source(File) validates header only, with actual passphrase/decryption delegated to engine.
+- set_aside uses timestamp-only name and std::fs::copy, trim_aside retains newest 3 lexicographically. Same-millisecond restore collision is theoretically possible; repeated restores can overwrite an aside. Worker serializes operations, and no reproducible user-impacting case was established, so no P2.
+- read_mono reads audio in bounded 65,536-frame chunks and PhaseMixer averages channels, retaining phase sums across chunks. Core validates start<end and end<=audio frames before enqueue; no underflow path from public command.
+- Enroll quality assessment computes 20ms frame RMS, clipped ratio, voiced duration and SNR; samples empty/short and sample_rate zero paths are handled. Extremely large PCM allocation remains bounded by 120-second Core range.
+- SpokenFinals.accept uses event turn_index/speaker_count and stream continuity. Native ASR event source is expected to supply valid nonnegative turn index/count; integer overflow/malformed event boundary lacks external untrusted event ingress evidence. No P2.
+- Speaker merge/delete operations are history-backed and document structure validation ensures only existing IDs are reassigned. apply_speaker_ops/revert_speaker_ops use stored labels/indices and preserve manual name/role.
+- UI VoiceprintList has busy disabling destructive/status controls while store loading/working/unavailable; rename uses PersonRow's own command callback. Add-voice and enroll derive a candidate segment and Core revalidates actual audio quality.
+- voiceprintSegment prefers active eligible segment; otherwise longest isolated speaker-only utterance then longest usable candidate. This can select overlapping utterance if all overlap, explicitly documented fallback; it is still single-speaker. No finding.
+- No tests were run. Test source covers speaker Undo/Redo, relabel/manual-review behavior, enrollment quality/phase cancellation, busy serialization, restore device/passphrase, wrong passphrase, and backup generations.
+
+### 3回目: counterexample・false positive・test gap
+
+- 新規P0/P1/P2なし。既存RES-P2-008（passphrase restore失敗時にset-asideした元ストアをrollbackしない）、RES-P2-011（user-created speaker誤削除）と照合し、別IDを重複追加しない。
+- Device restore failure counterexample: device key mismatch makes store.reload/status fail; original aside is restored and store reload attempted. This path has explicit rollback.
+- Passphrase restore failure counterexample: wrong passphrase is rejected by import before writing in the tested fake engine; existing real engine import failure may occur after partial mutation, and no put_back occurs. Existing RES-P2-008 correctly remains open. Tests verify wrong passphrase on a fresh empty store, but do not verify preservation of a populated destination store after malformed/partially-written import.
+- False-positive review: ignoring passphrase branch store.reload() error alone is not promoted because run_op immediately queries status/list and actor reloads recognizer on done.changed(). Add a fake reload failure test to clarify whether UI can report success with stale profiles.
+- Voiceprint backup metadata unbounded read and missing Meta.size verification remain P3 hardening candidates; not counted as new confirmed P2 because backup folder is app-managed local data and no practical resource-exhaustion path was demonstrated.
+- Speaker rename normalization intentionally folds full-width digits, while same exact original name returns unchanged. It does not apply Unicode case folding beyond documented frontend nameKey matching; UI voiceprint matching is case-insensitive and full-width digit aware. Core speaker duplicate check is narrower by design; no collision that breaks identity mapping was confirmed.
+- Test gaps: backup malformed/oversized manifest cap and body size validation; restore rollback after partial passphrase import and reload failure; worker panic/disconnect while working=true; VoiceprintStore native cross-process lock timeout; concurrent external store modification between status/list and engine reload; React command rejection/throw handling; SpeakerManager selection stale revision and dialog lifecycle; relabel out-of-order/duplicate turn indices and overlapping microphone pieces.
+- No P0/P1/P2 newly identified. Static source review only. cargo tests, ASR native library, filesystem fault injection, React/Vitest, cross-process lock and device restore were not executed.
+
+### Batch 53 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Speaker CRUD/merge/delete | history atomicity and label remapping reviewed | existing RES-P2-011; test stale revision/rollback |
+| Speaker relabel | turn batching, overlap, manual protection reviewed | malformed/out-of-order turn integration tests |
+| Voiceprint operations | validation, worker serialization, status and engine reload reviewed | worker panic/disconnect recovery test |
+| Voiceprint enrollment | sample bounds, phase mixer, quality and profile identity reviewed | quality thresholds/native model tests |
+| Backup/restore | device rollback, passphrase import and hash verification reviewed | existing RES-P2-008; partial import/reload failure tests |
+| Backup metadata | manifest parsing and body checks reviewed | P3 cap metadata reads/validate Meta.size |
+| Speaker/voiceprint UI | eligibility, busy/readOnly and confirmation flows reviewed | React rejection/throw and stale-selection tests |
+
+**結論:** Speaker CRUD/Undo/Redo、speaker relabel、voiceprint store/worker、enrollment quality/audio conversion、device/passphrase backup/restore、adapter、SpeakerManager/Voiceprint UI、関連testsを3 passで静的レビュー。新規P0/P1/P2なし。既存RES-P2-008/011を再確認し、重複登録しない。Voiceprint backup metadataの無制限read/size検証不足をP3 hardening candidateとして記録。コード修正なし。テスト未実行。mainへのマージなし。次はrecognition command dispatchとapp-core Actorのcommand guardをレビューする。
