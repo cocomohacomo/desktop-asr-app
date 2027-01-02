@@ -3330,3 +3330,81 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | useSelectionLoop.test.tsと関連callsite/testを静的確認 | hook単位の遅延IPC・unmount・連続入力・queue切替テスト。テスト未実行 |
 
 **結論:** Document/session、draft/IME、find/replace、body selection/focus、range queue、playback/followの12 hookと5 helperを3 passで静的Deep Reviewし、MainEditor/Transcript/Timeline/SegmentTextの呼出契約をcross-check。RES-P2-022（SegmentTextのdraft commitが5 round上限後も未同期状態でtrueを返し、save/再認識等の後続操作を通す）を追加。新規P0/P1なし。hook integration testsおよびVitest/Playwrightは未実行。コード修正なし。mainへのマージなし。次段階は残りのapp hooksとMainEditor/Transcript/Timeline/SegmentTextのUI component全域、続いてcomponents配下の各dialog/panel/controls、CSS、backend adapters、Tauri command/type/build/release scriptsを継続する。
+
+
+---
+
+## Batch 46: 本文入力補助・キャレット位置変換・選択復元ユーティリティ（2027-01-02）
+
+### 対象ファイル
+
+完全取得した実装ファイル:
+- `apps/desktop/src/app/bodyClipboard.ts` (83 lines)
+- `apps/desktop/src/app/bodyKeys.ts` (247 lines)
+- `apps/desktop/src/app/bodyText.ts` (52 lines)
+- `apps/desktop/src/app/caretTime.ts` (98 lines)
+- `apps/desktop/src/app/carriedCaret.ts` (129 lines)
+- `apps/desktop/src/app/centerSegment.ts` (31 lines)
+- `apps/desktop/src/app/changedPoint.ts` (96 lines)
+- `apps/desktop/src/app/movedOffset.ts` (71 lines)
+
+関連テストを完全取得・静的確認:
+- `bodyText.test.ts`
+- `carriedCaret.test.ts`
+- `centerSegment.test.ts`
+- `changedPoint.test.ts`
+- `movedOffset.test.ts`
+
+関連契約のcross-check:
+- `documentSelection.ts`: UTF-16 DOM pointからgrapheme offsetへの変換、grapheme途中を拒否するselectionSpan、DOM selection復元。
+- `useBodySelection.ts`: carriedSelectionの復元呼出経路。
+- `useCaretOperation.ts`: OpResultのselection/point復元。
+- `verticalCaret.ts`: grapheme単位のglyph収集と上下移動。
+- backend indexのBackend抽象化。これらcross-checkファイルは本バッチで全域再レビューしたとは扱わない。
+
+### 1回目: 機能契約・状態・座標系のレビュー
+
+- bodyClipboard: 本文をまたぐcopy/cut/paste、独自MIMEの優先、話者名を含む共有テキストと本文のみの内部テキストの分離、readOnly gate、native cut fallbackを追跡。
+- bodyText: CRLF/LF正規化、空行除去、和文/欧文の空白挿入、paragraphStarts、segment境界、grapheme indexによる範囲抽出を確認。
+- bodyKeys: transcript capture/bodyのkey policy、Ctrl/⌘A、cross-selection collapse/extend/move、composition開始、本文外focus移動、段落三連クリック選択を確認。
+- carriedCaret/movedOffset: replacement counterpart構築、削除時の時間位置fallback、複数segment連結文字列上のoffset移送、境界とselection方向の保持を確認。
+- changedPoint: 共通prefix/suffix、surrogate pair補正、split/join undo/redo、marks-only変更、同一chunkの前段差替えを確認。
+- caretTime: selectionchangeのrAF coalescing、LocateText request/response matching、external store subscription、cleanupを確認。
+- centerSegment: reduced-motion、large segment threshold、scrollIntoViewのfallbackを確認。
+
+### 2回目: Unicode・競合・性能・異常系レビュー
+
+- **RES-P3-066候補**: movedOffsetはUTF-16 surrogate pair途中を補正するが、combining mark/variation selector/ZWJ等のgrapheme境界は保証しない。carriedPointが返すcodeUnitをdocumentSelection.selectionSpanがgraphemeOffsetFromCodeUnitで検証し、grapheme途中ならnullを返すため、再認識等で本文が結合文字列へ変化した際にcollapsed caretやselectionの復元が成立しないケースを構成できる。
+- movedOffsetのLCS DPは積4,000,000を上限に割合fallbackへ切替え、DP配列は最大約4,000,000要素のUint16Array。上限判定は積であり、対象文字列長が極端に大きい場合の配列サイズ/割当失敗を別途考慮すべきだが、通常のsegmentサイズや呼出上限の実測根拠がないためP2へ昇格しない。割合fallbackの選択精度は別のUX検証項目。
+- bodyKeysの本文全選択は全editable hostのtext nodeを列挙し、三連クリックはparagraph内hostを列挙する。全体走査はあるが、ユーザー操作時のみであり、今回のコードだけから実害のあるhot pathは立証できない。
+- bodyText.selectedTextは対象segment sliceと各segment grapheme配列を処理する。巨大選択時のメモリ増加はあるが、文書全体の複製や無制限再帰はない。入力サイズ上限・実測が不明のため性能findingにはしない。
+- caretTime.locateTextはsubscriptionを先に登録し、invokeがaccepted以外ならunsubscribeしてnullを返す。accepted後に対応eventが来ない場合はresolveされないため、event delivery failure時の待機が無期限になる可能性がある。現行Backendのevent delivery保証と呼出側timeout/cancel契約を追加確認すべきだが、delivery failureが実際に発生する根拠が不足するためfindingにはせずtest gapへ記録。
+- useCaretTimeのasked keyはsegmentId+grapheme offsetでありrequest generation/revisionを持たない。同一位置の文書差替えで旧responseと新responseが同じkeyになる可能性はあるが、backend event orderingとdocument replacement時のLocateText動作の保証を確認できないためP2/P3登録しない。
+- bodyClipboardのmodule-level lastCopyは共有文字列一致で内部MIMEを復元する。外部clipboardが直前の内部copyと同じtext/plainを持つ場合も内部plainを選ぶが、同一共有文字列に対応する本文を貼る挙動であり、データ損失やsecurity boundaryの破綻とは判断しない。
+- centerSegmentはelementの高さとscroller.clientHeightを比較し、reduced motion時にautoを指定する。scrollIntoViewが未実装/throwする環境での挙動、scroll container nested layoutはbrowser integration test項目。
+- changedPoint/commonPrefixは共通prefixがhigh-surrogateで終わる場合に一つ戻し、tail側も最後の位置を調整する。combining grapheme全体を保持する保証はなく、caret復元のgrapheme境界はRES-P3-066と共通の課題。
+
+### 3回目: counterexample・反証・test gap
+
+- **RES-P3-066を確定**。根拠: `movedOffset.ts::movedOffset` はUTF-16位置の前後一致/置換範囲を使い、surrogate low-halfだけを補正する。`carriedCaret.ts::carriedPoint` はこの値をSegmentPoint.codeUnitとして返す。`documentSelection.ts::selectionSpan` はgraphemeOffsetFromCodeUnitがnullならselection全体をnullにする。
+  - Counterexample: before text `"か"` の末尾codeUnit=1にcollapsed caretがある状態で、after textが分解表現 `"か\\u3099"`（基底文字+結合濁点）に変わる。movedOffsetは共通prefix長1としてoffset=1を返すが、afterのcodeUnit=1は1 graphemeの途中。carriedPointはこの位置を返し、selectionSpanはnullとなる。useBodySelection.restorePointsではそのselection/caretの復元に失敗し得る。
+  - 影響: 再認識・segment差替え後のキャレット/選択位置の復元失敗。本文そのものの破損は確認していないためP3。variation selector、emoji modifier、ZWJ sequence、regional indicatorも同種の回帰テスト対象。
+  - 修正方向: movedOffsetまたはcarriedPointの出力をafter textのgrapheme boundaryへ正規化し、selection anchor/focusの方向とend semanticsを保持。境界へ丸める規則を仕様化し、結合文字・異体字セレクタ・skin tone・ZWJ family・flagを追加テスト。
+- Existing tests cover common ASCII/Japanese text replacement, split/join, deleted segment, multi-step replacement, surrogate-related code point handling in changedPoint/movedOffset. They do not cover combining mark/variation selector/ZWJ grapheme boundaries through carriedPoint -> selectionSpan integration.
+- bodyClipboard/bodyKeys/caretTime have no dedicated tests in this reviewed set. Add tests for cross-segment clipboard payload, external identical text clipboard, readOnly cut/paste, IME Process/229, Ctrl+A field exclusions, stale TextLocated event ordering, accepted-without-event timeout/cancel.
+- False-positive review: no evidence of unbounded retained state in the eight implementations; replacement history is capped at 16; caretTime listeners and RAF are cleaned up. No P0/P1/P2 finding from this batch. RES-P3-066 is the only new finding.
+- Tests were statically inspected only. Vitest/Playwright/browser/IME and Tauri runtime tests were not run.
+
+### Batch 46 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Clipboard/body text | copy/cut/paste payload、paragraph formatting、internal MIMEを確認 | cross-browser clipboard integration |
+| Keyboard/IME | edit key routing、cross-selection、Ctrl+A、composition startを確認 | IME/browser integration、field edge cases |
+| Caret replacement | split/join/re-recognition replacement chain、LCS offset alignmentを確認 | RES-P3-066 grapheme boundary normalization |
+| Changed point | undo/redoのchanged rangeとsplit/join positionを確認 | combining grapheme cases |
+| Caret time | subscription、request key、rAF、cleanupを確認 | event missing timeout/cancel、stale same-key response |
+| Scroll centering | tall element/reduced motion behaviorを確認 | nested scroller/browser behavior |
+| Tests | 5 test filesを静的確認 | bodyClipboard/bodyKeys/caretTime専用tests、Vitest未実行 |
+
+**結論:** 本文clipboard/keyboard/text helper、caret time、replacement/caret mapping、changed point、center segmentの8実装ファイルと5テストファイルを対象に3 passの静的Deep Reviewを実施。RES-P3-066（movedOffset/carriedPointがUTF-16位置を返し、combining graphemeの内部へキャレットを置くためselectionSpanがnullとなり復元に失敗する）を追加。新規P0/P1/P2なし。コード変更なし。Vitest/Playwright/browser/IME実行なし。mainへのマージなし。次はMainEditor/AppShellおよびTranscript/Timeline/SegmentTextのコンポーネント群をサイズ別に分割し、呼出契約と実装を3 passずつレビューする。
