@@ -6405,3 +6405,67 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでも対象pathの正規化と未検査pathの抽出を継続する。
 
 **結論:** Batch97は3ファイル・121行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 98: デスクトップ基盤の予約時計・診断ログ・画面復旧・ウィンドウ制御の3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+- apps/desktop/src-tauri/src/alarm.rs（91行、blob 30f1225ea7eee28a2f3d28cf9fdb700bec3fb4d3）
+- apps/desktop/src-tauri/src/applog.rs（241行、blob be02a2049089e6478074aa4baacbb7f3a073c4c8）
+- apps/desktop/src-tauri/src/hung_page.rs（282行、blob ae6ee27118bf5fc7b1748fd8deeaa434458f348b）
+- apps/desktop/src-tauri/src/linux_render.rs（56行、blob 6693474cb0b2f0a11e88ae09d6a113685dfe8671）
+- apps/desktop/src-tauri/src/window_ui.rs（528行、blob c26620db299843882d02c303d3e94eff7ceb43b6）
+- 合計5ファイル・1,198行。baseline commitから各ファイル本文とblob SHAを取得。関連参照のmain.rs（7行、blob a3d7933e7c4fc69589fb7eaf60a5f9498099a25c）も起動接続確認に使用し、主対象には含めない。
+
+### Pass 1: API契約・状態遷移・データフロー
+- alarm.rs: set_alarmはAtomicU64 generationを更新して旧workerを無効化し、Noneでキャンセル。workerはStayAwakeを保持し、wait_untilがSystemTimeをTICK=500ms間隔で確認。時刻到達時のみmain windowへapp-alarmをemit。documents_dirはDocuments取得失敗時homeへfallback。
+- applog.rs: data_dir/logsへappend sinkを初期化し、panic hookを差し替え。logはwithout_namesで伏字化しUTC timestampと改行1行化を行ってstderr/ファイルへ出力。1MiB超過を次回log時に1世代rotate。eventはWarning/Error NoticeとStatusChanged issueの差分を記録し、rejectedはcommand名と拒否理由を記録。
+- hung_page.rs: CloseGuardに連動するclose requestのasked/answered sequence、watching/reopening、Core statusからのrecording状態観測、page ping/pong、OS dialog、StopRecording、window destroy/recreateを追跡。Linuxはreplace_window前にWebKit web processをterminate。再生成後にCloseGuardとping stateをreset。
+- linux_render.rs: NVIDIA driver file存在かつ環境変数未指定の場合のみself execでCPU renderingを設定。既存環境変数は尊重。hung-page recoveryからLinux web process terminateを呼ぶ。
+- window_ui.rs: main/recorder window event、CloseGuard、RecorderWindowのturn mutex、録音中pin、自動open/close、multi-monitor位置復元、frame action、maximized state、taskbar title/progress、OS notificationを追跡。open/keep recorderはasync commandとして直列化。
+- main.rsからdesktop_asr_lib::runへ接続されることを確認。実際のmanage/watch/command登録とopen_main_windowの接続はlib側の統合境界として確認対象。
+
+### Pass 2: 並行性・異常系・リソース・境界値
+- **新規 RES-P3-109**: hung_page.rsのclose_requested watcher終了にlost-wakeup raceがある。watcherはANSWER_WAIT後にunanswered()を確認し、その後watching=falseをstoreして終了する。この2操作の間に新しいclose requestが来ると、ask()はaskedを増加させる一方watching.swap(true)が既にtrueを返すため新しいwatcherをspawnしない。元watcherは直前のunanswered=falseを見ているためdialogを出さず、そのままwatching=falseにして終了する。新しいrequestへのpage answerが届かなければasked>answeredのままでも監視workerが存在せず、OS fallback dialogが起動しない。P3（画面終了操作のfallback監視が競合窓で失われる）。watching解除とasked/answered再確認を一体化するか、generationを用いて監視引継ぎを保証する必要がある。コード変更・再現試験なし。
+- hung_pageのanswerはaskedの最新値をansweredへ反映するため、複数close requestがwatching中に集約される。通常の連続要求は一つのwatcherで扱えるが、上記watcher disarm競合は別問題。
+- watch_frameはframed=falseの間miss countをresetし、pinged=trueのまま応答がない回数を数え、3 missed後にOS decorationsを表示。応答復帰時にdecorationsを隠しmissedをresetする。WebViewイベント/OS API失敗はbest-effortで無視される。threadはapp lifetimeの常駐workerであり、終了signal/joinはないがプロセス寿命と一致。
+- offer_reopenのblocking dialog中にpageが復帰した場合、ユーザーが再生成を選んだ後でunansweredを再確認し、復帰済みならreplaceを行わない。StopRecordingのRejectedのみログ記録し、Accepted/Noopの結果で処理を分けない。StopRecordingがaccepted後に非同期停止中でもwindow recreationへ進むため、Core stateの維持と画面再接続契約は統合試験が必要。画面だけを作り直す設計意図と矛盾する確証はなく、新規findingにしない。
+- alarmのgenerationはfetch_addで増分し、古いworkerは最大TICK程度でキャンセルを認識。予約変更ごとにthreadをspawnするが、キャンセル済workerは次回pollで終了する。極端なu64 generation wraparoundは実用上到達困難でfindingにしない。SystemTime/Durationの最大入力境界とOS別SystemTime表現は実機未確認。
+- applogのrotate判定は現在ファイルmetadataがMAX_BYTESを超えた時点で行い、現在のwriteより前にrotateする。したがって単一の巨大messageや直前writeで1MiBを超える分は次のlog callまで現行ファイルに残り、厳密なhard capではない。通常のログ出力を1MiB以内に保証する上限ではないが、ディスク無制限増加ではなく次回呼出しで世代交代するため、P3以上の問題としては扱わない。巨大messageの切詰め/rotation後サイズ再判定は改善候補。
+- applog::eventのseenはVec<String>で全issueを保持し、各issueをseen.containsで差分判定する。issue数に比例して二重走査となるが、StatusView.issuesは状態診断の小規模リストを想定し、今回取得範囲では上限超過根拠なし。SINK Mutexはwrite/rotateを直列化し、lock poison時はログを黙ってdropする。panic中に同じmutexを保持する経路は確認できず、再入deadlockを断定しない。
+- without_namesは「」のnested depth、double quoteのescaped quote、backtickを扱い、未閉鎖時は残り全体を伏字化。利用者名/本文が常にquote内にある保証はないため、ログ呼出元が非quoted user contentをmessageへ埋め込むと漏えい余地が残る。現状のコメントも「」等の区切り内を伏せる設計であり、全入力secret scrubberとは称していない。event/rejectedの全message producerを横断し、本文が非quotedで渡る実例があるか継続確認する。
+- window_uiのRecorderWindow.turnはopen/keepの状態変更を直列化。close_recorder_window/drag_recorder_window/WindowEvent::Destroyedはturnを取らないが、destroy eventはwindow lifecycleに伴うもの。外部closeとkeepの同時実行でshow/hide競合はあり得るため、録音中pin中のCloseRequested拒否と合わせたOS別実機検証を残す。recorder_positionは保存座標を現在利用可能monitorのwork area内に限定し、fallbackはmain monitor右下。画面より窓が大きい場合はstartへclampされても全体fitしないが、OS最小画面サイズの条件が不明なためfindingにしない。
+- linux_render::prepareはcurrent_exe/exec失敗時に通常起動を続けるfail-open。環境変数が存在する場合、値が0でも尊重する。NVIDIA判定は/proc/driver/nvidia/versionの存在のみであり、コンテナ/ハイブリッドGPU/別ドライバ構成の誤検出可能性は実機環境依存。既存設計コメントに沿うためfindingにしない。
+- P0/P1/P2の新規指摘なし。新規P3はRES-P3-109。
+
+### Pass 3: cross-file / adversarial / false-positive / regression
+- window_ui::on_window_eventはmain close時にCloseGuard activeかつ未confirmedの場合だけprevent_closeし、CLOSE_REQUESTED emit後hung_page::close_requestedを起動。CloseGuard inactive時は通常closeを妨げない。confirm_closeはconfirmed=true後destroy。main Destroyed時にrecorderをdestroyし、録音中だけ残る小窓を防ぐ。
+- hung_page::replace_windowはLinux web process terminate、main window destroy、最大5秒の消滅待ち、CloseGuard reset、framed/pinged reset、open_main_windowの順。再生成失敗時はoffer_reopen側でlog後app.exit(1)となる。CoreHandleは破棄せず、画面再生成とCore lifetimeを分離。
+- page_aliveはframed=true/pinged=false、close_request_receivedはanswer。画面側のlistener登録タイミングと初回page_aliveの遅延、reopen直後のping応答、CloseGuard再登録の実機検証は未実施。
+- alarmのset_alarmはState<Alarm>のArcをworkerへcloneしており、Tauri State borrowをthreadへ持ち越さない。emit_to失敗は無視されるため、時刻到達時にmain windowが存在しない/イベント配送不能の場合の再通知保証はない。予約はUI側が保持するというmodule contractに沿う。
+- applog::initは既存panic hookをtakeして破棄し、新しいhookではpanic_lineのみをlog。panic payloadがString/任意payloadの場合は固定fallback文言を使い、本文文字列を直接出力しない。panic location/thread nameは記録する。initを複数回呼ぶとhookを再設定するが、起動時一度の呼出しを想定。実際のinit回数とdata_dirの設定経路はlib側で要確認。
+- applog::rejectedはCommandResult::Rejected messageをlogへ渡す。without_namesは一般的なquoted fieldを伏字化するが、ログに渡るすべてのmessageがquote delimiterで囲まれることを型レベルでは保証しない。今回のコードだけで実際の非quoted transcript leakageを立証できないため、新規findingにはせず、privacy regression testで多様なCore error textを網羅すべきテストギャップとする。
+- linux_render::end_page_processはwith_webview closure内でterminate_web_processを呼び、エラーを無視。呼出し側はwindow destroy前に実行。Linux feature/target cfg、WebKitGTK version、NVIDIA driver環境でのkill/restartは静的レビューでは検証できない。
+- 既存テストはalarm wait/cancel helper、applog redaction/panic/UTC、hung_page asked/answered/recording state、linux_render env decision、window_ui title/position/progressを確認。欠落はclose watcher disarm race、ping timeout/recovery、dialog中page復帰、reopen失敗、StopRecording遅延/拒否、alarm generation supersessionとwall-clock change、log rotation boundary/oversized line、init重複、recorder open/close競合、multi-monitor/DPI/OS window event。
+- RES-P3-109はwatchingの解除と要求sequenceの再確認を並行させる決定的な単体テストを追加し、close requestをwatcher終了境界に注入してfallback watcherが必ず存在することを確認する。
+- 3-passで新規P0/P1/P2なし。新規P3はRES-P3-109。
+
+### Batch 98 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| alarm.rs | 3-pass | generation cancellation / wall clock / StayAwake |
+| applog.rs | 3-pass | redaction / panic hook / rotation / sink |
+| hung_page.rs | 3-pass | close fallback / ping / reopen lifecycle |
+| linux_render.rs | 3-pass | NVIDIA detection / self exec / WebKit process |
+| window_ui.rs | 3-pass | close guard / recorder window / taskbar / notification |
+| 新規P0/P1/P2 | なし | 実機/OS差分は未検証 |
+| 新規P3 | RES-P3-109 | watcher終了と新規close requestのlost-wakeup race |
+| 実行検証 | 未実施 | cargo test/clippy、Linux NVIDIA、Windows/macOS、multi-monitor/DPI、Tauri window integration |
+
+### 5回完了目標とcoverage管理
+- 残り5回をBatch98〜102として実施する。Batch99〜102では対象pathを大きな機能群単位にまとめ、各ファイルについてPass1/Pass2/Pass3の証跡とbaseline blob SHAを記録する。関連参照pathは主対象から分離する。
+- baseline recursive treeは947 blobs、tree.truncated=false。過去Batchの対象節形式が統一されていないため、本文全体のpath出現数をcoverage数として扱わない。Batch 1〜98の明示対象pathを節単位で正規化し、baseline treeと照合した重複排除済み台帳を作る。
+- **Batch98時点で未検査/未証跡領域は残存。全域完了とは報告しない。** 5回目のBatch102終了時に947 baseline blobsそれぞれの3-pass証跡または明示的な除外理由を照合し、未検査が0の場合のみ完了と報告する。5回で全域に届かない場合は未検査pathを正確に残し、完了とは報告しない。
+- コード修正、テスト実行、CI実行、mainマージは行っていない。
+
+**結論:** Batch98は5ファイル・1,198行を3-pass静的レビュー。RES-P3-109を新規記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
