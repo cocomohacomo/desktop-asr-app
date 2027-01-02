@@ -5098,3 +5098,54 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 
 **結論:** docs/basic-specification.md v3.14全1,765行を3 passで静的レビューし、製品・データ不変条件、ASR、保存/復旧、UI/波形、性能/セキュリティ、v3.14追加事項を現行実装・契約と照合。新規P0/P1/P2なし。新規P3は **RES-P3-092**（OfflineEngineStateが常にReleasedのままで、batchのoffline engine lifecycleがStatusView/UIへ反映されない）。コード修正なし。CI/test/実機は未実施。mainへのマージなし。
 
+
+
+## Batch 74: 性能計画・実装ロードマップ・配布資料の3-passレビュー（2027-01-02）
+
+### 対象と方法
+- `docs/asr-performance-plan.md`（420行）、`docs/performance.md`、`docs/implementation-roadmap.md`、`docs/implementation-code-plan.md`、`docs/distribution.md`（168行）を全文取得し、基点 `8e9ba8e` のコード・既存ADR・基本仕様・過去レビュー結果と照合。
+- Pass 1: ASR性能目標、RTF/latency/RSS測定条件、CPUスレッド予算、Live/Offlineエンジン、モデル最適化・暖機・音声供給の設計を確認。
+- Pass 2: P0〜P9ロードマップ、P5編集仕様、UI/コア責務分担、受入AT-001〜025、実装コード計画の技術スタック・構成・所有権を現行コードと照合。
+- Pass 3: Linux/Windowsの測定条件差、目標値と実測の意味、未検証/実機依存の表示、配布モデル・ランタイム・インストーラ・portable data・ネットワーク境界・更新/削除の説明を反証確認。
+- `docs/distribution.md` のモデル同梱・英語モデル・SHA256・ORT 1.28.2・Windows NSIS/portable構成はBatch71のworkflow/package確認と再照合。Windows実機未確認の項目は未確認のまま扱った。
+
+### Pass 1: ASR性能計画と計測の妥当性
+- L1〜L8、T1/T2の定義と、ライブラリ単体の値・アプリ配線値・Windows目標機の値を区別。§12.1〜12.7の環境、音声、repeat、供給モード、Final本文一致、ORT版、話者分離有無を確認した。
+- §12.2〜12.5のスレッド比較はLinux 4 CPUでの相対比較であり、目標機の絶対SLO達成を示すものではない。§12.6のWindows/i5-10310U実測は未実施として保持。
+- §12.7のRTF 0.035〜0.040、CPU約0.10秒/音声秒、Final 22件一致、エンジン作成約1.85秒と、`EngineOptions::live/offline` の実装値（nt1/pw3/pool1、offline Partial無効、early_commit 12）を照合。計測条件と実装の大枠は一致。
+- `docs/performance.md` の60分試験はLinux 4 vCPU・反復合成音声・ORT 1.23でtrunk embedding無効、2026-12-24以降の計測は同系統のLinux環境で条件が異なる。数値を同一条件の時系列比較として扱わない記載を確認。
+- 性能SLOの暫定値と未測定項目（UI scroll 1万発話、長時間録音RSS増加、EventPump滞留等）は判定不可として明記されている。LinuxのPASSをWindows実機PASSへ転用していない。
+- 新規の性能P0/P1/P2は確認しなかった。実機計測・長時間連続録音・複数話者実会議音声・低メモリ/同時録音+batchの測定は未実施。
+
+### Pass 2: ロードマップ・コード計画・配布の実装照合
+- `implementation-roadmap.md` のP0-01未完了宣言、P0〜P9の順序、AT-001〜025、リリース判定を確認。P0-01の実機ビルド/モデルロード/Destroy時worker終了/実音声benchmarkが未完了である点は基本仕様と既存レビューの扱いに一致。
+- `implementation-code-plan.md` のRust/Tauri/React/TypeScript、契約/Mock、所有権、テスト方針を確認。CodeMirror 6採用記述と現行Segment DOM editorの差はBatch72のRES-P3-090と同一であり、重複起票しない。
+- `distribution.md` のWindows 10 x64、Windows 11未確認、WebView2、NSIS/portable、ASR bundle、英語モデルSHA/license、署名なし配布、データ保持、更新/アンインストールを確認。Linux実機/クロスビルドの確認とWindows実機確認を区別しており、未確認項目は残課題として記載されている。
+- 配布物のサイズ・モデル版・ORT版・NSIS/portableの説明は日付付きの測定/決定として記載されており、現行基点に対して矛盾する証拠は確認できなかった。モデルを別配布にするかは未決として残っている。
+- 新規P0/P1/P2は確認しなかった。
+
+### Pass 3: 反証・文書間矛盾・新規指摘
+- **RES-P3-093**: `implementation-roadmap.md` §5 P5-01「Enter確定、Esc取消」と `implementation-code-plan.md` の本文編集記述が、現行基本仕様 v3.14 §16.35.8 / §16.22.1後続決定および `ui-state-contract.md` の現行操作契約「EnterはBreakParagraph、Escでは編集中の文字を消さない」と食い違う。現行仕様では段落離脱・保存/構造操作前に自動Commitし、Escで編集内容を破棄しない。古いロードマップを実装・受入の根拠にすると、実装済みの確定動作を誤ってEsc取消へ戻す危険がある。`implementation-roadmap.md` P5-01と `implementation-code-plan.md` の編集操作説明を基本仕様の後発決定へ同期し、古い「Esc取消」を削除または対象を別操作（名前編集等）に限定する。証拠: docs/basic-specification.md §16.35.8/§16.22.1、docs/ui-state-contract.md 本文編集状態表、apps/desktop/src/app/MainEditor.tsx / TranscriptParagraph.tsx。確度 confirmed。優先度P3。
+- **RES-P3-094**: `asr-performance-plan.md` §5.1はOffline engineを「一定時間使わず、かつメモリが不足したとき」に破棄すると記載するが、同文書§12.7はキュー空・一時停止・設定変更で解放する方針を採用済みと記載し、現行 `crates/app-core/src/batch.rs::EngineCache` も次Jobがあり正常完了した場合のみ保持し、次Jobがない・stop・失敗・設定変更ではdiscard/clearする。一定時間のidle timeoutやmemory pressure条件はこの経路に存在しない。§5.1の古い保持/破棄条件を残すと、Offline engineの常駐メモリ・再生成タイミング・性能要件を誤認する。§5.1を§12.7と現行EngineCacheの「次のrunnable Jobがある間だけ再利用し、それ以外は解放」に更新し、再利用条件と解放条件を明記する。証拠: docs/asr-performance-plan.md §5.1/§12.7、crates/app-core/src/batch.rs EngineCache::release/run_job/clear_in_background、crates/asr-adapter/src/options.rs EngineOptions::offline。確度 confirmed。優先度P3。
+- `asr-performance-plan.md` §3の事前最適化はインストーラ/初回起動で行う案を説明する一方、§12.5は配布時最適化維持、§12.7は起動時最適化を行わないと整理している。現行 `EngineOptions` にencoder指定の仕組みはあるが、このレビュー範囲で製品起動時に最適化処理を実行する経路は確認できない。§3の手順が現行の採用方針ではなく過去案であることを明示する文書整理候補として記録。単独の機能不具合とは判定せず、RES-P3-094に包含しない別の低確度候補として追跡する。
+- False-positive exclusions: P0-01はロードマップ・基本仕様・受入台帳が未完了を明記しているため矛盾扱いしない。Linux性能値とWindows目標機のSLOは測定環境が異なるため直接比較しない。distributionのWindows未確認表記は最新の実機PASSがない限り古い記述と断定しない。CodeMirror記載は既存RES-P3-090へ統合。
+- Test/evidence gaps: このBatchではcargo/pnpm test、build、CI、モデル推論、Windows実機、長時間録音、実会議音声、電源断/ディスク満杯/共有ストレージ故障注入を実行していない。記録された過去の測定は資料上の証跡として読み、今回再実行したとは扱わない。
+
+### Batch 74 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| ASR performance plan | 全420行を3-pass静的確認 | §5.1のOffline保持条件を現行実装へ同期（RES-P3-094） |
+| Performance measurements/SLO | 測定条件・暫定SLO・未測定を照合 | Windows目標機、UI 1万発話、EventPump/RSS実測 |
+| Implementation roadmap | 全文確認 | P5-01 Esc semanticsを更新（RES-P3-093） |
+| Implementation code plan | 全文確認 | CodeMirror 6記載は既存RES-P3-090 |
+| Distribution | 全168行確認、Batch71のpackage evidenceと再照合 | Windows実機・署名・upgrade/uninstall受入 |
+| Priority review | 新規P0/P1/P2なし | P3-093 / P3-094 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e`...: 947 tracked blobs、tree truncated=false。
+- Batch74で `docs/asr-performance-plan.md`、`docs/performance.md`、`docs/implementation-roadmap.md`、`docs/implementation-code-plan.md`、`docs/distribution.md` の5文書をファイル単位で3-pass確認。Batch73までの14文書と合わせ、docs確認済み19/97、**残り78文書**。
+- design/は6件。視覚・寸法・出典・利用経路を含む全件レビューは未完。
+- apps/desktop 442、crates 231、packages 118、tools 34、.github 6、locales 2、root等の947-path coverage ledger照合は未完。過去Batchの領域レビューをファイル単位で証跡化する作業も残る。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは故障注入/受入・残りdocsの種類別レビューと、未照合のソース/設定/fixture/生成物のファイル単位coverage mappingを進める。
+
+**結論:** 性能計画・性能測定記録・実装ロードマップ・実装コード計画・配布計画の5文書を3-passで静的レビューし、数値の測定条件、SLOの未測定項目、P0-01未完了、配布実機依存を区別した。新規P0/P1/P2なし。新規P3は **RES-P3-093**（P5-01のEsc取消が現行のEscでは破棄しない仕様と矛盾）、**RES-P3-094**（Offline engineの保持/破棄条件が§5.1と§12.7・現行EngineCacheで不一致）。コード修正なし。テスト/CI/実機は未実施。mainへのマージなし。
