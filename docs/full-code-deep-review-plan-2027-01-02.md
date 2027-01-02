@@ -1774,3 +1774,58 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Failure paths | cancel/error/empty/stale target no-opを確認 | partial worker failure stress |
 
 **結論:** Background text recognition・selection replacement・undo integrationの1216行について、target/text mapping、queue/memory/history、undo counterexample/selection failureの3passを実施。新規P2はRES-P2-009、P3はRES-P3-030。テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ24: TextStage normalization/suggestions・speaker split checks（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下2ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/text_stage.rs（733行）
+- crates/app-core/src/speaker_check.rs（677行）
+
+関連するAsrEvent correction_options parsing, TextRecognitions, Segment/TranscriptChar, DocumentChange/UndoHistory, SpokenFinals, speaker operations, Actor speaker-check workerと照合。test codeは静的確認、実行なし。
+
+### 1回目: ASR event correlation・suggestion semantics・speaker decision
+- TextStage::record_finalはstream/channel/t0/t1をFinalKeyにしてSegmentIdへ対応付け、machine text/auto replace/pending suggestionsを保持。Normalized/Correction eventは同じFinalKeyのsegmentがdocumentに存在し、lockedでない場合だけ反映。
+- replaceableはnot editedかつcurrent text==machine text。Normalized/Correction appliedはreplaceable時だけ本文を自動置換し、manual edited/reviewed時はDiff suggestionとして提示。Correction optionsが空/不正/選択肢なしなら本文を変えない。
+- Suggestionはreference text/from/to/replacement/groupを保持し、適用時は今の本文上で一意に位置を再解決。targetが消えた/複数出現ならUnknownItem。Accepted後に同じgroupをremove。
+- Auto replaceはDocumentChange + UndoHistory recordを1つ作り、edited flagを立てない。paragraph startsはunchanged grapheme mappingで移す。speakerはunchanged charsから引き継ぎ、inserted charsは近傍speaker。
+- SpeakerChecksはsegment split後に2 sidesとoriginをqueue。reviewed/user-chosen/microphone speakerを対象外。1秒以上のside、各speakerの最大2 samples/合計6s、最大4 speakers、side最大10sをjoined RecognitionInputへ。recognized voice labelのmajority>=60%かつminimum secondsでSame/Other/Keepを決める。
+- SpeakerCheckはsame-session speaker IDsを比較し、同じ話者の見本がない時は前sideをorigin候補、短い/曖昧な声はKeep。新規speaker作成はname labelを再利用し、speaker operationをsplit Undo entryへ追加。
+- このpassで新規P0/P1 suggestion/speaker corruptionは確定しなかった。
+
+### 2回目: memory・range arithmetic・queue/lifecycle
+- TextStage keeps finals HashMap and per-segment machine/auto/pending suggestion entries. clearはproject reset時。normalized/homophone suggestions are re-issued by removing previous normalized/homophone kinds, preserving correction choices.
+- **RES-P3-031**: homophone_choices parses native correction_options JSON at/len as u64→usize, then checks at + len > chars.len() with unchecked usize addition. Malformed/buggy native JSON can set at near usize::MAX; addition wraps and subsequent chars[..at] / chars[at..at+len] panics. checked_add and bounds validation required. Native correction_options is size-limited by adapter, but numeric fields are not bounded. P3登録。
+- **RES-P3-032**: TextStage.finals and TextStage.segments entries are retained until project clear; no pruning when a Segment is deleted/merged or correction event is no longer possible. Each Final retains machine text and pending suggestion strings, duplicating some document content over long sessions. Project-sized memory retention is unbounded by entry/byte cap. Measure long transcript RSS and prune entries on segment lifecycle/final event retention expiry.
+- SpeakerChecks.waiting and chosen are also retained until checks complete/project clear. One Check per split and one chosen ID per user-selected segment. No explicit cap, but each item is small and document-sized; no P2.
+- Speaker sample audio is limited to 6s per speaker and 10s per side, max four speakers. Joined audio is bounded by 34s + gaps. read_at returns complete interleaved frames; PhaseMixer not used here.
+- Running speaker check cancellation pushes check to front of waiting, then next attempt may run. Error removes running check without retry. finish_speaker_check revalidates segment identity/range/speaker/reviewed/chosen before apply.
+- TextStage suggestion diff uses grapheme arrays, longest common prefix/suffix. Homophone choice at/len is Unicode scalar index then mapped to grapheme boundaries; invalid boundary is skipped. Correction choice list is native event size-limited but no explicit count cap.
+- 性能/long transcript memory/large correction option counts not measured.
+
+### 3回目: malformed native JSON・undo/speaker counterexample・反証
+- homophone_choices at+len overflow is reproducible arithmetically for malformed u64 values; it can panic before any document mutation. RES-P3-031維持。
+- correction_texts deserializes array of text options; invalid JSON/shape falls back to event.text. Each option is owned String and later added as suggestion; event payload byte cap limits total but count has no independent cap.
+- apply_suggestion uses current document text to resolve pending reference and executes ordinary CommitSegmentEdit with base revision, so Core edit lock/read-only/revision guards apply. If command rejected, suggestion remains; accepted removes group and refreshes.
+- auto_replace sets TextStage machine/auto state immediately before commit_recorded; commit_recorded is an infallible Core commit wrapper after DocumentChange computation and has no rejection path, so state/document stay consistent.
+- SpeakerCheck set_checked_speaker revalidates side via checkable and uniform_speaker before change. If speaker was deleted while check ran, Same result is ignored. Other creates a unique SpeakerId and adds SpeakerOp to the same undo entry; history amend success extends extra, otherwise records a new result.
+- speaker_check::clear clears waiting/chosen but not running. Core project reset/recognition clear must cancel/reap active job before clear; stale result is guarded by checkable (new document lacks old segment ID). Actor lifecycle cross-check found no confirmed stale mutation.
+- head uses start + rate*limit/1000; sample rate is u32 and limit <=10s, but start near u64::MAX can overflow. Valid audio frames and VDoc frame bounds make practical reachability low; no new P3 beyond time arithmetic already tracked.
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-031/032を維持。
+
+### 追加指摘
+- **RES-P3-031**: crates/app-core/src/text_stage.rs::homophone_choices。untrusted native JSON at+len usize overflow後にslice index panic。checked_add + bounds check。
+- **RES-P3-032**: crates/app-core/src/text_stage.rs::TextStage.finals/segments。segment delete/merge後もproject clearまでmachine text/suggestions entriesを保持し、entry/byte capなし。long session memory retention。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Normalized/Correction | FinalKey correlation/replaceable/manual suggestion policyを確認 | malformed correction JSON fuzz |
+| Suggestion | reference rebase/unique resolve/group apply/dismissを確認 | huge option count bound |
+| Text layout | grapheme diff/paragraph/speaker preservationを確認 | long text diff benchmark |
+| Speaker checks | split queue/sample limits/voice verdict/apply to undoを確認 | multi-speaker/noisy audio corpus |
+| Native boundary | correction_options JSON numeric fields/byte capを確認 | at/len extreme regression |
+| Memory | Finals/segments/original maps/queue retentionを確認 | prune/peak RSS benchmark |
+
+**結論:** TextStage normalization/suggestions・speaker split checksの2ファイルについて、event/suggestion/speaker contract、memory/range/lifecycle、malformed JSON/undo/counterexampleの3passを実施。新規P0/P1/P2なし。RES-P3-031/032を登録。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
