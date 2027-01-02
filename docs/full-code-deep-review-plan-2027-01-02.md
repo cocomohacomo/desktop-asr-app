@@ -2846,3 +2846,63 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Platform/config | plugin/capability/CSP/portable dirs/Linux renderingを確認 | packaged artifact verification |
 
 **結論:** Tauri lib.rs・IPC registry/Frontend bridge・Core startup/shutdownの6ファイル範囲を3passで静的Deep Review。新規P2はRES-P2-016/017。RES-P3-056はStage 38既出として継続。テスト/native/OS実機なし。コード修正・mainへのマージなし。次段階はfrontend全域・Tauri command consumer・CSS/UX/state contracts。
+
+
+## Stage 1 追加バッチ40: Frontend Backend contract・Tauri backend・channel/shared subscription lifecycle（2027-01-02）
+
+### 対象と取得範囲
+
+以下7ファイルを全範囲取得し、TypeScript type/API contract、IPC mapping、subscription states、late completion/retry/cleanup、unit test coverageを確認した。
+
+- apps/desktop/src/backend/Backend.ts（177行）
+- apps/desktop/src/backend/index.ts（22行）
+- apps/desktop/src/backend/channelSubscription.ts（102行）
+- apps/desktop/src/backend/channelSubscription.test.ts（115行）
+- apps/desktop/src/backend/sharedSubscription.ts（59行）
+- apps/desktop/src/backend/sharedSubscription.test.ts（71行）
+- apps/desktop/src/backend/tauriBackend.test.ts（68行）
+
+先行確認済みのtauriBackend.ts（250行）とTauri handler registry、Core subscribe_posted/subscribe_stream, EventPump, frontend AppShell subscription lifetimeと照合。TypeScript test suiteは実行していない。
+
+### 1回目: Backend contract・IPC mapping・subscription state machine
+
+- Backend interface separates ordered CoreEvent and high-frequency StreamEvent subscriptions, Tauri/Mock implementations, file picker path kinds, optional capability methods and one-use file write. PathKind union matches the Tauri choose_paths supported values.
+- createBackend selects Tauri only when __TAURI_INTERNALS__ exists, otherwise selects Mock scenario from URL query/hash with allow-listed scenario names and idle fallback.
+- channelSubscription states are pending→ready, failed after bounded retries, closed on explicit unsubscribe. Each open attempt gets a generation; stale old Channel callbacks are ignored. If open resolves after closure/supersession, its new subscription ID is immediately closed.
+- Retry uses exponential delay (250ms base, attempts 0..retries) and clears pending timer on unsubscribe. Successful ID is closed once on teardown.
+- sharedSubscription shares one physical channel among current component handlers, isolates callback exceptions, and closes underlying subscription when last handler unsubscribes. joinAfterFirst distinguishes streams that can be shared after initial message from Core events requiring each later subscriber to receive a fresh initial snapshot.
+- Tauri backend wires subscribe_events/subscribe_stream through Tauri Channel, routes event serialization errors to logged skip, and emits one visible subscriptionFailed Notice after bounded retries. The open/close IPC methods align with Tauri generate_handler.
+- このpassで新規P0/P1 API mismatch/event loss pathは確定しなかった。
+
+### 2回目: Concurrency・retry races・subscriber teardown
+
+- channelSubscription protects the asynchronous open/close race: generation increments on every retry; old attempt callbacks are ignored; if a stale successful open arrives after retry or close it is explicitly closed. Stop clears retry timer and prevents later event handling.
+- sharedSubscription snapshots handler Set before dispatch, allowing a handler to unsubscribe itself or others while event fan-out is in progress. One component exception is caught and does not block later handlers.
+- For joinAfterFirst=false, once the current group has seen its first event, a late subscriber creates a new physical subscription and does not deprive existing handlers of their current group. Old groups close when their own last handler leaves.
+- tauriBackend.onOpenFiles installs event listener before calling handler once to drain any launch-file queue accumulated during listener registration. Unsubscribe before listener registration resolves is handled by calling unlisten as soon as it arrives.
+- onCloseRequested sends close_request_received before invoking the UI handler, avoiding the OS hung-page detector mistaking a modal close prompt for a dead renderer. Listener registration success triggers set_close_guard(true); teardown removes listener and sets false.
+- Tests cover retry and stale-channel events, post-close open completion, retry timer cancellation, bounded retry exhaustion, shared open/last close, fresh snapshot for late subscriber, callback exception isolation, initial launch-file drain, onOpenFiles unsubscribe race and close request acknowledgment order.
+- No P1/P2 found in the subscription implementations.
+
+### 3回目: Counterexample・ordering・test gaps・false-positive review
+
+- On retry failure test, attempts count is initial + configured retries; retries=2 yields three open attempts and two retry timers. The test loop matches the implementation and doesn't mistake retries for total attempts.
+- A late channel callback from a previous generation is still callable in the FakeChannel, but generation check prevents it reaching subscribers. The test invokes old/new callbacks after a retry and asserts exactly one delivery from new.
+- On unsubscribe during pending open, closed=true prevents callbacks; a later resolved ID is passed to close. Repeated stop is idempotent. Timer callback invoked manually after clear does nothing because closed/generation mismatch.
+- sharedSubscription late subscriber test uses joinAfterFirst=false, ensures original handlers receive only their current stream, while the late subscriber receives a new subscription snapshot. If old group handlers remain, their group remains alive until their own unsubscribe, avoiding premature shutdown.
+- Generic sharedSubscription invokes open before registering the first local handler, so an implementation that synchronously emits during open could drop that first event. Production Tauri open uses async Channel invoke and only delivers after command registration, so this synchronous-only hazard isn't reachable in current Backend; no finding registered. A future synchronous Mock/alternate Backend should preserve the async open contract or buffer until first handler.
+- TauriBackend tests verify onCloseRequested ack ordering and onOpenFiles listener handshake. They do not directly test subscribe_events serialization failure, Tauri IPC rejection/retry under real WebView, or app-wide unmount/re-mount under a pending close-guard invoke; these require integration/runtime tests.
+- 3回目の反証で新規P0/P1/P2なし。No new issue registered.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Backend interface | path kinds/optional methods/event types/Tauri vs Mock contractを確認 | compile-time consumer scan |
+| Channel lifecycle | generation/retry/exponential backoff/late open/closeを確認 | real Tauri IPC disconnect/reconnect |
+| Shared fan-out | late snapshot/new group/handler isolation/last closeを確認 | synchronous-open alternate implementation contract |
+| TauriBackend event hooks | launch-file drain/close ack/file drop/alarm/listener teardownを確認 | full WebView lifecycle |
+| Test coverage | unit state-machine/race tests were statically reviewed | test runner execution |
+| Cross-layer | handler registry/Backend methods and frontend call sites matched in prior Stage 39 | end-to-end invocation smoke tests |
+
+**結論:** Frontend Backend contract・Tauri backend subscription layerの7ファイルを3passで静的Deep Review。新規指摘なし。テスト/TypeScript build/runtime IPC未実行。コード修正・mainへのマージなし。次段階はMockBackend filesystem/project state and pure app helper modules。
