@@ -1437,3 +1437,49 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Timer/autosave | due/tick/first backup/retry logicを確認 | long backup/large project benchmark |
 
 **結論:** Actor maintenanceの541行について、marker/backup/restore contract、worker lifecycle/I/O/crash recovery、corrupt marker/path/failure反証の3passを実施。新規P0/P1/P2なし。RES-P3-028を登録。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ17: Core command/edit orchestration・revision history・projection（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/core.rs 全1193行を行範囲指定で取得して確認した。domain/editing/ProjectState/RecognitionState/Projector/TextStage/Playback/Settings/Recovery、Actor command dispatch、DocumentChange/UndoHistoryを照合した。Core配下のprivate methodsは別module実装も参照。テスト実行なし。
+
+### 1回目: domain invariant・command contract・revision semantics
+- CoreはTranscriptDocument/revision/recent revision history/UndoHistory/SpeakerEntry/Projector/RecognitionState/Recording/Playback/Voiceprint/Project/Backup/Settings/TextStage/Recoveryをsingle-writer stateとして保持。
+- ID conversionはSegmentId/ChunkId/SpeakerId::parseを通し、wire Id16の不正形式をdomain errorへ変換。TextPos/Spanはtyped ID + offset/rangeへ変換し、domain/editingがgrapheme/range validationを担当。
+- CommitSegmentEditはempty opsをno-op、Paragraphs onlyを別labelにし、EditSessionで順に適用。ReplaceInSegmentsはreplace/deleteのみをSegmentReplacementsへ渡し、insert/paragraph opを拒否。
+- edit_innerはbase revisionをrecent(64 revisions)から取得し、base document上でoperationを計算、DocumentChangeを作成してcurrent documentへapply。重複/重なり/stale conflictはreject。touches_lockで認識/録音の保護範囲を拒否し、successful user semantic editはcontent epochをadvance。
+- Undo/Redoはsave/lock/trim constraintsを確認し、SpeakerOpを本文と同一Undo単位で適用/rollback。change historyはsetting record_changesに従い、before/after Segment IDsで変更を記録。
+- publishはrevisionを進め、recentに最大64 snapshotを保持。Projector差分が作れ、trim stateが変わらない時はDocumentPatch、他はDocumentSnapshot。debug buildでは全体projectionとの一致をassert。
+- Snapshot eventsはdocument/undo/status/playback/voiceprint/project/backup/leftover/recovery/settings/dictionaries/key bindings/features/app DB/batchを一括送信。
+- このpassで新規P0/P1 command/data invariant欠陥は確定しなかった。
+
+### 2回目: memory・projection・history・error handling
+- Projectorは変更Segment/Chunkの差分だけを再生成し、Core.projectはOverlay(locked/auto replaced/suggestions)を反映。debug-only assert_projectionでfull projectionと比較する。
+- Recent revisionsはTranscriptDocument cloneを最大64保持する。domain segment/chunkはArc共有のため本文全コピーではないが、revisionごとのVec/metadata cloneとhistory memoryの合算peakは未計測。UndoHistoryは256/approx 64MiB capを持つ。
+- change_history_eventは該当recordsを逆順に抽出し最大1000件だけ表示。total/verifiedを含める。records全体をfilterしてmatching Vecを作るため、履歴件数が大きい場合の一時メモリは全件に比例する。VDoc側のhistory capと合わせて測定候補。
+- statusはbatch counts/progress、engine availability, memory-limited features, recording/recognition, save/project, playback, recovery issuesを合成。Core::snapshot_eventsのイベント順はDocumentSnapshotから現在状態まで固定。
+- edit_innerはoperationをbase documentで一度計算してDocumentChangeで最新documentへ適用するため、ASR Finalなど非重複変更を保持。restore_replaced_textで置換前テキストを復元できる場合のみ再適用する。操作後にhistory/epoch/commitを同じwith_history_op内で実行。
+- ErrorKind→RejectCode mappingはユーザー入力由来のinvalid mark/range/ID等を適切に拒否コードへ変換。unknown/duplicate/invariant failuresはInvariantViolation。
+- 性能/large document/64 revision memory/1000 history event allocationは未計測。新規P2へ昇格する測定根拠なし。
+
+### 3回目: panic/error・stale revision・history atomicity・反証
+- CommitSegmentEdit/ReplaceInSegmentsはops.is_empty guardがあり、apply_text_opsがops[0]を参照しても空配列panicにならない。
+- EditSession/SegmentReplacementsが不正position/grapheme/range/unknown segmentを返すとrejectし、commit/history/epochは実行しない。
+- Undo/Redoはsaving_rejection/history_lockedを先に確認し、history operationが成功した場合のみspeaker ops/revision/documentへ反映。失敗はreject_error。
+- reset/publish/advance_content_epoch/revision incrementsはu64通常加算でoverflow checkなし。2^64回の文書revision/epoch到達が必要で、現実的な到達性はないため欠陥登録しない。
+- break_paragraphのsplit result right segmentはsplit/cutの成功条件でdocument内に存在し、index fallbackは0。index 0時のprevious segment selectionはfirst segmentとなるが、at.offset>0のsuccessful splitではright segmentは新しい右側Segmentとしてindex>=1。現状のdomain contract上panic/誤assignは確認されない。
+- edited_segmentsはTextOpの対象IDを集め、paragraph operationはsuggestion refresh対象外。Replace/Delete/Insertで本文を触るsegmentのみ候補再計算。empty ops no-op。
+- Core.revision history, DocumentChange apply, UndoHistory stale/redo discard, Projector randomized differential testsは別module test codeで確認済み。ここでは実行なし。
+- 3回目の反証で新規P0/P1/P2/P3なし。Core orchestrationの未測定性能候補のみ記録。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Command boundary | ID/position/range/empty ops/read-only/save guardsを確認 | 全Command fuzz/property tests |
+| Revision conflict | 64 revision window/DocumentChange apply/ASR overlapを確認 | long-running stale revision stress |
+| Undo/Redo | history lock/speaker ops/epoch/change logを確認 | memory budget benchmark |
+| Projection | delta projector/overlay/snapshot fallback/debug counterproofを確認 | release build perf/RSS |
+| Status/events | snapshot/status compositionを確認 | UI contract consumer end-to-end |
+| Memory/performance | Arc sharing/history capsを静的確認 | large doc/history/64 revision peak RSS |
+
+**結論:** Core command/edit orchestrationの1193行について、command/revision invariant、projection/history/memory、panic/stale/atomicity反証の3passを実施。新規指摘なし。large document/history/64 revision peak memoryは測定待ち。テスト実行なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
