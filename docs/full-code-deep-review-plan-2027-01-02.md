@@ -3553,3 +3553,62 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Helper algorithms | sample/time conversion, gap and boundary limits reviewed | nested-overlap and adversarial ordering tests |
 
 **結論:** Timeline本体・編集・新規チャンク・trim・再生追従・range queue・関連helper/test/CSSを3 passで静的レビュー。RES-P2-024（visibleRangeのend単調性前提がoverlap segmentで破綻）とRES-P2-025（TimelineEdit.commitの遅延成功が新しいgrip stateを消す）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次バッチはTimeline関連の親画面/コマンド接続、trim save/restore commandsと関連backend bridgeへ進み、同じく3 passでレビューする。
+## Batch 49: Trim save orchestration・MainEditor/AppShell command integration
+
+### 対象ファイル・範囲
+
+- apps/desktop/src/app/MainEditor.tsx (1,851 lines): trimBlocked/trimCommands、Timeline props/handlers、runAfterDrafts、openExport、menu/shortcut wiring、TrimBar integrationを重点レビュー。
+- apps/desktop/src/app/AppShell.tsx (1,043 lines): confirmTrim、chooseSaveAsPath、settleTrim、trimWaiters、saveThenClose/close dialog、MainEditor settleTrim injectionを重点レビュー。
+- apps/desktop/src/app/trimCommands.ts (54 lines)
+- apps/desktop/src/app/trimSave.ts (45 lines)
+- apps/desktop/src/app/trimSave.test.ts (53 lines)
+- apps/desktop/src/app/saveFlow.ts (22 lines), closeFlow.ts (173 lines), closeFlow.test.ts (211 lines)
+- apps/desktop/src/app/windowStatus.ts (selected helper functions)
+- apps/desktop/src/components/TrimSaveDialog.tsx (45 lines), CommandMenu.tsx (trim item wiring)
+- crates/app-core/src/project.rs (read-only rejection, saving rejection, begin_save selected ranges)
+- apps/desktop/src/backend/mock/MockBackend.ts (TrimAudio dispatch/read-only gate selected ranges)
+- docs/ui-state-contract.md (v0.56 trim/save contract)
+
+### 1回目: ユーザー操作・コマンド接続・永続化契約
+
+- MainEditorのtrimBlocked計算（readOnly/recording/asrRunning/saving/noAudio）、trimCommands生成、Timeline onTrim、本文CommandMenuのtrimBefore/trimAfter/cancelTrim、shortcut dispatchを追跡。
+- trimCommands.runTrimはblocked確認→draft commit→caret取得→locateText→latestDocument取得→movedSpan→trimTarget→TrimAudioの順。trimToはdraft commit後にTrimAudioを実行。caretの非同期取得中にdocumentが変わった場合も、最新DocumentViewから境界を計算することを確認。
+- StartRecognitionはrunAfterDrafts内でsettleTrimをawait。openExportもcommitDrafts後にsettleTrimをawaitしてExportDialogを開く。Timeline/Editorの認識queueとtrimBlockedの役割を確認。
+- AppShell confirmTrimはsave/saveAs/continue目的の確認promiseを生成。chooseSaveAsPathは先にsaveAs確認し、選択先が同じファイルならsave確認を追加。Windowsの大文字小文字・slash・extended UNC path比較、Linux等のcase-sensitive pathを確認。
+- settleTrimはcontinue確認後にrunSaveFlowを呼び、before statusを保存し、trimが消えるか今回のsave failureになるまでtrimWaitersで待つ。trimSaveResult/saveFailedSinceの参照差分と状態遷移を確認。
+- close dialogはtrimmed && canSaveBeforeClose時にbody3の不可逆trim warningを追加する。saveThenCloseのsave callbackはrunSaveFlowを使うが、利用者がclose dialogで保存を明示確認する導線であることを確認。
+- Core契約ではTrimAudioは録音中/利用者開始認識中にLocked、保存中の編集はsaving_rejection、read-onlyではTrimAudioを拒否。begin_saveはtrim spanから音声/文書を切り詰めたsnapshotを作り、trimmed save後にhistoryをresetすることを確認。
+
+### 2回目: 非同期順序・キャンセル・エラー・状態遷移
+
+- trimWaitersはstatus/document trim更新ごとにsettleTrimWaitersを実行し、今回のsave failureまたはtrim消失でresolve。before statusを使うため、過去のfailed状態だけで今回のsaveを失敗扱いしない。trimSave.testのdirty/saving/failed/unchanged state testを確認。
+- saveAsはpath選択後にSaveAsを送る。currentPathとのsamePathがtrueの場合のみ上書き確認を再要求。cancel path/confirmation falseはnullへ収束し、SaveAsを送らない。
+- closeFlow.saveThenCloseは録音停止・最後の認識待ち・save・saved/failed待ちを行い、保存失敗やSaveLocationRequired cancelでcloseしない。closeFlow.testの録音停止、recognition completion、retry save、timeout、failure、cancelを確認。
+- MainEditorのrunTrimは初回draft commit後、caretPosition/locateTextをawaitし、trimTo内でもdraft commitする。二度目のcommitはcaret lookup中に追加された入力をTrimAudio前にflushするための再確認であり、単純な不要重複とは断定しない。
+- trimCommandsがawait中にblocked条件が変化してもUI側の初回checkだけでは防げない経路を検討。ただしCore側にread-only/saving/recording/recognition gateがあり、状態遷移後のTrimAudioは拒否される。エラー通知/操作中のUIフィードバックは別途integration test対象で、新規P2にしない。
+- confirmTrimが複数要求を受けた場合は既存resolverをfalseにして新しいpurposeを表示する設計。modal open中のdocument close/switch、同一tick複数request、unmount時のresolver完了は専用testがない。通常のmodal/close guardをcross-checkし、現状は実際の未解決promise経路を確定できないためP2にしない。
+- trimWaitersのstatus eventとDocumentSnapshotの順序を確認。Core save completionがtrimmed snapshotを反映し、trimが消えた状態がsave successの根拠となる。保存中はCoreが文書編集を拒否するため、別trim操作が同じsave snapshotへ混入する競合は成立しない。
+- trimSaveResultはtrimmed=falseならtrueを返す。これは保存対象のtrim自体がなくなった場合に続行可とする設計であり、通常はtrimmed snapshot publication後にfalseとなる。trim取消とsave failureの同時競合はCore saving lockで抑止される。
+- closeReasons dialogはtrimmed && canSaveBeforeClose時にbody3を追加し、保存操作前に不可逆性を明示する。saveThenCloseがonSaveのconfirmTrimを直接呼ばない点だけを見てwarning漏れと誤判定しない。
+
+### 3回目: counterexample・false positive・test gap
+
+- **新規P0/P1/P2なし**。TrimAudioの永続化前の警告は、通常Save/SaveAs/continueではconfirmTrim経由、closeではclose dialog body3経由で存在する。SaveAsで現在のファイルを選んだ場合の再確認もsamePath testで担保。
+- Core begin_saveはtrim snapshotを作り、trimmed flagをSaveJobに記録。成功時にtrimmed document snapshotへ移る契約を確認。read-only/saving/recording gateもcross-checkし、UI側のasync stale callbackだけで禁止操作が実行される根拠はない。
+- trimSave.testはWindows drive/UNC extended path、case/slash正規化、Linux path case sensitivity、SaveAs cancel、二段確認、過去failed状態をカバー。closeFlow.testはsave failure/cancel/timeoutをカバー。ただしAppShellのconfirmTrim/trimWaitersとMainEditor/Timelineの連携はcomponent/integration test未確認。
+- Test gap: confirmTrimの同時要求/ドキュメント切替、settleTrimのsave success/failure/trim cancellation event ordering、close dialogでtrim warningが必ず表示されること、StartRecognition/ExportAudioのtrim settle gate、caret lookup中にdraftが増えた場合のflush、backend rejectionの通知を統合テストで追加。
+- False-positive review: close save pathがrunSaveを直接使うのはwarningを迂回しているように見えるが、close confirmation bodyにはtrimmed && canSaveBeforeCloseで不可逆警告が明示される。Core save/trim contractと合わせて警告欠落には該当しない。trimToがblockedを再確認しない経路もCore gateで拒否されるためデータ破損は立証されない。
+- 静的レビューのみ。Vitest/React Testing Library、Tauri/Native save、OS file picker、実ファイル上書き/復旧、Core save actorの故障注入は実行していない。
+
+### Batch 49 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Timeline/CommandMenu trim entry points | trimBlockedとcommand routingを確認 | blocked transition/error UX integration test |
+| TrimAudio command | latest document/caret mappingとCore rejectionを確認 | asynchronous caret lookup integration test |
+| Save/SaveAs confirmation | warning、same-path detection、cancel pathを確認 | confirmTrim concurrency/modal lifecycle tests |
+| Continue before recognition/export | settleTrim gateとwaiter stateを確認 | AppShell end-to-end status/document event order test |
+| Close/save flow | trim warningをclose dialogに表示、failure/cancelでcloseしない | close dialog trim warning assertion |
+| Core persistence | trim snapshot、history reset、save lock/read-only gateを確認 | native save failure/restore integration test |
+
+**結論:** MainEditor/AppShellのtrim command wiring、TrimSaveDialog、trimSave/saveFlow/closeFlow、関連テスト、Core save/read-only gateを3 passでcross-review。新規P0/P1/P2なし。RES-P2-024/025を再確認し重複追加なし。コード修正なし。テスト未実行。mainへのマージなし。次はMainEditorのTimeline/Transcript/Playback/keyboard command integrationの残りと、export/save/audio command境界を次バッチに分けてレビューする。
