@@ -3681,3 +3681,72 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Export format/download | format pipeline and fallback traced | large export memory/browser download tests |
 
 **結論:** Export/copy、Playback command、selection loop、caret time、chunk edge keyboard、ExportDialog、関連testsを3 passで静的レビュー。RES-P2-026（draft commit失敗を無視して古い内容を出力）、RES-P2-027（非同期A-B選択のstale response競合）、RES-P2-028（nested overlapでsegmentAtが対象発話を見失う）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次はMainEditorのkeyboard shortcuts/command dispatch、segmentCommands、export audio/core boundaryを分割してレビューする。
+
+## Batch 51: Keyboard shortcut model・Space/IME handling・segment command menu
+
+### 対象ファイル
+
+- apps/desktop/src/app/keyboardShortcuts.ts (1,097 lines)
+- apps/desktop/src/app/keyboardShortcuts.test.ts (265 lines)
+- apps/desktop/src/app/editKeyPolicy.ts (191 lines)
+- apps/desktop/src/app/editKeyPolicy.test.ts (324 lines)
+- apps/desktop/src/app/spaceKey.ts (170 lines)
+- apps/desktop/src/app/spaceKey.test.ts (verified source/test contents)
+- apps/desktop/src/app/useSpaceKey.ts (212 lines)
+- apps/desktop/src/app/segmentCommands.ts (86 lines)
+- apps/desktop/src/app/segmentCommands.test.ts (24 lines)
+- apps/desktop/src/app/editorCommands.ts (168 lines)
+- apps/desktop/src/app/editorCommands.test.ts (55 lines)
+- apps/desktop/src/app/shortcutHints.tsx (37 lines)
+- apps/desktop/src/app/shortcutHints.test.ts (22 lines)
+- apps/desktop/src/components/menuCommands.ts (30 lines)
+- apps/desktop/src/components/EditorCommandMenu.tsx (258 lines)
+- apps/desktop/src/components/CommandMenu.tsx (902 lines)
+- Integration cross-check: MainEditor commandsRef, runShortcut, useSpaceKey callback routing, timeline command ownership.
+
+### 1回目: キー割当・状態機械・コマンド経路
+
+- SHORTCUT_ACTIONS/TimelineAction/BoundaryAction/ShortcutWhen、defaults、categories、FIXED_SHORTCUTS、RESERVED、EDIT_KEYS、CTRL_EDIT_KEYSを追跡。
+- comboFromEventのMac Meta→Ctrl正規化、Alt+physical key、Linux WebKit Shift+Tab、NFKC、SpaceKeyとの接続を確認。
+- resolveBindings/overridesFrom/bindingProblem/assignKey/clashingKeys/tableOf/shortcutActionOfの保存・重複・既定更新・dispatch contractを追跡。binding scopeのoverlaps(app/editor/text/caret/range/timeline/boundary)とkey collision判定を確認。
+- isTypingTarget/isCleanSegmentTarget/isRedoableTarget/isBrowserKey/isCommandCombo/REPEATABLEのevent routing条件を確認。
+- editKeyPolicy.decideEditKeyのwindow/transcript-capture/transcript-body/segment surface、IME composing/229、readOnly、structure edit suppression、caret move/vertical/cross-segment/join/shortcut dispatchを確認。
+- SpaceKeyのsince/combined/shifted/fromIme/down state、tap threshold、keyDown/keyUp/imeBlank/reset、Shift+Space blank、combo repeat、modifier orderingを確認。
+- useSpaceKeyのglobal capture listener、popup/key-capture suppression、park/unpark selection、IME blank prevention/cleanup, held ref, late input timer, blur reset, latest callbacksを追跡。
+- segmentCommandsのtargets/recognitionLocks/adjacency/copy grouping、EditorCommandMenu→CommandMenu callback、readOnly/noAudio/locked/trimBlocked disabled state、menu quick layout/side items/player commands、shortcut tooltip bindingを確認。
+
+### 2回目: 異常系・競合・キー衝突・IME・境界
+
+- resolveBindingsは既定とoverrideを合成後、fixed/typing/browser keyを除外し、変更されたactionとのcollisionを反映。assignKeyはtaken actionから同じkeyを除外する。既定shortcut全件に同時有効scopeのcollisionがないtestと、同時に効かないscopeで同一keyを許すtestを確認。
+- bindingProblemはreserved keys、Space in text/timeline、plain typing chars、edit/navigation keys、same-scope conflictsを拒否。Ctrl+Arrow/Alt+key/Timeline scopeの例外とcollision tableを確認。
+- keyboardShortcutsの物理Alt key、AltGraph/IME、Mac Option、NFKC、unknown key、shortcut action dispatchを確認。設定値が壊れた場合のunknown action/unknown key/duplicate layout handlingを確認。
+- SpaceKeyはIMEがSpaceをProcess/Unidentifiedで通知するケースを扱い、imeBlankのtimestamp windowとfromIme repeat抑止、Shift+Space+vertical combo、Space/key release order、window resetを確認。
+- useSpaceKeyのparkはselectionPointsを保存してbodyへfocus、unpark時はbodyがactiveの場合だけrestoreし、別の所へ移動したfocusを奪わない。beforeinput/compositionendはpreventDefault失敗時のみblank cleanupを行う。listener/timer cleanupを確認。
+- editKeyPolicyはcomposition/229とreadOnlyを先に抑止し、transcript-bodyの矢印はfocus-text、segment surfaceではShift+矢印を選択伸長、range中のcross-segment joinを抑止。Ctrl+Backspace/Delete、Home/End、PageUp/Downの境界条件を確認。
+- CommandMenuはreadOnly/noTarget/noAudio/lockedを使ってedit/rerecognition/trim/speaker actionsをdisable。EditorCommandMenuのsegmentCommands callbacksはMainEditorから渡されたrunAfterDrafts/session command wrapperを経由することを確認。
+- segmentCommands.reRecognize/reRecognizeChunksは対象をdocument orderで抽出し、chunk IDsをSetで重複排除。cancelReRecognitionは対象を含む最初のactive lockを選ぶ。複数lock時の一括cancel仕様は確認できないが、単一job lockが一般的なUI経路であり、新規P2にしない。
+- nearestSuggestionはUTF-16 caret codeUnitからgrapheme prefix lengthへ変換してsuggestion distanceを算出。grapheme途中のcodeUnitに対するUI挙動は既存のselection validationに依存するため、候補選択の軽微な精度問題をP3候補として残し、P2にしない。
+- MainEditor useSpaceKey onComboはSpace+Escapeをchunk edge cancelに専用dispatchし、その他をshortcutActionOfへ渡す。Space releaseはcommitChunkEdge。global commandsRefはmodal guard後にdecideEditKey/shortcutActionFromEventを通し、Timeline固有キーはTimeline側のsurface handlerが受ける構成を確認。
+
+### 3回目: counterexample・false positive・test gap
+
+- 新規P0/P1/P2なし。既定key collision test、same-key disjoint scope test、custom key swap、fixed OS key、IME Process/Unidentified、Shift+Space、Space release order、composition/readOnly suppressionを確認。
+- False-positive review: CommandMenuのrerecognize disabled条件はreadOnly/noAudio/lockedを含み、EditorCommandMenuのsegmentCommands.reRecognize自体に同じguardが無くても、disabled item経由の通常UIでは起動しない。shortcut dispatch側はMainEditorのonSegments callbackでrecognizeBlockを確認する。Core command guardもあるため新規の無防備実行としない。
+- resolveBindingsの同時に効く2つのuser overridesが同じkeyを持つ場合、両方を残してshortcutActionOfのdefinition orderで先頭を選ぶケースを検討。設定UIのassignKeyはtaken actionを除外し、bindingProblem/clashingKeysはcollisionを表示する。imported config conflictの自動修復は別仕様で、今回のコードから意図しない通常ユーザー経路を確定できないためP2にしない。
+- useSpaceKeyのcleanupはheldRef.currentを明示falseにしないが、hookとheldRefはMainEditorの同じlifecycleで所有され、unmount後に操作継続する参照先を確認できない。別mountで同じrefを再利用する根拠がないためfindingにしない。
+- Test gap: CommandMenu/EditorCommandMenuのdisabled/run integration、複数recognitionLocks cancel、imported conflicting overridesのUX、Windows/macOS/Linux native IME/browser key event、Space hold中のwindow blur/unmount、key capture設定画面の実機テストを追加。
+- Existing tests are mostly pure logic. React key listener/IME composition/selection restore/command menu keyboard navigation/OS browser default interception were not run in a real browser. Vitest was not run in this review.
+- No source changes, no P0/P1/P2 added. RES-P2-026..028 remain separate Batch 50 findings; no duplicate registration.
+
+### Batch 51 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Shortcut definitions/collision model | defaults, override, scope and collision traced | imported conflicting override UX test |
+| Edit key policy | composition/readOnly/navigation boundaries reviewed | browser/IME component tests |
+| Space/IME state machine | hold/tap/combo/release and cleanup traced | cross-OS IME event verification |
+| Command menu/segment commands | target filters, locks, callbacks and disabled states traced | multi-lock cancel semantics/integration tests |
+| Menu layout/shortcut hints | saved choices and dynamic labels reviewed | UI settings persistence integration |
+| MainEditor dispatch | global vs timeline vs boundary routing traced | browser end-to-end keyboard tests |
+
+**結論:** Keyboard shortcut定義/設定/衝突検出、editKeyPolicy、SpaceKey/IME、useSpaceKey、segmentCommands、CommandMenu/EditorCommandMenu、関連テストを3 passで静的レビュー。新規P0/P1/P2なし。Batch 50のRES-P2-026〜028を重複登録せず維持。コード修正なし。テスト未実行。mainへのマージなし。次はexport audioのCore/actor/backend経路とMainEditorの残りcommand dispatch、speaker/voiceprint actionsを分けてレビューする。
