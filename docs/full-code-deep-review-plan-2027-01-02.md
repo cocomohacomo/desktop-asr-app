@@ -1950,13 +1950,14 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 ## Stage 1 追加バッチ27: VDoc schema/conversion・history/recovery metadata・audio encoding（2027-01-02）
 
 ### 対象と取得範囲
-固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下16ファイルを全範囲取得して確認した。
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下17ファイルを全範囲取得して確認した。
 
 - crates/vdoc/src/applied.rs
 - crates/vdoc/src/changes.rs
 - crates/vdoc/src/content_epoch.rs
 - crates/vdoc/src/convert.rs
 - crates/vdoc/src/encode.rs
+- crates/vdoc/src/error.rs
 - crates/vdoc/src/flac.rs
 - crates/vdoc/src/history.rs
 - crates/vdoc/src/limits.rs
