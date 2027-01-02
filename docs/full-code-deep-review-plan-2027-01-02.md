@@ -2549,3 +2549,64 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test reliability | waits/Drop ordering/fixed sleep/project-switch assertionを確認 | RES-P3-044/050/051 |
 
 **結論:** Startup/TextRecognition/TextStage/Trim/Voiceprint/Voiceprint backup integration testの6ファイル、合計51 testsを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness候補RES-P3-050/051を登録し、RES-P3-044の適用範囲を拡大。テスト/native実機検証なし。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ36: ASR Adapter native integration・Voiceprint native integration・Audio device integration tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下3ファイルを全範囲取得し、実native-library contract、ignored/environment gating、process/file lock、device lifecycle、temporary fixture cleanupを確認した。
+
+- crates/asr-adapter/tests/live.rs（225行、5 ignored tests）
+- crates/asr-adapter/tests/voiceprint.rs（309行、5 ignored tests）
+- crates/audio/tests/device.rs（159行、3 ignored tests）
+
+合計693行。LiveEngine/Engine/VoiceprintStore native FFI, MeetingSource, MicSource, Recorder, DeviceOutput, Player, journal readerと照合した。実ASR library/model/deviceは使用していない。テスト実行なし。
+
+### 1回目: Native behavior・session/voiceprint/device contracts
+
+- Live ASR native tests cover pre-ready feed queue drain, ordered Final delivery/sequence, cancel stops active stream delivery, subsequent session resumes, engine-thread controls for hotwords/edit_final/stats, new_session_at timeline offset, and meeting microphone exclusion from speaker embedding work.
+- Test fixture requires explicit ASR_LIB, ASR_ROOT, ASR_AUDIO and decodes the audio with the loaded library. All tests are ignored by default. This is consistent with native model/runtime dependency.
+- Voiceprint native tests cover enroll/rename/active/delete, file-backed visibility from another handle, concurrent writer merge semantics, cross-process lock BUSY behavior on Linux, engine reload of enrolled profiles, encrypted/passphrase migration to a different user key, and wrong passphrase no-mutation.
+- Voiceprint tests require ASR_LIB/ASR_ROOT/ASR_AUDIO and a single test thread in the documented command because they share model/audio and use native persistent user store semantics. Ignored by default.
+- Audio device tests are feature=device and ignored by default. They cover default microphone capture and persisted/captured frame counts, default output playback with volume change and position reports, and simultaneous meeting mic/PC input stereo length/samples dump. MIC_DEVICE/MEETING_ID/MEETING_SECONDS/MEETING_DUMP are external integration controls.
+- このpassで新規production P0/P1 native FFI/device defectは確定しなかった。
+
+### 2回目: Resource/lifecycle・interprocess lock・test reliability
+
+- LiveEngine tests explicitly call shutdown(false) after sessions. Callback log is Arc<Mutex<Vec<Delivery>>> and captures owned deliveries. Feed-before-ready verifies queued_samples returns zero and pushed_samples equals input length after finish.
+- Voiceprint concurrent writer test opens independent handles on one store, then starts three threads with cloned Library/options. It asserts all IDs survive the file lock/merge process. This is a genuine multi-handle/thread test, although it does not kill a writer mid-write.
+- **RES-P3-052**: asr-adapter/tests/voiceprint.rs::a_store_locked_by_another_program_reports_busy uses a fixed 300ms sleep after spawning flock <path> sleep 15, then assumes the child has acquired the lock before attempting rename. No handshake confirms flock ownership. Under slow process scheduling, rename may run before lock acquisition and return success, making the ignored native integration test flaky. Wait for a ready signal emitted after lock acquisition, or query lock ownership with bounded polling.
+- Voiceprint Fixture creates a process-specific temp directory; tests explicitly remove it only on the normal success path. Tests that return early when seal/diarization support is unavailable leave the directory behind. **RES-P3-054** recorded as ignored-test cleanup gap.
+- **RES-P3-053**: audio/tests/device.rs::records_two_seconds_from_the_default_microphone creates mic-test-PID.jrn and removes a previous file at test start but does not remove the journal after stop/assertions. Successful device test leaves two seconds of captured PCM in OS temp. Add RAII cleanup after JournalReader/recover assertions.
+- Audio device playback test waits for two seconds then stops, and only checks that at least one position report was received. This is an audible manual test, not a deterministic loopback sample-accuracy test. Correctly scoped as a human-in-the-loop smoke test.
+- Meeting capture loops until elapsed duration while calling source.read with 20ms wait, then stops and drains until non-Ok. It reports PCM duration and optionally writes MEETING_DUMP by explicit user choice. This is intended for manual device validation, not a hermetic CI test.
+- このpassでproduction P1/P2なし。
+
+### 3回目: Counterexample・external process timing・cleanup/false-positive review
+
+- Live cancellation test snapshots log length after cancel returns, then feeds a cancelled-session tail before opening a new session. It verifies no later event from the stale stream. It does not demand cancellation revoke events already delivered before the cancellation response; that matches the documented boundary.
+- Session offset test records speech_t0 sequence from a first 10s session, performs late feed/cancel, starts a new_session_at(10s), and compares relative Final speech start positions within 100ms. This is a real time-sensitive comparison, but ignored and intended for model-specific integration.
+- Voiceprint Busy test uses the external flock utility only on Linux and returns early if unavailable. The fixed 300ms startup delay is the sole lock acquisition synchronization; RES-P3-052 maintained.
+- The voiceprint fixture's early returns for missing seal/diarization support happen after directory creation. The explicit remove_dir_all lies at the end of each test, so those returns leak directories. Since all tests are ignored, this mainly affects manual repeated native runs but still merits test hygiene.
+- Audio device capture journal has a PID-derived filename and is truncated at start, preventing cross-run stale data from being mistaken as current capture; no final unlink means it remains on normal success. RES-P3-053 maintained.
+- Native encrypted format tests inspect headers/absence of plaintext and key separation, while production cryptographic strength belongs to native implementation certification. The test suite correctly does not pretend its own pseudocode implements encryption.
+- 3回目の反証で新規production P0/P1/P2なし。RES-P3-052/053/054を登録。
+
+### 追加指摘
+
+- **RES-P3-052**: crates/asr-adapter/tests/voiceprint.rs::a_store_locked_by_another_program_reports_busy. Fixed 300ms sleep after spawning flock is not proof that the external process acquired the lock; use a synchronization handshake or bounded acquisition polling.
+- **RES-P3-053**: crates/audio/tests/device.rs::records_two_seconds_from_the_default_microphone. Successful capture test leaves the PID-named .jrn file in OS temp; add RAII cleanup.
+- **RES-P3-054**: crates/asr-adapter/tests/voiceprint.rs::Fixture. Test temp directories are removed only on normal success, while early feature-unavailable returns bypass cleanup. Use Drop/TempDir guard.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Live native ASR | queue-before-ready/order/cancel/new session/controls/meeting embeddingを確認 | ASR_LIB/model integration run |
+| Native voiceprints | CRUD/concurrent handles/BUSY/file lock/engine reload/passphrase migrationを確認 | real cross-process fault injection/cleanup |
+| Audio device | microphone persistence/output playback/meeting stereo captureを確認 | real device run across Windows/Linux/macOS |
+| Environment gating | ASR env vars/device feature/ignore conditionsを確認 | dedicated hardware runner |
+| Test reliability | fixed lock sleep/temp journal/temp fixture cleanupを確認 | RES-P3-052〜054の修正候補 |
+
+**結論:** ASR Adapter native integration・Voiceprint native integration・Audio device integration testの3ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test reliability候補RES-P3-052〜054を登録。ネイティブモデル/デバイス/テスト未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
