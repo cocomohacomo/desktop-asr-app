@@ -2906,3 +2906,71 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Cross-layer | handler registry/Backend methods and frontend call sites matched in prior Stage 39 | end-to-end invocation smoke tests |
 
 **結論:** Frontend Backend contract・Tauri backend subscription layerの7ファイルを3passで静的Deep Review。新規指摘なし。テスト/TypeScript build/runtime IPC未実行。コード修正・mainへのマージなし。次段階はMockBackend filesystem/project state and pure app helper modules。
+
+
+## Stage 1 追加バッチ41: Mock Backend project/recovery/filesystem・rename contract cross-check（2027-01-02）
+
+### 対象と取得範囲
+
+以下をレビューした。projectOps.ts は816行全体、mockFs.ts / projectState.ts / recoveryOps.ts / importCheck.ts / scenarios.ts は全体、MockBackend.ts は初期化・project command dispatch・subscription/関連呼び出しの該当範囲、MockBackend.project.test.ts / MockBackend.test.ts / MockBackend.edit.test.ts は全体を取得。Rust側の rename actor/core contract と UI callsite も照合した。
+
+- apps/desktop/src/backend/mock/mockFs.ts
+- apps/desktop/src/backend/mock/projectState.ts
+- apps/desktop/src/backend/mock/projectOps.ts
+- apps/desktop/src/backend/mock/recoveryOps.ts
+- apps/desktop/src/backend/mock/importCheck.ts
+- apps/desktop/src/backend/mock/scenarios.ts
+- apps/desktop/src/backend/mock/MockBackend.ts（dispatch / state / subscription該当範囲）
+- apps/desktop/src/backend/mock/MockBackend.project.test.ts
+- apps/desktop/src/backend/mock/MockBackend.test.ts
+- apps/desktop/src/backend/mock/MockBackend.edit.test.ts
+- Cross-check: crates/app-core/src/actor/rename.rs, crates/app-core/src/rename.rs, crates/app-core/src/project.rs, apps/desktop/src/app/MainEditor.tsx, apps/desktop/src/components/SideMenu.tsx, docs/ui-state-contract.md
+
+### 1回目: API contract・state transition・filesystem mock semantics
+
+- ProjectBundle は project/backups/leftovers/appDbBackups/recent/save failure/revision serial を保持。snapshot は各 view を structuredClone してイベントへ分離し、初期状態イベント順は MockBackend.test.ts の期待列と整合。
+- Save は readOnly/pathなしを拒否し、saving→saved/failedを通知。成功時は revision追加・recent更新・trim適用を行う。SaveAs は新しい revision/pathを作成し、readOnly解除を模擬する。New/Open/Close/Import/Restore は dirty/discard条件を先に評価。
+- SetProjectMetadata は tidyMetadata/metadataProblem を経由し、同一内容は no-op accepted、変更時のみ dirty/status/projectイベントを更新。
+- Backup interval は10分以上、autosaveは null または10〜120分・10分刻み。バックアップ一覧は10件、App DB backupは7件、recentは20件に制限。
+- RecoverLeftover は verified と problem を確認してから開き、成功後に一覧から除去。Delete/Discard/DiscardRecoveryLater はそれぞれ即時削除/保留通知のMock動作を区別。ApplyRecovery は dirty guard、ID、problemを検証後に openFromRecovery を呼ぶ。
+- mockFs は Mapベースの固定ディレクトリツリーで、一覧結果を shallow clone。書き出しは一覧エントリ更新と downloadBytes を行うが、実ファイルシステムやパス正規化・権限を再現しない。UI preview専用の境界として扱う。
+- importCheck は拡張子 allowlistとファイル名のmissing/broken markerで結果を生成。実デコード/実ファイル検査ではなく、UI状態確認用の決定的Mock。
+- scenarios は固定サイズの代表文書（idle: 40 chunks/300 segments）、editing/recording/playback/home/recoveries/readOnly等を構築。Mock自身がCore不変条件を完全実装しない旨を明示している。
+- このpassではMockの固定データや未実装動作を本番Coreの欠陥と誤認しないよう、契約上の責務とpreview-only責務を分離した。
+
+### 2回目: concurrency・event order・lifecycle・cross-module consistency
+
+- MockBackend.invoke は async command dispatch。Project command handler は単一のbundle/document/status mutatorを通して状態更新し、イベントはqueueMicrotaskでsubscriberへ配信。subscriber削除後の配送を完全に遮断する仕組みはMock event emitter自体にはないが、現在のemitはhandler iterableをqueueMicrotask実行時に走査するため、unsubscribe timingによって配送対象が変わる。これはMock実装の挙動として認識し、production EventPumpとは混同しない。
+- projectSnapshotEvents/fullSnapshot は document/status/playback/project/backup/leftover/appDb/recent/settings/batch/recognition/recoveryを含み、各領域の初期購読snapshotの並びをテストが固定している。
+- OpenProject/RestoreBackup/RecoverLeftover は loadNamed が document/status/history/project/backupsをまとめて更新し、snapshotを送る。NewProject/CloseProjectは document/status/history/project/backupsを初期化する。
+- Recovery ApplyはopenFromRecoveryの後にcandidateを除去する。callbackが例外を投げた場合は一覧除去まで到達しないため、Mock state上の先行消失は起きない。
+- SearchProjectsは120ms timeout後に結果をemitする。連続検索/プロジェクト切替/購読解除に対するgeneration cancelは持たず、遅延した古い結果が後から届く可能性がある。ただしこのコードはMock preview専用で、実Core検索の動作を示すものではない。Mockで競合UIを検証する場合のテストギャップとして記録し、製品P2にはしない。
+- RestoreRevisionはtarget revisionの存在を確認してbaseRevision/save statusを更新する一方、実際のdocumentを履歴内容へ戻さず、現在documentのDocumentSnapshotをemitする。RestoreAppDbも一覧の実データを置き換えず成功Noticeのみ。両者はMockの簡略化であり、CoreのRestoreRevision/RestoreAppDbの正しさを評価する証拠にはならない。Mock parity test不足として残す。
+- SaveAs/RestoreBackup/RecoverLeftover後のdirty状態・recent更新・backup状態を追い、recentの重複除去と上限20件、backup一覧の上限を確認。
+- MockBackend.project.test.tsはCloseProject dirty guard、SaveLocationRequired、RenameProjectの入力検査/dirty維持、SaveFailed notice、verified leftover回収をカバー。RestoreRevision/RestoreBackup/RestoreAppDb/SearchProjectsの遅延競合や不正コマンドの網羅テストはない。
+- MockBackend.test.tsは初期snapshotイベント順、Save、readOnlyのSave/Undo拒否、recovery候補、autosaveを確認。project testと合わせて主要happy/guard pathはあるが、実FS・実backup・実revision内容を検証するテストではない。
+
+### 3回目: counterexample・contract cross-check・failure-path
+
+- docs/ui-state-contract.md は RenameProject の読み取り専用時に Locked と規定。MainEditor.tsx と SideMenu.tsx はreadOnly状態でrename actionをUIから抑止する。
+- crates/app-core/src/actor/rename.rs の rename_project は Core::rename_target の結果を受けてrename処理へ進む。crates/app-core/src/rename.rs::rename_target は saving/recording/recognition busyを拒否するが、project_state.read_only の明示チェックがない。Actor側もread_onlyを明示チェックせず、既存ファイルから新しいpathへのrenameを実行し得る。
+- 読み取り専用状態は元pathのlock取得失敗を表す。read_onlyのままrename commandを直接呼ぶと、元pathのlock所有権を確認せず新pathでlock::acquireし、成功すればstd::fs::renameを行う。既存の他プロセスが保持する元path lockは新pathへ移らないため、read-only契約を越えてrenameし、以後の排他境界を崩す可能性がある。UIで通常操作は隠されるが、Core command境界で拒否すべき。
+- **RES-P2-018** を登録。crates/app-core/src/rename.rs::Core::rename_target / crates/app-core/src/actor/rename.rs::Actor::rename_project。read_onlyを明示拒否しないため、直接Command経由でread-only projectのrenameが進行し得る。read_only checkをrename_targetの早期条件に追加し、Lockedを返す。既存UI guardだけに依存しないこと。
+- RenameProject contractとUI guardを再確認。保存中/録音中/認識中のチェックはCoreに存在し、read_onlyのみが抜けている。バックアップ作成中はActor側で拒否する。よってread_only check欠落は単なるMock差ではなくCore側の契約境界問題として確定度が高い。
+- Mock ProjectOpsのrenameはrecentに既存pathがあるかを簡易確認し、readOnly guardを持たない。MainEditor UIは抑止しているため通常のUI経路では到達しないが、Mock API直接呼び出し時の契約テストは不足。Core側RES-P2-018の再現/回帰テストではread-only projectからRenameProjectを直接invokeしてLockedを期待する。
+- Mock SearchProjectsの遅延emit、RestoreRevision/AppDb restoreの簡略化、mockFsの非実FS動作は製品コードの欠陥として昇格しない。Mock fidelityの範囲として明記。
+- 3回目の反証で追加P0/P1なし。新規P2はRES-P2-018のみ。新規P3は登録せず、Mock parity/test gapsを継続確認項目に記録。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Project lifecycle | Save/SaveAs/New/Open/Close/Import/Restore transitionsとdirty guardsを確認 | RestoreRevisionの実データ復元をMock parity testで確認 |
+| Recovery | verified/problem/unknown/dirty guard/consume orderを確認 | ApplyRecovery open callback failure injection |
+| Backup | interval/range/list caps/running stateを確認 | Mock backup async overlap and failure simulation |
+| Filesystem mock | fixed tree/entry clone/download handoffを確認 | path separator normalization and write failure simulation |
+| Search | result cap/snippet/time conversionを確認 | stale delayed result generation/cancel behavior |
+| Rename contract | UI guard・docs・Core actor/targetをcross-check | RES-P2-018 read_only command-level regression test |
+| Tests | existing project and general MockBackend tests statically reviewed | Vitest execution and missing command parity tests |
+
+**結論:** Mock project/recovery/filesystemの6モジュール全体とMockBackend dispatch/test関連範囲を3passで静的Deep Review。新規P2としてRES-P2-018（read-only project renameのCore command境界チェック欠落）を登録。Mockの検索遅延/復元簡略化はpreview fidelity gapとして記録し、製品バグには昇格しない。テスト実行なし。コード修正なし。mainへのマージなし。次段階はMock batch/settings/edit/input modulesまたはASR adapter/batch remaining modulesへ継続。
