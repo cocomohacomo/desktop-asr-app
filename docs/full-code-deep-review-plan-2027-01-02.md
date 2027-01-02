@@ -6705,3 +6705,65 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - コード修正、テスト実行、CI実行、mainマージは行っていない。
 
 **結論:** Batch101は15ファイル・4,608行を3-pass静的レビュー。RES-P2-037/RES-P3-112を記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 102: 最終回・AppShell/DocumentSession/TS Patch/Domain Documentの3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+以下5ファイル・1,943行をbaseline refから取得し、blob SHAを固定して3-pass静的レビューした。過去Batchのpath言及回数は関連参照を含むため、過去に一度もレビューされていないとの断定には使わない。今回の主対象として改めて全体を確認した。
+- apps/desktop/src/app/AppShell.tsx（1,043行、blob 56b4379fe46cf7446a00428fe4e8021a80e528e6）
+- apps/desktop/src/app/useDocumentSession.ts（427行、blob a185b2564706998040c5dad5c6d7c96c40045113）
+- packages/contract-ts/src/patch.ts（44行、blob 7eb9d1285569b31e867ef75582c2269f9ef0a740）
+- packages/contract-ts/src/patch.test.ts（98行、blob 898dc1b682a43359626484a8f8a46f6dd50f02dd）
+- crates/domain/src/transcript/document.rs（331行、blob 7ef29540b5c65400220129c34c4ea7248ae20e6f）
+
+### Pass 1: 責務・状態/データフロー・不変条件
+- AppShell: useDocumentSessionを唯一のsession sourceとしてwindow status、screen、recording transition、close blocker、save/trim/import/launch-file、reservation、library/editor/batch screenを束ねる。画面遷移とcommand dispatch、未保存確認、draft commit、保存完了待ち、trim保存待ちの状態所有者を追跡。
+- useDocumentSession: Backend subscribeをeffectで開始し、DocumentSnapshot/DocumentPatchをdocumentRefとReact stateへ反映。Patch不整合時はcreateResyncGateでsnapshot再取得。PartialUpdated/PartialClearedはPartialDisplayBufferとRAFで集約。その他Status/Playback/Project/Batch/Recovery/Settings/Notice等を個別stateへ射影。command invoke例外はFeatureUnavailable rejectionへ変換。
+- TS applyPatch: baseRevision一致を必須とし、segment blockごとにafterId anchorとremoveIdsの連続一致を確認後splice。chunkBlockはat/remove範囲を確認し置換。speakersはpatch値があれば置換、なければ既存参照維持。入力DocumentViewを直接mutateしない。
+- patch tests: anchor後置換、先頭削除、chunk range置換、base revision不一致/anchor不在/removeIds不一致を確認。
+- TranscriptDocument: Chunkを時間順へsortし、Chunk ID一意/非重複、Segment ID一意、各SegmentがChunkと交差することを検証。Segmentは文書順を保持し、Chunkとの関係は時間範囲から導出。indexはArc共有、Chunk summaryは時間順Chunkに対してSegmentを一回走査。
+
+### Pass 2: 非同期競合・境界値・メモリ/性能・異常系
+- AppShellのwaitForStatusは条件成立までstatusWaitersへresolverを保持し、session.status更新時にpredicateを評価して解決する。予約待ち側は120秒Promise.raceでtimeoutするが、timeout時にwaitForStatus側のresolverを取り除かない。複数回timeoutするとwaiter closureが条件成立まで蓄積する。これは既存RES-P3-067の再確認であり新規登録しない。予約成功時もtimeout timerはclearされず、満了時にsettled Promiseへrejectを試みるだけとなる。timer cleanup改善候補。
+- AppShellのtrimWaitersはtrimmed/status更新時にtrimSaveResultで解決し、失敗または新しい保存状態を待つ。失敗後にtrimが残るケースとbefore=nullのケースはhelper contractに依存するため、trimSaveResult側の既存レビューと合わせて重複findingにしない。
+- import placeFor/inspection/SaveAsは非同期完了順の影響を受けるため、selected pathとの一致を確認する箇所と、古い結果をstateへ反映し得る箇所を追跡。既存RES-P2-033（acceptMedia stale completion）およびRES-P3-080（SaveAs rejection前のstate clear）と責務が重なる経路は既存IDへ紐付け、新規重複を作らない。
+- useDocumentSessionはbackend prop変更でeffect cleanupしsubscribeを再作成する。partialRafはcleanupでcancelAnimationFrameするがPartialDisplayBuffer内部のscheduled flagはresetしない。次backendのPartialUpdatedがmarkScheduled=falseとなりRAFが再登録されずpartial表示が止まる条件を再確認。既存RES-P3-072として再確認し新規登録しない。backend切替後のbuffer reset/世代分離テストが必要。
+- DocumentPatchのapplyPatchはblock anchor/remove前提不一致をnullとしてresyncへ誘導する。chunkBlockのat/removeは生成元Rust contractでu32範囲、at+removeはJS safeな小整数のため現行生成経路ではoverflow懸念なし。patch.docRevisionの単調増加や重複insert IDをTS側で再検証しないが、Coreが生成する信頼済みpatchの契約であり、受信payloadを独立したuntrusted入力として扱う設計ではない。
+- applyPatchの複数segmentBlocksは逐次反映されるため、後続blockのafterId/removeIdsは前のblock適用後の配列を基準にする必要がある。Rust projection::apply_patchと契約生成順を参照し、同じpatchの適用順を一致させる必要性を確認。TS側はanchor/remove一致を各blockで検証し、不一致時はnullへ退避。現testsは2ブロックを含むが、複数削除/挿入によるindex移動と逆順blockの境界ケースは不足。
+- TranscriptDocument::newはchunks.sort_by_key後に隣接chunk overlapを検査し、各segmentについてpartition_pointで最初の交差候補を検証。Chunkは非重複であるため最初の候補のみで交差有無を判定できる。Segment順は時間順でなくてよい。chunks_intersectingはstart/end境界を半開区間として扱う。
+- chunk_summaries_inはpartを直接slice indexとして使用するため、範囲外/reversed Rangeはpanicし得る。これは既存RES-P3-008として再確認し、新規登録しない。呼出元のrange clampと異常Rangeテストが必要。全Chunk×Segmentの最悪走査量はChunk/Segment数に依存するが、part内Chunkと時間重複Segmentだけを対象にし、余分な全体indexを持たない設計とのtradeoff。
+- lineage_idsはsource/result IDsをHashSetへ集約し、is_id_takenで現行Chunk/Segmentと旧IDを一括判定。lineageが追記専用で増加する場合のメモリは文書履歴量に比例するが、ID再利用禁止の不変条件に必要であり、上限超過の証拠なし。
+- 新規P0/P1/P2/P3 findingなし。既存P3-067/P3-072/P3-008を再確認。
+
+### Pass 3: cross-file / adversarial / false-positive / test gaps
+- AppShell close flowをcloseRequestHandler/saveThenClose/closeFlowと照合。draft commitの拒否はcloseを止める。waitForStatusのtimeout waiter残留はRES-P3-067、save/recording waitがunboundedとなる設計上の論点はBatch99で記録済みのため新規重複にしない。
+- reservationはcloseState/statusWaiters/jobs/recognitionLocksをref経由で最新値参照する。waitForStatusは現在statusを先にpredicate確認するため、登録前に条件が成立していた場合のlost eventを回避。status updateはeffectでwaiterを順にresolveし、predicate throw時の隔離はないがpredicateは内部呼出元の単純な状態判定関数に限定される。
+- launch file eventはonOpenFiles登録後にtakeLaunchFilesを呼ぶ契約を確認。openPathRefに最新renderの関数を格納し、複数pathでは最後を採用。backend.takeLaunchFilesが失敗した場合はcatchで握りつぶし、再試行通知はない。イベント再配信/次回起動時回収契約がBackend側にあるかは追加統合test候補。
+- useDocumentSession resync gateはsnapshot受信でsettledし、pending中のpatchは破棄。patch不整合時にsnapshotを一度だけ要求し、古いpatchを適用しない。backend切替時のresync gate/RAF世代とpartial buffer stateは別々の寿命であり、RES-P3-072を再確認。
+- TS patch実装とRust projectionの対応を照合。TS側のnull fallbackはsnapshot再取得を呼ぶ唯一の経路であり、部分適用したローカル配列は外へ返さない。segmentBlocks適用途中で不一致が出た場合も元viewはimmutableなので破棄可能。patch.testは基本の2 block順序を含むが、Coreが生成するすべてのblock orderingのgolden parityは未実行。
+- TranscriptDocumentの非時間順Segmentと時間順Chunkの区別は既存RES-P2-024（Timeline UIのtime-order仮定）と整合。Domainが文書順を保持するのは仕様であり、Domainの欠陥としない。
+- False-positive確認: Arc index共有はimmutable document cloneの設計意図。chunks_of/segments_ofの順序とChunkSummaryの順序はAPIコメントどおり。Segmentの範囲が複数Chunkにまたがる場合、chunks_ofは交差Chunkすべてを返す。代表話者は文書順の出現順で一意化し、unassignedがあると単独speakerでもUniformにしない。
+- 実行検証なし。Vitest、TypeScript、Rust test/clippy、patch parity/property tests、React StrictMode/backend switching、予約timeout stress、trim/save integration、実機操作は未実施。
+- 3-passで新規findingなし。既存RES-P3-008/067/072を再確認。
+
+### Batch 102 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| AppShell.tsx | 3-pass | screen/close/save/import/reservation async orchestration。RES-P3-067再確認 |
+| useDocumentSession.ts | 3-pass | event projection/resync/partial RAF。RES-P3-072再確認 |
+| contract-ts patch.ts / patch.test.ts | 3-pass | immutable patch application、multi-block/property parity tests不足 |
+| domain transcript/document.rs | 3-pass | document order/time order、Chunk index、summary ranges。RES-P3-008再確認 |
+| 新規finding | なし | 既存IDへの重複登録なし |
+| 実行検証 | 未実施 | Vitest/TS/Rust/StrictMode/backend switching/real-device |
+
+### 最終coverage照合・完了判定（2027-01-02）
+- baseline recursive tree: 947 blobs、tree.truncated=false。
+- 過去Batchの主対象見出しとpath列挙形式に表記揺れがあり、関連参照pathも本文中に混在する。計画書全文のpath文字列検索は主対象と参照を区別できず、見出し「### 対象」だけの抽出は古いBatchの異なる見出しを取りこぼす。
+- Batch97以降は各Batchの主対象とblob SHA/行数/Pass1/2/3を明記したが、Batch1〜96のすべてについて主対象pathを機械的に正規化・重複排除し、947 blobs全件へ対応付けた確定台帳は作成できていない。従って947件中の3-pass確認済みユニーク件数、未検査件数を確定値として提示できない。
+- baseline treeには、過去Batchの記録に主対象として明確に現れたことをこの照合だけでは証明できないpath群が残る。例: packages/contract-ts/src/generated/*.tsの個別生成型、各crateのexamples/benches/fixtures、docs/design assets、各種tooling/package scripts、manifest/config files。これらを「未レビュー」と断定するのも「レビュー済み」とみなすのも現時点の証拠では不適切。明示的な対象節・blob SHA・3-pass証跡の全件台帳がないため未証跡として扱う。
+- **最終判定: 未検査/未証跡領域ゼロを証明できていない。全コードレビュー完了とは判定しない。** 今回のBatch102は5ファイル・1,943行の3-pass静的レビューを完了したが、947 blobs全域の網羅レビュー完了を意味しない。
+- 完了に必要な残作業: Batch1〜96を対象節単位で再解析し、各pathをbaseline treeへ正規化。重複排除後、全947 blobsそれぞれにPass1/2/3とblob SHAを紐付け、証跡のないpathを個別Batchでレビューする。除外するファイルがある場合は生成物/バイナリ等の理由と除外範囲を明示し、計画書で承認根拠を残す。
+- コード修正、テスト実行、CI実行、mainマージは行っていない。
+
+**結論:** Batch102は5ファイル・1,943行を3-pass静的レビュー。新規findingなし。既存RES-P3-008/067/072を再確認。最終回の依頼に沿ってレビューは実施したが、947 blobs全域の対象台帳が未完成のため全コードレビュー完了とは報告しない。
