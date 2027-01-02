@@ -1184,3 +1184,54 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | cross-thread | worker completion Message flowを確認 | actor.rs Message dispatch/teardown全体 |
 
 **結論:** Actor app DB・audio export・level test・recent・rename・voiceprintsの6ファイルについて、state/data integrity、thread lifecycle/concurrency、stale message/path race/反証の3passを実施。新規P0/P1なし。RES-P3-019〜021を登録。voiceprint/recent stale messageはActor dispatch/UI consumer確認待ち。テスト/実機検証未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ12: Core Actor mailbox・dispatch・shutdown（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/actor.rs 全1484行を行範囲指定で取得して確認した。関連するactor submodule（app_db/audio_export/level_test/recent/voiceprints/recognition/shutdown/maintenance/project_io/engine/batch）、ASR lane metrics、shutdown helpersとdispatch順序を照合した。
+
+### 1回目: message ordering・single writer・command boundary
+- Actorはsingle writer threadでCoreを所有し、全command/messageをmpsc経由で順序処理。Audio/ASR/player/worker callbackはMessageへ送る。EventSink/StreamSink panicはcatch_unwindで購読解除。
+- ASR deliveryと順序依存するJobFinished/InputModeUsed/AudioDamaged/EnginePanicked/Recording/Attach/Prepare/Shutdownの前にdrain_asr_laneを実行。1回のASR drain件数を区切る設計でもterminal messageが未処理deliveryを追い越さない契約。
+- Command dispatch前にread_only_rejection、pending recovery中のLocked gate、OpenProjectの別thread化を実施。Save completionはsave_id/current saveを照合し、stale/duplicate completionがproject lock/recovery planを変えない。
+- Prepareは最初のstartup taskとしてCore/Services/Engineを入れ替え、Attachを経由。Attachではservices/voiceprints/batch/maintenance/app DB/journal/device listを順に接続し、初期snapshot/recent/device eventを購読者へ配信。
+- complete_commandはlock sync、accepted command後のplayback range更新、backup list refreshを行い、command resultを先に返してから同じActor threadでeventsをbroadcast。
+- playback eventはstop後のlate positionをCore.playback_positionで拒否。FileProgressはOpen generation/Save ID一致時だけ配信。
+- このpassで新規P0/P1 mailbox ordering/command raceは確定しなかった。
+
+### 2回目: worker ownership・shutdown・backpressure・stale result
+- Actorはfeed_workers/save_workers/recording_stopsをJoinHandleで追跡し、message loop中に完了workerをreap。shutdownは一つのdeadlineを全dependencyに共有し、level test/batch/edit journal/feeders/recordingを順に停止・join。timeout時はworkerをdetachし、journal/recording marker/project lockを保持して次回起動回復へ委譲。
+- Shutdown後はreceiverに残るrecording/save/ASR eventsをdrain_shutdown_save_workで処理。録音tailのemergency persistence、journal_on_exit、app DB backup、active marker cleanup、project lock release、timer stop、project backup_on_exitの順を確認。
+- CoreHandle::shutdownはworker handleをMutex下で一度だけtakeし、明示Shutdown message送信後、bounded join。Dropはshutdownを呼ぶ。ASR pipeline statsはrecognizer shared lockからcloneを取得した後、lockを保持せずstatsを読む。
+- Voiceprint workerはMessage::VoiceprintにVoiceprintDoneを渡し、Actor handlerはgeneration/source identityを確認せずCore.voiceprint_finishedへ適用。attach_voiceprintsで旧senderをdropしてもqueued opは処理され、old worker completionがnew service attach後に届き得る。**RES-P3-022** としてstale worker result guard確認を登録。
+- ProjectSearchはquery/resultsをMessageに格納するが、Actor handlerはrequest generation/current queryを確認せずbroadcastする。複数検索が並行した場合、古い検索が遅れて届いて新しい表示を上書きし得る。UIがquery一致を確認しているか未確認のため **RES-P3-023** としてActor/UI contract確認候補に登録。
+- AudioExported/AppDbBackedUp/BackedUp/Voiceprint/ProjectSearchのworker completionは一部generation tokenを持たない。単一inflight制約やstartup-only attachがあるため即P2にはしないが、stale completionのactor lifecycle testが必要。
+- Subscription IDはAtomicU64 fetch_addで発行。u64 wraparoundでID再利用する理論可能性はあるが、2^64回登録が必要なため現実的な不具合とは扱わない。
+- shutdownではaudio export/voiceprint/app DB backup/recent search workerのJoinHandleを追跡していない。これらはbounded I/O/専用threadで、actor shutdown後はsender failureで終了またはprocess終了まで継続し得る。audio exportはRES-P3-019、voiceprintはRES-P3-022、app DB backupはclaim recoveryで保護される。Actor全体のshutdown budgetと各submodule teardownの整合を継続確認。
+- このpassで新規P0/P1なし。
+
+### 3回目: panic isolation・failure ordering・反証
+- Sink panicはcatch_unwindでfalse扱い、ASR/worker callbackはsender failureを無視し、Actor thread panicへ伝播させない。CoreActor spawnだけはexpectでthread作成失敗時にpanicするが、startup failureとして扱う契約。
+- Message::Openedはgenerationを比較し、current時だけopening.running/file progressを解除。Savedはcurrent save IDの一致を要求し、save completionの重複/古い順序を防ぐ。
+- ASR terminal messageはlane drain後に適用。Shutdown時はpending_start signalをstop/failedにし、journal close、finish_job、deadline設定、feed worker join、recording stopの順。stop signal後のworker final eventsを外側のreceiver drainへ残す。
+- Message::VoiceprintとProjectSearchにはgeneration guardがない点を再確認。VoiceprintDoneがnew serviceのCore stateに適用される実害はstore attach timing/operation payloadの確認が必要。ProjectSearchはquery文字列もeventへ含めるためUI側で古いqueryを捨てれば安全。いずれもActor単体での順序保証はないためRES-P3-022/023を維持。
+- Message::AudioExportedはsingle active export flagを解除。Actor shutdown後のworker messageはreceiverがdropされるためsend失敗で終了するが、worker自体はjoinされず、processが生きていれば書出しを続ける。RES-P3-019を維持。
+- Message::AppDbBackedUpはsingle app_db.working flagを解除。backup operation lock/claimによりprocess crash後のstaging回復はある。shutdown中にworkingであればapp_db_backup_on_exitは重ねて作らないため、最後の変更のbackupは次回周期/終了時に再試行される。明示的な終了時waitは未実施。
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-022/023を登録。
+
+### 追加指摘
+- **RES-P3-022**: crates/app-core/src/actor.rs Message::Voiceprint / actor/voiceprints.rs::attach_voiceprints。old voiceprint workerのqueued operation completionにgeneration guardがなく、new service attach後にstale result/eventを適用し得る。old/new service切替testが必要。
+- **RES-P3-023**: crates/app-core/src/actor.rs Message::ProjectSearch。複数queryのcompletionをgeneration/current queryで制御せず到着順にbroadcast。UI consumerがquery mismatchを捨てる契約を確認し、必要ならrequest tokenを追加する。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Actor mailbox | single writer、ASR ordering、command reply/event orderを確認 | stress test実行 |
+| Save/Open completion | save ID/open generationによるstale result guard確認 | rapid open/save switch test |
+| Shutdown | shared deadline、worker joins、recovery markers、project lock holdを確認 | detached export/voiceprint/app-db worker policy |
+| Voiceprint message | dispatch順序確認 | stale worker completion generation guard |
+| Project search | worker completion dispatch確認 | concurrent query/UI stale result guard |
+| Playback/stream | late position rejection、sink panic isolationを確認 | subscriber churn stress |
+| ASR stats | shared recognizer lock短時間取得を確認 | concurrent stats/engine replacement stress |
+
+**結論:** Core Actor mailbox・dispatch・shutdownの全1484行について、ordering/command contract、worker lifecycle/backpressure、failure/stale message/反証の3passを実施。新規P0/P1/P2なし。RES-P3-022/023を登録。テスト実行なし、コード修正・mainへのマージなし。全追跡コードレビュー継続中。
