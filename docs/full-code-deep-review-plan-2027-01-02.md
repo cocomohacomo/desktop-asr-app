@@ -4767,3 +4767,57 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Workspace shell | responsive navigation and content scroll separation | 960/600px visual and keyboard acceptance |
 
 **結論:** AppShell media import, Home/HomeNewProject/ImportReview, BatchScreen, LibrariesScreen, ProjectCare, RecoveryBanner/LeftoverBanner, WorkspaceShellと関連CSSを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-033**（acceptMediaの非同期placeFor完了順により古いファイル選択が新しい選択を上書きし、誤ったファイルをimportする可能性）1件。新規P3は **RES-P3-080**（single importのSaveAs rejection時にreview/title/pathをclearして再試行情報を失う）と **RES-P3-081**（CreateDictionary後の新規ID検出を最大1秒pollし、timeout時initial terms/CSVをsilent skip）2件。SetProjectMetadata rejection/follow-up command rejection、placeFor failure、startRecordingのStartRecording rejectionは候補として残す。既存P3-069 path delimiter問題は再登録しない。コード修正なし。テスト/CI/axe/実機確認未実行。mainへのマージなし。次Batchは残存UI/CSSの棚卸しを続け、error/permission surfacesと未レビューの画面・統合境界を分割して確認する。
+
+
+## Batch 68: 残存共通UI / About・Help・InfoTip / 基本操作部品 / ライセンス文書読込（2027-01-02）
+
+### 対象と境界
+- HelpPanel.tsx / CSS、AboutPanel.tsx / CSS、InfoTip.tsx / CSS。
+- Toggle.tsx、Button.tsx、IconButton.tsx と各CSS、NoteDialog.tsx / CSS、AliasInput.tsx / CSS、PersonRow.tsx、CommandCard.tsx、FindBar.tsx。
+- About UIの契約境界としてBackend.tsのappInfo/readNotice、Tauri about.rsの一覧・読込・サイズ制限を確認。
+- Batch65/66で既に確認した汎用dialog focus trap/restore、popover/notice内部は再登録しない。Batch45/47で確認した検索一致・文字境界ロジックは既存指摘を再評価する範囲に留める。
+- 設定画面全体の残りの状態管理・OSデバイス設定は次Batch以降の棚卸し対象とする。
+
+### 1回目: component contract / state / dataflow
+- HelpPanelは静的なオフライン説明を表示し、ショートカット表記のみshortcutHintsから取得。外部I/O・独自状態なし。
+- AboutPanelはmount時に任意Backend.appInfoを要求し、version/ASR version or problem/license listを表示。license clickはNoticeFile.idをBackend.readNoticeへ渡し、返った本文をNoticeViewerに表示。NoticeViewerはcloseへ初期focus、Escapeで閉じる。Backend契約ではappInfo/readNoticeはoptional。
+- about.rsは実行ファイル隣とresource/licenses、ASR root/licensesを列挙。グループ/ファイル名のIDのみ受け取り、一覧にある直接ファイルだけをread対象とする。最大4MiBのmetadata check後にreadし、UTF-8 lossy変換する。サブディレクトリ・外部パスをIDから指定できない。
+- InfoTipはmouse hover delay、click pin、outside pointerdown/Escape/scroll/resize close。bubbleはfixed positioning、buttonとbubbleのpointer境界でhover timerを共有。useEffect cleanupでtimer/listener解除。
+- Toggleはcontrolled switch semantics（role=switch/aria-checked）、Button/IconButton/CommandCardはnative button semanticsとdisabled/typeの伝播。IconButtonのvisible textはaria-hiddenで、accessible nameはlabel。
+- NoteDialogはConfirmDialogへheading/note draftを渡し、heading 120 code points / note 2000 code pointsで保存を抑止。AliasInputはcontrolled aliases + local draft、separator/Enter/blurでcommit、Backspaceで最後のchipをdraftへ戻す。PersonRowはInlineField/状態/削除/詳細の合成。FindBarはCSS Custom Highlightで本文DOMを変更せず最大2000 ranges、一覧表示最大200件。
+- CSSはAbout本文のmax-height/overflow、AliasInput chip wrap、IconButton label mode、Toggle reduced-motionを確認。Help contentは通常flowで、長文/狭幅時に折返す構造。
+
+### 2回目: keyboard / focus / async race / failure / resource
+- AboutPanelのlicense readはfile clickごとに独立したPromiseを開始し、request identity/generation guardがない。Aを開いてBを続けて押し、Bのreadが先に完了した後Aが遅れて完了すると、最後にAの本文でviewerを上書きする。表示対象とユーザーが最後に選択したライセンスが食い違う。RES-P3-083として登録。
+- AboutPanelのreadNotice rejectionは共通errorへ表示されるが、複数要求の遅延順で古い要求のエラーが新しい成功後にも残り得る。上記request identity guardで合わせて解消できる。unmount後の完了も抑止されないが、主影響はstale state/誤表示。
+- about.rs::readはmetadata.len()で4MiB上限を確認した後、別syscallのstd::fs::readで全体をallocateする。検査と読込の間にファイルが拡大/差し替えられると上限を超えるallocationが可能。通常は同梱licensesで外部書換えは想定しにくく、ローカルfilesystem race条件のP3 hardening。bounded read (take(MAX+1)) と読み込み後の実サイズ検査が必要。RES-P3-082として登録。settings_file::read_versionedの同型TOCTOU（既存RES-P3-075）とは別のread path。
+- AboutPanel appInfo failureはerror文字列をloading位置に表示し、retry actionはない。component再mountで再要求されるため軽微な復旧性候補。
+- InfoTipはbubbleのtopをbutton.bottom+6に固定し、viewport下端でflip/vertical clampしない。下端近くの設定項目ではbubbleがviewport外へはみ出す可能性。scroll/resizeで閉じるので配置後のscroll driftは防止。P3未満の表示改善候補として留める。
+- InfoTip hover timers/listenersはcleanupあり。Escape listenerはcapture phaseで処理しtriggerへfocus復帰。outside pointerdownは閉じるがクリック対象へfocusは自然に移る。
+- Toggle/Button/IconButton/CommandCardはnative buttonでEnter/Space/disabled/type semanticsをブラウザに委ねる。IconButtonのpressedはaria-pressed、PersonRow detailsはaria-expanded。Toggleはlabelをaria-labelに持つ。
+- NoteDialog Enter保存はIME composing時を除外し、長さ条件を確認する。ConfirmDialogのconfirm button経路と同様のvalidationだが、heading Enter handlerはheading CR/LFを正規化せずh.trim()でonSaveする点が別経路。通常inputではEnterで改行が入らず、paste改行はあり得るため、heading newline normalizationの一貫性はP3未満の候補。
+- AliasInput separator commitは入力文字列全体を分割しtrim/filter、既存値と重複を除外。termと一致したaliasはproblemを出して除外。composition中のEnterをcommitしない。blur commitによりフォーカス移動時もdraftを反映する。
+- FindBarのmatchRangeはmatchPartsの非空配列を前提に末尾を取得。matches生成契約により非空であることを前提とし、DOM host欠落時はnull。highlight effectはmatches/index更新時にglobal registry keyをset/deleteしcleanupで削除。別FindBar同時mount時は同一global keyを共有するが、アプリ内同時表示は単一FindBar想定。
+- FindBar list indexはresults.slice(0,200)の表示indexをonPickへ渡す。resultsはmatches順の先頭200件を前提とするため、生成元の順序/件数契約を引き続き確認する。現コード上の独立した破綻は確認せず。
+- CSS: Toggleはprefers-reduced-motion対応。Button/IconButton focus-visibleを確認。IconButton text modeはnowrap/ellipsisだが狭幅時の実機layoutは未検証。About license list wrapとviewer text scrollは静的に妥当。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P3-083 counterexample: AboutPanelでlicense Aを押してread A pending、続けてlicense Bを押してread B pending。BがresolveしてB viewer表示後、AがresolveするとA viewerが後勝ちし、最後に選択したBではなくAが表示される。Aがrejectした場合もB成功後にerrorを表示し得る。request sequenceを付与し最新requestのみviewing/errorを更新するdeferred promise testが必要。
+- RES-P3-082 counterexample: metadataで4MiB以下と確認した直後に別プロセス/同一ユーザー権限のローカル処理が対象fileを4MiB超へ拡張し、std::fs::readが新しいサイズ全体をallocateする。事前metadata checkだけではread時点の上限を保証しない。4MiB+1までのbounded read、またはFile::takeで上限を強制し、超過を拒否するテストが必要。
+- false-positive exclusions: appInfo/readNoticeのoptional chainingはBackend optional method欠落時に呼出し連鎖を短絡する。About notice idは一覧から選ばれたgroup/nameのみをreadへ渡し、../等の外部パスはlist lookupで拒否。InfoTip timer/listener cleanupあり。Toggleはnative switch role/checked state、IconButtonはaccessible labelを持つ。NoteDialog/FindBarはIME composing中のEnterを保存/検索操作へ変換しない。AliasInputは重複aliasとterm同値aliasを抑止する。
+- Test gaps: AboutPanel/InfoTip/HelpPanelの専用component testsは検索上見当たらず。AboutPanelのappInfo reject/loading、readNotice reject、連続read応答逆転、unmount時の応答を検証するdeferred promise testsが不足。about.rsの4MiB境界は現行テストで確認されていない（確認できたunit testsは一覧/path拒否とASR状態遷移）。InfoTipの下端配置、hover enter/leave delay、pin/outside/Escape、scroll/resize closeを実DOMで検証するテスト不足。ToggleのSpace/Enter、disabled、aria-checked更新、InfoTipとの狭幅/高contrast表示はaxe・実機で未確認。AliasInputのIME separator、paste複数区切り、blur commit、term collision、controlled parent update tests不足。NoteDialogのheading paste newlineとEnter save、境界長、IMEのintegration tests不足。FindBarの200/2000上限、global CSS Highlight非対応ブラウザ、複数mount、DOM更新後のRange invalidationのintegration tests不足。テスト/CI/axe/スクリーンリーダー/OS実機は未実行。
+- 3 passを通じ、HelpPanelの静的説明、Toggle/Button/IconButton/CommandCardのnative semantics、AliasInputのseparator/blur/backspace、NoteDialogの長さ制限、FindBarのhighlight/list capに新規P0/P1/P2の確定指摘なし。視覚配置・テスト不足は受入検証項目に留める。
+
+### Batch 68 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| About license viewer | 複数readの完了順により最後の選択と表示が逆転 | RES-P3-083 |
+| License file read bound | metadata checkとreadが別操作で、TOCTOUで4MiB制限を越える可能性 | RES-P3-082 |
+| InfoTip | hover/pin/cleanupは実装、viewport下端のvertical clampなし | visual acceptance |
+| Shared controls | native keyboard semanticsとdisabled/pressed stateは明確 | high contrast / screen reader acceptance |
+| NoteDialog / AliasInput | validation/IME/commit経路あり | paste/blur/deferred integration tests |
+| FindBar | highlight/list capあり、CSS Highlight依存 | unsupported browser / multiple mount tests |
+| Help/About content | offline static help and license display | locale completeness / narrow viewport acceptance |
+
+**結論:** HelpPanel/AboutPanel/InfoTip、共通Button/Toggle/IconButton/CommandCard、NoteDialog/AliasInput/PersonRow/FindBarと関連CSS、およびBackend/about.rsのライセンス文書境界を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3は RES-P3-082（about.rsのmetadata size check→std::fs::read間TOCTOUで4MiB上限を迂回する可能性）と RES-P3-083（AboutPanelの複数readNotice応答順逆転で最後に選択したライセンスと異なる本文を表示）2件。InfoTip viewport下端配置、AboutPanelのretry UX、IME/blur/Highlightの統合テスト不足は候補・受入項目に留める。コード修正なし。テスト/CI/axe/実機検証未実行。mainへのマージなし。次Batchは計画書のファイル棚卸しと既レビュー対象を照合し、残存設定UI・テスト/スタイル・配布/ドキュメントを未確認単位で継続する。
