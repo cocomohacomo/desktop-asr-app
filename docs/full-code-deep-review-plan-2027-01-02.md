@@ -3959,3 +3959,79 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tauri subscription | generation guard、retry、late-open cleanup、shared lifecycleを確認 | established channel disconnect detection/integration |
 
 **結論:** Recognition command dispatch、Actor command guards、durable recognition start/terminal lifecycle、ASR lane spill/replay、Core全体認識/再認識/文字再認識、CoreEventからReact stateへの同期、Tauri subscriptionと関連testsを3 passで静的レビュー。新規P0/P1/P2なし。新規P3確定登録は行わず、subscription disconnect、fault injection、resync reconnect、background yield/requeue等をP3 hardening/test candidatesとして記録。コード修正なし。テスト未実行。mainへのマージなし。次は録音開始/停止・入力デバイス切替・録音中ASR deliveryとrecovery boundaryの統合経路をレビューする。
+## Batch 55: Recording lifecycle・input device recovery・live ASR feed・recording journal/recovery boundary
+
+### 対象ファイル
+- crates/app-core/src/actor/recording.rs
+- crates/app-core/src/recording.rs
+- crates/app-core/src/input_device.rs
+- crates/app-core/src/actor/level_test.rs
+- crates/app-core/src/actor/asr_lane.rs
+- crates/app-core/src/actor.rs
+- crates/app-core/src/actor/shutdown.rs
+- crates/app-core/src/recovery.rs
+- crates/audio/src/recorder.rs
+- crates/audio/src/capture.rs
+- crates/audio/src/device_worker.rs
+- crates/audio/src/meeting.rs
+- apps/desktop/src/app/inputLevel.ts, recordingStatus.ts, inputModeUsed.ts, useStreamVisuals.ts and useStreamVisuals.test.ts
+- apps/desktop/src/components/RecorderWidget.tsx, InputDevicePanel.tsx, RecordingSourcePicker.tsx and RecordingSourcePicker.test.tsx
+- crates/app-core/tests/recording.rs, crates/app-core/tests/long_recording.rs, audio recorder embedded tests (statically inspected; not executed)
+
+### 1回目: 契約・状態遷移・データ整合性
+- StartRecordingはmicrophone presence、Core.check_recording_start、selected input open、Conform format、recording config、recognizer new_session、active marker、Recorder::start、Core.begin_recordingの順。Core側でも空文書・active recording/job・project switchを再確認し、録音開始時に新規project/document/audio timelineを作る。
+- active markerはjournal createより前に作り、Recorder::start失敗/Core begin失敗時に除去。開始成功後はActorがmarkerを保持し、保存/回復/終了処理が確定するまで他プロセスのrecovery scanから保護。
+- Recorder workerは入力PCMをjournalへappendしつつ同じsample streamをresampleしてASR callbackへ送る。journal persist境界はProgress(captured,persisted)で分離し、CoreはStatus更新を1秒単位へ間引き、RecordingHeadは高頻度StreamEventとして分離。
+- Pauseはsourceを開いたまま入力を読み捨て、journal/ASR双方の時間軸を進めない。DeviceLostはNoInputへ切替えてPaused/WaitingForDeviceにし、新source install後に音声RMSが一定時間続いた場合だけprerollを含めAutoResumed。手動pauseはresume_armedを解除し、自動再開を抑止。
+- StopはCore phaseをStoppingにし、ActorがRecorderを別workerでstop/join。Recorder Stoppedは末尾のpersist/finish後に届き、Core.recording_stoppedでAudioTrack、captured length、unsaved tail、gapsを文書へ接続。ASR finishは別workerで行い、Final callbacksのdelivery barrier後にJobFinishedを送る。
+- 入力デバイス選択は現在のdevice list照合、meeting support、channel countを検証し、device変更時にchannel選択をreset。SetInputChannelsは重複除去、空選択/meeting拒否、available channel数チェック。選択変更は次回録音に適用し、録音中のデバイス差し替えはActor/Core guardで拒否される。
+- MeetingSourceはmic/loopbackを独立laneとしてConformし、clock offset、SLACK、missing lane silence fill、per-lane loss/reopenを管理。2ch timelineを維持し、ASRへのchannel preservationとmeeting echo cleanupを録音ファイルとは独立に実施。
+- ASR backlogはRecordingFeedが失敗区間をlost_rangesに蓄積し、最初のInputLostだけASR laneへ通知。Recorder Stopped後にcatchup rangeをCore busy解除後に順次ReRecognizeRangeへ渡す。
+- persist failureはmemory bounded max_unsaved_frames/max_unsaved_bytes、spill_after後のemergency journal、unsaved tail保持へ接続。UnsavedTail.retryはmain journalへpartをmergeし、成功するまでtail/markerを保持。audio_tail_rejectionにより保存前に未永続化末尾を残さない。
+- Gap sidecarは欠落範囲をfsync appendし、read_gapsは行数/行長/順序/overflowを検証。read_gaps_within_framesはrecovered PCM範囲内であることを確認。
+- Recoveryはactive markerを取得してからdestructive tail repairし、emergency mergeもmain journal markerを取得してから実行。merge後にpart内容がmainに存在することを再検証してからpart削除。失敗時はpartを残す。
+- UIはCore StatusのRecordingState/AutoResume、StreamEvent RecordingHead/InputLevelを分離。StreamStoreはrAFで高頻度値をまとめ、RecorderWidgetはcapturedUntilを表示、停止/一時停止/再開の操作状態をStatusに追従。InputDevicePanel/RecordingSourcePickerはdevice listとmeter streamを購読し、画面離脱でlevel testを停止する。
+
+### 2回目: 異常系・競合・キャンセル・資源制御
+- Recorder::runはrun_loopをcatch_unwindし、Source panic後もsource.stopとSourceFailed通知を試み、finishでpending PCM/journalをpersistしてStoppedを通知。read_source panic時にSourceがpartial outputをappend済みなら、そのbufferをtakeして保全。
+- Stop worker spawn前にRecorderをArc<Mutex<Option<Recorder>>>へ保持し、Builder::spawn失敗時にRecorder::drop/joinをActor thread上で実行しない。spawn失敗時はrequest_stop_and_detach、unfinished.recording=true、recovery marker維持、jobへ失敗JobFinishedを送る。成功時はrecording_stopsにJoinHandleを保持し、Actor message処理時に完了workerをreap。
+- Recorder workerのStopはread sourceにstopを伝え、残りbufferをtake後にfinish。Stoppedイベントは最終Progress/PersistFailedより後に送られる。Actorのmessage queue順序でRecording(Stopped)とJobFinishedの非同期到着を許容し、Core state/jobを別々に完了。
+- SourceLost後のreopenは500ms周期でselected deviceを開き直し、失敗時はmeeting fallback/既定deviceへ切替。SourceSlot::offerは未使用sourceをstopし、Recorder workerがslotから受け取ってConform後にsourceを交換。キャンセルAtomicBoolでstop/次のopenを抑止。
+- DeviceWorkersはCAS reservationで同時open数を上限管理。timeoutしたOS device workerもorphan数へ残し、上限を超えてdriver threadが増殖しない。worker終了後にorphanedで回収。
+- MeetingSource各laneはSourceRead::Failed/Ended時にstopし、片laneをsilenceで維持しながらreopen workerを起動。reopen receiverをdropした場合は送信sourceを閉じる。required inputは初回open失敗時にmeeting open全体を失敗させる。
+- Persistはmain journal failure時にspill thresholdを超えたらemergency journalへpending samplesを移し、chunk単位でpersist。両方失敗時はpending byte/frame上限を超える前にUnsavedLimitで録音停止。gap sidecar failure時はSourceFailedを通知しstopを要求し、音声timelineを無音で埋めた状態で終了へ向かう。
+- Input level workerはsourceを専用threadに所有させ、stop時にjoin。Actor shutdownではshared deadlineを使い、期限超過ならworkerをdetach。録音開始時/画面離脱時/設定変更時にlevel testを止める。
+- recording_tail retryはworker threadで実行し、TailRetriedのtail identityが現行tailと一致する場合だけCore.audio_tail_written。文書切替後はCore audio_tailが無いことを確認してstale tailを破棄し、旧結果が新しいdocumentを変更しない。
+- Shutdownはrecording stop workers、save/feed workersをdeadline付きでjoin/reap。期限超過はunfinished flagsを記録し、active markerを不用意に除去しない。起動時recoveryにdurable journalを残す。
+- Existing tests statically cover normal record/persist/recognize/stop, final sample-rate mapping, device loss/reopen/autoresume, ASR backlog catchup, input-level channel selection, manual pause/resume, source panic partial-read preservation, manual pause after source loss, emergency/spill/gap/tail behavior in audio recorder tests, and long recording memory/persistence. No tests were executed.
+
+### 3回目: counterexample・false-positive・test gap
+- 新規P0/P1/P2なし。既存RES-P2-007 recording recovery symlink validation、RES-P2-008 voiceprint restore rollback、RES-P3-004 export worker lifecycle、RES-P3-005 input channel display overflow、RES-P3-037..041 audio pipeline arithmetic/resource concernsなどを再確認したが、Batch 55の対象経路で別個の新規P2として追加する根拠なし。既存IDを重複登録しない。
+- SourceLost/Stop race: stop requestがRecorder workerに観測されるとstopping=trueとなり、SourceRead::FailedをSourceLostとして再openへ流さず終了扱いにする。Actorのfinish_recordingもcancel_reopenする。遅れて届くSourceRestoredはCore側のrecording presenceを確認するが、Stopping phaseを明示拒否しないため、stopping中のdevice name/auto_resume noticeの扱いは追加テスト候補（現状で録音再開やPCM再投入は確認されず、P2にはしない）。
+- Reopen spawn failure: spawn_reopenはcancel tokenをself.reopenへ格納した後にthread spawnし、spawn失敗時はログのみでreopen tokenをclearせず、CoreのAutoResume=WaitingForDevice状態を解消するnotice/再試行経路がない。資源枯渇等のまれなOS thread spawn failureで録音はPausedのまま入力を再取得できず、UIからResumeも拒否されるがStopは可能。データ損失ではなく停止操作でrecover可能なためP3 resilience candidateとして記録。再試行/状態解除/noticeとfault injection testを推奨。
+- Reopen thread自体はActorのJoinHandle collectionに含まれず、cancel flagはsleep/open_deviceの戻り後に確認される。OS/driver openが長時間blockする場合、cancel後もthreadが残る可能性があるが、Capture DeviceWorkersがbounded reservation/orphan countを管理するため無制限増殖とは判断しない。stop/open timeoutとshutdown統合テストを候補にする。
+- recording_stop spawn failureは専用fault pointを持つが、unit testはfault helperがspawn closure前に失敗することのみ確認。実際のActor/Recorderでmarker保持、Stopped到着、unfinished flag、JobFinished、再起動Recoveryを結ぶfault injection integration testが不足。
+- Recorder workerのfinishはrun_loop catch_unwindの外で実行される。finish中のunexpected panic時にStoppedを通知できない可能性はあるが、通常のIO failureはResultで処理され、panic faultの具体的な入力は見つからない。P3 hardening/test candidateに留める。
+- Input device set/reset, missing device, channel selection, input-level auto-stop and UI signal rendering have unit/integration source tests. Missing: live device list refresh while unplugged/replugged; selected device disappearance while level test is running; level test open/read panic and spawn failure; channel layout changes after device replacement; stale InputLevel events from a previous level-test worker after a new test starts.
+- Meeting lane tests cover one-side loss/reopen and clock alignment, but add stress tests for repeated asymmetric mic/loopback failure, both lanes lost, reopen thread spawn failure, late opened source after stop, and drift/SLACK boundaries.
+- Live ASR catch-up ranges are merged by add_range when adjacent within 48,000 frames and replayed sequentially after recording. Tests cover one backlog range and one notice, but not multiple separated lost intervals, catch-up rejection after document/project change, huge range queue, or recognition failure midway followed by remaining ranges. These are test gaps, not confirmed defects.
+- Gap sidecar is fsynced per dropped interval; long-running/high-frequency overrun can generate up to MAX_GAP_LINES. read_gaps has bounded count and line size. No dedicated crash/fault-injection test was found for partial line write, file sync failure, parent sync uncertainty, or journal recovered prefix shorter than gaps.
+- Potential false positive: SourceLost silence interval is intentionally excluded from captured frames while recorder is paused; this is not an unreported input gap because no samples are captured and timeline pauses. InputOverrun is different and explicitly inserts silence plus gap metadata.
+- Potential false positive: RecordingFeed.fed16 advances before feed_live; when ASR rejects a block, the exact range is added to catch-up queue. This is deliberate because the block is present in recording journal and will be re-recognized after stop.
+- Potential false positive: Core.recording_progress trusts Recorder's monotonic captured/persisted boundaries. Recorder is the sole producer and computes persisted from journal/emergency durable writers. No external IPC can directly set these values.
+- Static source review only. No cargo test, clippy, Vitest, device/driver runtime, long-recording soak, crash/power-loss, disk-full/permission fault injection, multi-device unplug/replug, or actual ASR model execution.
+
+### Batch 55 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Recording start/stop | marker→journal→Core state、async stop/finalizationを追跡 | stop spawn faultのActor-level integration test |
+| Pause/source loss/reopen | NoInput、SourceSlot、preroll autoresume、cancelを確認 | reopen thread spawn failure recovery (P3 candidate)、stopping中late restore test |
+| Audio journal/persistence | persist boundary、spill、unsaved tail、gaps、bounded memoryを確認 | partial gap sidecar write/sync fault tests |
+| Live ASR/catch-up | feed failure range、single notice、post-stop replayを確認 | multi-range/rejection/project switch/mid-replay tests |
+| Input device/level test | enumeration、selection、channel validation、meter worker lifecycleを確認 | unplug/replug and stale level event integration |
+| Meeting source | two-lane clock alignment、silence fill、per-lane reopenを確認 | repeated/both-lane loss and stop/reopen race stress |
+| Recovery/shutdown | marker ownership、emergency merge verification、bounded joinsを確認 | crash/power-loss and recorder finish panic fault injection |
+| UI/stream | status vs high-frequency stream separation、rAF batching、widget controlsを確認 | multi-window stream lifecycle/device state e2e |
+
+**結論:** Recording lifecycle、input device/level test、audio Recorder/capture/device worker/meeting lanes、live ASR feed/catch-up、journal persistence/gap/unsaved-tail/emergency recovery、shutdown marker policy、関連UIとtestsを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3候補として「recording source reopen thread spawn failureでWaitingForDeviceが解除されず、UI再開不可のまま停止のみ可能」を記録。その他の異常系fault injection/stress test不足を明示。コード修正なし。テスト未実行。mainへのマージなし。次はAudio journal format/reader/recovery/merge、resampler/source adapters、meeting/echoの全経路をさらに深掘りし、既存RES-P2/P3との重複を避けて確認する。
