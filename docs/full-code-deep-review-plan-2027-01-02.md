@@ -531,3 +531,62 @@
 **新規指摘候補:** `RES-P3-003` Windows startup splashのGDI作成API失敗時のNULL handle検査不足。P3候補/未再現/修正禁止のため計画書だけに記録。既存P1/P2指摘への昇格根拠はない。
 
 **結論:** 追加20ファイルについて、データ契約・並行性/メモリ・unsafe/errorの3passを実施。新規P0〜P2確定指摘なし。GDI資源生成失敗時の処理をP3候補として登録。Rust 225件全域の精読は引き続き未完了。コード修正・テスト実行・mainへのマージは行っていない。
+
+
+## Stage 1 追加バッチ2: app-core actor / project / recovery / backup（2027-01-02）
+
+### 対象範囲
+
+基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`。前回未確認だったapp-core中核20ファイルを直接取得して静的確認した。
+
+- actor: `actor.rs`、`actor/app_db.rs`、`actor/asr_recovery.rs`、`actor/audio_export.rs`、`actor/batch.rs`、`actor/engine.rs`、`actor/maintenance.rs`、`actor/recent.rs`、`actor/recognition.rs`、`actor/rename.rs`、`actor/voiceprints.rs`
+- project/recovery/storage: `audio_cache.rs`、`backup.rs`、`db_backup.rs`、`lock.rs`、`project.rs`、`recovery.rs`、`settings_file.rs`、`voiceprint_backup.rs`、`child_process.rs`
+
+前回25+20件との重複ファイルは今回の新規20件に含めていない。app-coreの全ファイルを確認したという意味ではない。大規模ファイルは全行の意味解析を終えたと誤認させないよう、確認した主要関数・範囲と未確認領域を分けて扱う。
+
+### 1回目: 契約・データ整合性・永続化
+
+- Actorは単一writer threadを中心にCommand/ASR/recording/save結果を順序付きMessageへ集約。project open結果にはrevision/tokenを伴い、古い結果の反映を避ける構造を確認。
+- Project saveはsnapshotを別workerへ渡し、save resultとrevisionをactorへ戻す。保存・別名保存・lock handover・closeの状態が分離されている。
+- Recoveryはactive markerを完全なJSONとして一時ファイルへ書きfsync後に公開。復旧・tail repair前にmarkerを取り直し、所有者一致を確認してから削除する。emergency partはmain journalへ統合後に再読照合し、成功確認前に元partを消さない。
+- Lockはownerにhost/PID/process start/instanceを含め、判断不能なownerを生存扱いに寄せる。claimのpending fileをsyncしてから公開し、stale claimの回収をOS guard下で行う。
+- DB backupはsealed DBとmetadataを別々にstageし、metadataはsync後にrename、directory syncを行う。restore/pruneはclaimを見て並行restore中の世代を除外する設計を確認。
+- Audio exportは同一フォルダtempへ書きsync後にreplaceし、既存ファイルを途中書込みで破壊しない構造。
+- このpassで新規の確定P0/P1データ損失指摘なし。
+
+### 2回目: 並行性・寿命・メモリ・速度
+
+- Actor stateの変更をactor threadへ限定し、callbackはchannelへ通知する。subscriber panicはcatch_unwindで捕捉して購読解除する方針を確認。
+- Recognition start/terminalはpending token、project/core revision、journal generationで関連付け、古いworker結果が新しいjobへ混入しないようにする。
+- Engine replacementはgenerationで古いengineのdeliveryを捨て、旧engine停止を別threadへ逃がす。recognizer共有lockはengine/voiceprint側の短いアクセスに限定する設計。
+- Project/recovery/audio cache/backupは大きい音声データの全体複製を避けるreader/snapshot/cacheを持つ一方、cache hit時のhash再計算やbackup list/metadata走査などはファイル数に比例する。今回の静的確認だけで性能欠陥とは断定しない。実データ件数で計測が必要。
+- Audio export workerはsourceを所有して非同期に処理し、結果をactorへ通知する。actorの終了時にexport workerを明示joinするフィールドは今回の範囲では確認できなかった。終了時の書き出し継続/キャンセル仕様を確認する必要があるため、**P3ライフサイクル確認候補**とする。既存ファイル破損の証拠はなく、P1/P2へは昇格しない。
+- 既存のshutdown save/feed/recording worker join budgetとlock保持は再確認。今回の対象で新規P1/P2メモリ/速度指摘は確定しなかった。
+
+### 3回目: panic/error・競合・故障経路の反証
+
+- unwrap/expectの出現数が多いproject/db_backup/lock/recoveryは、テストmodule内のassertion/fixtureが大きく件数だけではproduction panicを意味しない。production経路とtest-onlyを分離して判定する必要がある。
+- recovery markerのpublishにhard-link対応とexclusive-create fallbackがあり、marker削除はowner照合付き。scan-to-inspect raceはdestructive repair前のmarker再取得で閉じる設計を確認。
+- lock ownerのPID再利用はprocess start identityで識別。Linux proc statのcommに空白/括弧が含まれる場合も最後の')'からfield 3を読む。権限等でprocess状態が不明ならstaleと断定しない。
+- DB backupのmetadata/sealed fileは世代claimを使いrestore/prune競合を抑止。残った一時ファイルのpruneとI/O failureの全組合せは今回すべて追跡できていない。
+- Actor callback panic隔離とASR journal failure stop signalを確認。すべてのthread spawn failure・sender disconnect・worker panicの全分岐を今回の20ファイルで完全追跡したわけではない。
+- このpassで新規P0/P1/P2確定指摘なし。Audio export shutdown ownershipはP3確認候補として登録。
+
+### 追加指摘・候補
+
+- `RES-P3-004`: audio export workerのshutdown ownership/終了時挙動が不明瞭。Actorはaudio_exporting状態を持ち、workerは完了通知をchannelへ送るが、shutdown join対象として明示管理されていることを今回確認できなかった。仕様（終了時に完了まで待つ/キャンセル/OSに任せる）と実際のプロセス終了時挙動を確認する。再現未確認、データ破損未確認、P3候補。
+- 既存 `RES-P1-001`〜`RES-P3-003` は重複計上せず継続管理。
+
+### Stage 1 app-core追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Actor/Command ordering | 中核関数を確認 | actor.rs残り全message分岐・全subscriber path |
+| Project save/open/lock | 主要関数を確認 | project.rs全public/private helperの全経路 |
+| Recovery/marker/emergency | 主要関数を確認 | 全fault point×crash windowの再実行 |
+| DB/voiceprint backup | 主要関数を確認 | prune/restore全競合・暗号化失敗故障注入 |
+| Engine/recognition | 主要関数を確認 | worker panic/disconnect全経路・native callback連携 |
+| panic/error | 件数抽出と一部production/test分離 | app-core全ファイルのpanic到達性台帳 |
+| 性能/メモリ | 静的構造確認 | 実データ規模でのRSS/latency/throughput測定 |
+
+**結論:** app-coreの追加20ファイルを3観点でレビューし、新規P0〜P2確定指摘はなし。RES-P3-004を終了時worker ownershipの確認候補として記録。Rust 225件全域の精読は継続中。コード修正・テスト実行・mainへのマージは行っていない。
