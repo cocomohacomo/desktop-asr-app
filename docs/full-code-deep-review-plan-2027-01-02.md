@@ -3187,3 +3187,76 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | adapter voiceprint + batch publish/recover tests statically reviewed | cargo test/native library execution |
 
 **結論:** ASR Adapter残り7モジュールとBatch残り4モジュールを3passで静的Deep Review。新規P2としてRES-P2-019（native returned string lengthによる無制限allocation）とRES-P2-020（Batch input hashと実際のdecoder read間のTOCTOU）、P3としてRES-P3-064（native config init return未検証）を登録。既存のVoiceprint locking/JSON validation、SQLite durability、Batch publish/recoveryは今回範囲で新規P0/P1を確認せず。テスト/native integration未実行。コード修正なし。mainへのマージなし。次段階はFrontend app純粋ロジック/hooks/componentsを領域単位で進め、CSS/contract-ts/Tauri commands/build/release scriptsを網羅する。
+
+
+## Stage 1 追加バッチ45: Frontend本文編集・跨Segment選択・検索/置換・辞書UIロジック（2027-01-02）
+
+### 対象と取得範囲
+
+基準コードはmain baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232。以下の実装を全行取得し、DOM/UTF-16/grapheme境界、Document contract、Core text edit semantics、React lifecycle、検索/置換、Mock/Core辞書validatorとの整合を3passで確認した。
+
+- apps/desktop/src/app/bodyCaret.ts（370行）
+- apps/desktop/src/app/bodyEditing.ts（458行）
+- apps/desktop/src/app/documentSelection.ts（321行）
+- apps/desktop/src/app/textOffsets.ts（73行）
+- apps/desktop/src/app/findInText.ts（160行）
+- apps/desktop/src/app/replaceText.ts（79行）
+- apps/desktop/src/app/paragraphs.ts（156行）
+- apps/desktop/src/app/useCrossSelection.ts（375行）
+- apps/desktop/src/app/dictionaryCsv.ts（全範囲）
+- apps/desktop/src/app/dictionaryGrid.ts（全範囲）
+- Static tests: bodyCaret.test.ts、bodyEditing.test.ts、documentSelection.test.ts、textOffsets.test.ts、findInText.test.ts、replaceText.test.ts、paragraphs.test.ts、dictionaryCsv.test.ts、dictionaryGrid.test.ts
+- Supporting cross-check: useDocumentSession.ts（event/resync/run lifecycle）、useFindReplace.ts（replace sequencing/revision）、keyboardShortcuts.ts（cross-selection key routing）、shared tests/fixtures/dictionary-csv-validation.json
+- Vitest/Playwrightは実行していない。AppShell/MainEditor/Transcript/SegmentTextの大規模UI component全域はこのバッチに含めない。
+
+### 1回目: UI/contract state・text position・editing semantics
+
+- textOffsets.tsはIntl.Segmenter("ja", grapheme)をcanonical offsetとし、DOM UTF-16 offsetとの変換で書記素途中をnullにする。graphemes/graphemeLength/graphemeSlice/codeUnitFromGraphemeを確認。textLinesはCR/LF/NEL/LS/PSで分け、空行/複数行の空白のみ行を除去するCore互換ルール。
+- documentSelection.selectionSpanは両端のSegment IDを文書順に解決し、UTF-16からgrapheme offsetへ変換して昇順に正規化。unknown Segment、empty selection、grapheme途中をnullにする。paragraph breakの前後をstartAfter/endAfterで保持する。
+- spanEditOpsは段落境界の前/後の意味を保持し、必要ならparagraphs operationを先に送り、cross Segment replace/deleteを1つのTextOpにする。caret insertionとmulti-line paragraph marker移送、段落境界自体を消す選択をテストで確認。
+- pointFromDom/domPointInはnontext decorationを除外し、host内のText nodeとparagraph breakをUTF-16位置へマッピング。hostBreaksは本文中のbreak markerだけを数え、先頭/末尾の境界はparagraphとして数えない。
+- bodyEditingはdraft flush後に最新docRefから対象とlockを再確認。IME started spanは開始時revisionを送信し、Coreにstale conflict判定を委ねる。CommitSegmentEditの後はwaitChangedで結果を待ち、元のSegmentが消えた場合は次/前の位置へcaretを移す。
+- BreakParagraph/SplitSpeakerはlocked check、speaker span split plan、paragraph tail、undo caretを確認。ReRecognizeSelectionのchunk抽出/結合/通常認識経路、Undo/Redo時のcaret復元も確認。
+- bodyCaretは段落をまたぐword movement、line edge、page scroll、document edge、near pointer hit test、caret revealを実装。wordBoundaryはIntl.Segmenter("ja", word)のUTF-16 indexを使う。
+- paragraphsはspeaker key/paragraph marker/headingで段落を組み、同話者のSegmentはChunkをまたいでも結合。long paragraph line blocks/paragraphBlocksはID hashに基づき境界を決め、未変更block/paragraphを参照再利用する。
+- findInTextは全角英数記号の半角化と小文字化を、UTF-16長を変えない範囲で適用。段落ごとにSegmentを連結し、必要な欧文空白を補ってcross Segment matchをTextPartへ戻す。最大5000件で打ち切る。
+- replaceTextは一致をSegment別に集めて後ろからTextOpを作成し、cross Segment matchは最初のpartをreplaceし残りをdelete。各端点をgrapheme boundaryに変換できない一致はskip。emptiedSegmentsで空になるSegmentを検出。
+- dictionaryCsvは16MiB byte cap、UTF-8/UTF-16 BOM decode、CSV quote/escape、TSV、header aliases、term/reading/category/aliases/boost validationを実装。dictionaryGridはpaste expansion、trailing blank row、duplicate/required/term validation、existing boost preservation、diffを確認。
+- useDocumentSessionはDocumentSnapshot/Patchのresync gate、patch apply failureでsnapshot再取得、partial RAF batching、Backend invoke rejection conversionを確認。useFindReplaceはreplace lock, latestDocument, docRevision, ReplaceInSegments command, post-command waitを確認。ここではHook全体のline-by-line再レビューとは数えず、本文編集契約のcallsite cross-checkとして扱う。
+
+### 2回目: browser/IME edge・lifecycle・performance・data consistency
+
+- RES-P2-021候補: useCrossSelection.ts::stepPointはShift+Arrowによる跨Segment選択を自前で伸ばす際、UTF-16 code unitを1ずつ進め、low-surrogateだけを検査してsurrogate pairの途中を避ける。Intl.Segmenter/graphemeの境界は参照していない。よって結合濁点/結合アクセント（例: か\u3099）、絵文字skin-tone modifier、ZWJ sequence（例: 👩‍💻 / family emoji）、regional-indicator flagの途中にfocusを置ける。
+- documentSelection.selectionSpanはgrapheme途中をnullにするため、上記位置を端とする跨Segment選択を作った後、bodyEditing.editSelection/reRecognizeSelectionがrange=nullとなり編集・再認識を拒否する。通常のSegment内selectionとbrowser native selection.modifyの挙動は別経路。stepPointのcustom cross-selection key pathで再現可能なUI機能不全。
+- stepPointがサロゲートペアだけを避ける点はBMPの結合文字で確実に破れる。例: text node か\u3099X、offset 0からArrowRightを1回でoffset 1となり、graphemeOffsetFromCodeUnit(text,1)はnull。ZWJ emojiでは複数回押下の途中で同様の無効位置となる。
+- useCrossSelectionはdrag pointerを保持しrequestAnimationFrameでauto-scroll、cleanupでcancelAnimationFrame/listener解除。component effect cleanupで残存animation frameを止める。cross mode enter/exitはdata-was-editable markerで元のeditable要素を復元。selection.setBaseAndExtentのDOM stale例外はcatch。
+- bodyCaret.wordBoundaryは毎回Intl.Segmenterを生成し段落文字列全体をsegmentする。通常はkeypress単位であり明確な遅延証拠はない。paragraph-wide concatenation/hostBreaksも一回の操作範囲に限られる。計測なしでP2にしない。
+- findMatchesは段落をjoinして全体をfoldし、各queryのindexOfをlimit 5000まで繰り返す。limitはdefault 5000で、空queryは即return。段落長にhard capはないが、UIのdocument size cap/実データ規模と計測なしに新しいP2とはしない。
+- replaceOpsはfindMatchesのnon-overlap orderを前提にSegmentごとdescending sort。CoreのTextOpは同一base revisionで処理される。useFindReplace.commitReplaceはlocked Segmentと空になるSegmentを除外し、ReplaceInSegmentsを1 commandで送る。辞書登録が失敗した場合に置換を続ける仕様かどうかは別のUX policyであり、本レビューでdata corruptionとは断定しない。
+- dictionaryCsv.csvRecordsはquote内改行/escaped quote/CRLFを扱い、UTF-8 decodeはfatal。UTF-16 TextDecoderはdefault replacement behaviorでmalformed surrogate/odd byteをU+FFFDへ変換し得る。Rust dictionary_csv parser側にもUTF-16 odd trailing byteをdropする既存RES-P3-006があるため、同じ境界の既存課題と重複させず新規IDは付けない。
+- dictionaryGridのserialはmodule-global monotonic number。長期稼働でinteger precisionに達する現実的条件はなく、React row key reuseの問題は確認されない。
+- paragraphBlocksは前blockのfirst idをkeyとしてreuse。paragraph ID uniquenessはDocument contractに依存する。CoreのSegment ID uniqueness invariantを前提にすれば衝突しない。
+- useDocumentSessionのresync gateはsnapshot pending中のpatchを抑止し、snapshotでdocumentRefを置換。Subscription cleanupとRAF cancelを確認。contractVersion().then(setCoreVersion)はdisposed flagを持たないが、backend変更/unmount後のReact state update以外のdata integrity impactや再現可能なwarningは確認されず、issue登録しない。
+
+### 3回目: counterexample・tests gap・false-positive review
+
+- RES-P2-021を登録。apps/desktop/src/app/useCrossSelection.ts::stepPoint。custom Shift+Arrow cross-segment selectionはUTF-16 code unit単位でfocusを動かし、low-surrogate boundaryだけを避け、extended grapheme boundaryを使わない。BMPの具体例 か\u3099X でoffset 0からArrowRightするとoffset 1（結合書記素の途中）になる。selectionSpanはその内部位置を拒否するため、結果のcross-selectionをTextSpanに変換できず編集/再認識がno-opとなる。skin-tone、ZWJ、flag sequenceでも同様。修正方針はIntl.Segmenterのgrapheme境界でtext node間を移動し、DOM境界へ戻すこと。結合濁点/emoji modifier/ZWJ/flagのテストが必要。
+- RES-P3-065を登録。apps/desktop/src/app/findInText.ts::findMatchesはUTF-16 substring matchingであり、TextPartのstart/endがgrapheme cluster内かを検証しない。replaceText.replaceOpsは後段のgraphemeOffsetFromCodeUnitがnullになる一致をdropする。分解形かな/Latin文字の結合markだけをqueryするcounterexampleではUIはhitを表示するがreplace operationが黙ってskipされる（全一致がinvalidならcommandも送られない）。検索生成時にgrapheme境界でfilterするか、置換不可hitを明示する。通常の日本語全文/語単位検索には影響しないためP3。
+- 既存test確認: documentSelection.testはgrapheme途中の拒否を明示。textOffsets.testはcombining marks/emoji modifiers/ZWJ/flagとboundary mappingを確認。replaceText.testはfamily emojiのUTF-16→grapheme変換とcross-Segment replacementを確認。しかしuseCrossSelection.stepPointの各grapheme類を跨ぐテスト、およびfindMatchesがgrapheme途中の一致を返すケースはない。これらはtest sourceを静的確認した結果で、実行していない。
+- False-positive review: stepPoint自体のコメントはsurrogate pairを避けると記載し、graphemeを直接うたっていない。ただしeditorの他の境界契約はextended graphemeをcanonical characterとして明示し、selectionSpanは途中位置を拒否する。よって単なるスタイル差でなくcross-module contract mismatch。
+- text normalization、paragraph break handling、replacement ordering、stale revision flow、lock handling、dictionary constraints、notice queue boundsを再確認し、追加のP0/P1/P2/P3は確定しなかった。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Grapheme/UTF-16 | textOffsets + documentSelection boundary contract確認 | RES-P2-021 custom Shift+Arrow cross-selection must preserve grapheme boundaries |
+| Cross-Segment editing | selectionSpan/spanEditOps/bodyEditing stale revision/lock/draft flush確認 | DOM interaction regression tests across combining/ZWJ/flag |
+| Caret navigation | line/word/page/document movement and paragraph stops確認 | real Chromium/WebKit keyboard/IME matrix |
+| Search/replace | normalized cross-segment matching, 5000 cap, reverse-order edits, lock/empty checks確認 | RES-P3-065 grapheme-interior match filtering |
+| Paragraph rendering model | speaker/heading/paragraph grouping and stable block reuse確認 | large-document React profiler and memory trace |
+| Dictionary UI | CSV/TSV/BOM/16MiB cap/term constraints/grid paste/diff確認 | malformed UTF-16 byte/surrogate test; Core/Mock parity execution |
+| React event/session | backend event patch/resync/partial batching/invoke rejection and hook callsite確認 | component-level remount/late-promise/RAF integration tests |
+| Tests | 9 focused Vitest files statically inspected | Vitest/Playwright execution not performed |
+
+**結論:** Frontend本文編集・跨Segment選択・検索/置換・辞書UIロジックの主要10実装モジュールと9関連test modulesを3passで静的Deep Review。P2としてRES-P2-021（custom Shift+Arrow cross-selectionがgrapheme途中へ移動し、選択編集が拒否される）を登録。P3としてRES-P3-065（検索がgrapheme途中の一致を返し、置換側で黙ってskip）を登録。新規P0/P1なし。テスト未実行。コード修正なし。mainへのマージなし。次段階はuseDocumentSession等のHooksを独立batchで残余確認し、AppShell/MainEditor/Transcript/SegmentText、各component、CSS、Tauri command/type/build/release scriptsへ継続する。
