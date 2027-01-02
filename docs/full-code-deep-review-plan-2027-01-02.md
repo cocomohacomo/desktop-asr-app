@@ -794,3 +794,74 @@
 | tests | 同一ファイル内テストコードを全体確認 | テスト未実行 |
 
 **結論:** 大規模3ファイルを全範囲取得し、契約/整合性、メモリ/速度、panic/error/反証の3passを実施。新規P0/P1はなし。RES-P2-002を新規登録し、RES-P3-008を確認候補として登録。テスト/benchmarkは未実行。コード修正・mainへのマージは行っていない。Stage 1の全コードレビューは未完了。
+
+
+## Stage 1 追加バッチ6: domain構造編集・再認識アルゴリズム（2027-01-02）
+
+### 対象と取得範囲
+
+固定基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` から次の4ファイルを全行範囲で分割取得し、production実装・同一ファイル内テストコードを確認した。
+
+- `crates/domain/src/structure.rs`（全体）
+- `crates/domain/src/recognition.rs`（全体）
+- `crates/domain/src/transcript/chunk.rs`（全体）
+- `crates/domain/src/transcript/mod.rs`（全体）
+
+前回までに確認済みの `transcript/document.rs`・`segment.rs` と型/APIを照合した。呼出元全域・実行テスト・fuzz・性能測定は未実施。
+
+### 1回目: API契約・入力境界・データ整合性
+
+- Segment splitは文字位置を先に検証し、文字時刻が順序立つ場合は時刻境界を採用。使える時刻がなければChunkFallbackの共有範囲または文字長割合による推定へ分岐し、推定不能はエラーとする。左右の文字時刻を境界側に合わせて除外し、Segment/Chunk lineageを記録。
+- Segment mergeはID存在・文書順連続性を検証し、文字順を維持して新IDを発行。精度は全入力がSegment精度の場合のみSegment、言語は全入力一致の場合のみ保持。分割由来のChunk境界だけを系譜から復元して結合する。
+- Chunk mergeは存在・重複排除・隣接性を確認し、Segmentは変更せず時間範囲を統合。Chunk/Segmentの構造操作はimmutable documentから新しいpartsを作り、最後にTranscriptDocumentの不変条件検証へ通す。
+- Speaker replace/assignは対象文字だけを更新し、ID・文字順・alignmentを維持。span単位変更はspeaker span境界を利用する。paragraph/note/reviewedはmarksのみを変更し、note/headingはnormalizedで上限・形式検証。
+- extract_chunkは選択端のSegment分割を後ろ側から実行し、選択範囲の文書順Segment/Chunkを一体で抽出する。複数Chunkにまたがる場合はjoin_into_chunkへ集約。
+- move_chunk_edgeは隣接Chunk・音声端・min_lenを検証し、接している場合は共通境界を動かす。端のSegment文字移動は隣接・非重複条件を確認し、移動文字のspeakerを受け取り側に合わせ、paragraph印を外す。
+- move_segment_boundaryは同一Chunk内の文書順隣接Segment、Segment精度、非重複、全alignmentがtoの正しい側にあることを確認してから範囲だけを更新。
+- RecognitionWindowはbefore/afterの接続を検証し、targetを必ず含むinput rangeを生成。plan_recognitionはaudio frame境界、Chunk境界、Segment跨ぎを考慮して前後コンテキストを拡張する。
+- recut_chunkは対象rangeに掛かる既存文字を前/中/後に分け、残る文字・marksを保持し、結果を対象rangeへclampしてSegment/Chunk/lineageを構築。結果が空なら失敗し、元documentを変更しない。
+- Chunkは音声範囲を必須とし、Null Chunkは永続モデルに含めずRecognitionWindowのContextSlot::Nullで表す。RepresentativeSpeakerは補助情報でSegment文字の話者を上書きしない。
+- このpassで新規P0/P1のデータ損失・整合性欠陥は確定しなかった。
+
+### 2回目: メモリ・速度・長時間処理・計算量
+
+- split/merge/speaker/marks操作はSegment/ChunkのArcを共有し、変更対象のみを新しいArcにする。Document構築時のindex検証/再構築コストは発生するが、変更ごとに本文文字列を全複製する構造ではない。
+- plan_recognitionはChunk境界をBTreeSetへ集約し、境界検索をlog Nで行う。Segment跨ぎの拡張は範囲が変化する間反復し、結果のChunk/Segment IDは文書順走査で抽出。
+- recognitionのcut/place処理は文字単位のVecを作る。これは文字列差し替えとalignmentの再構成に必要な一時データだが、入力範囲・文字数の上限はこのdomain API単体では確認できない。
+- **性能リスク候補（未昇格）**: `text_runs` はheard×writtenの二次元DP表を2本確保し、時間窓内の文字数の積に比例して時間・メモリが増える。通常は再認識対象の短い時間窓に限定されるが、文字数のhard capをこの関数内では確認できず、巨大/異常入力では大きなallocationとなり得る。入力上限と実際の最大文字数を呼出元・native ASR境界まで追跡し、測定するまでP2確定とはしない。
+- `structure::set_reviewed` は対象IDごとにVecをposition検索するためO(target数×Segment数)。一括全件更新時の計算量候補だが、通常の選択数と実測がないためP2へ昇格しない。
+- `set_paragraph_starts`/Segment::with_paragraph_startsは文字ごとにstarts配列を検索しO(chars×starts)。前バッチ記録済みの候補と重複するため新規指摘にしない。
+- `without_repeats` は端の近傍Segmentに限定し、重複文字数を逆順で探索する。全文書の全ペア比較ではない。
+- このpassで新規確定P1/P2性能問題なし。長時間音声・巨大文書・ピークRSS・DP最大入力のbenchmarkは未実施。
+
+### 3回目: panic/error・競合・故障経路・反証
+
+- Split/merge/extract/move operationsは不正ID、非連続selection、Chunk非隣接、文字時刻の不整合、時間範囲不足をDomainErrorへ変換する。変更途中で失敗してもimmutable入力documentを変更しない。
+- Recognition recutのfresh IDはdocument既存IDと今回予約済みIDの両方を拒否する。Chunk/Segment/lineageをまとめてwith_partsへ渡し、最終不変条件違反はエラーとなる。
+- `move_text` は受け取り側Segmentが非空であることをSegment invariantに依存し、最後の文字を残すようcut indexを制限。rebuild時にalignmentを新しい範囲へclampし、空/逆転範囲はエラー。
+- `RecognitionWindow::input_range`、plan_recognitionのSampleRange::new等のexpectは、private構造/直前の範囲検証により対象区間が有効であることを前提とする。音声長/targetの呼出元保証は別途横断確認する。
+- `cut_places` の時刻なし文字の比例推定は `own.start + own.len() * (2*i+1) / (2*count)` のu64積を使う。極端に大きいSampleRangeと文字indexの組合せで積がoverflowし、debug panic/release wraparoundとなり得る。実際の音声サイズでは到達性が低いが、公開処理の境界算術として **RES-P3-009** に登録。u128中間値またはchecked arithmeticが望ましい。再現テスト未実施。
+- `text_runs` は `(heard.len()+1)* (written.len()+1)` をusizeで計算しDP Vecを確保する。極端な入力で乗算overflow/巨大allocationの可能性があるが、時間窓・ASR出力上限の実際の保証を未確認のため、現時点では性能リスク候補に留める。
+- `nearest_time` は前後各16文字だけを候補にする一方、crossed判定は左右alignment全体を走査する。最大32候補×文字列長の処理だが、候補数は固定であり今回P2にしない。
+- 同一ファイル内のtest codeは確認対象に含めたが、実行していない。property/fuzz/境界値テストのPASS判定はしていない。
+- 3回目の反証で新規P0/P1/P2確定指摘なし。RES-P3-009を登録し、DP二次計算量は未昇格候補として残す。
+
+### 追加指摘・候補
+
+- `RES-P3-009`: `crates/domain/src/recognition.rs` の `cut_places`。文字時刻がない場合の比例位置計算でu64積がoverflowし得る。通常の録音長では到達しにくいが、境界算術をchecked/u128化するかAPI上限を明記する必要がある。再現未確認。
+- `text_runs` のDP表はO(H×W)時間・メモリ。入力長のhard capがdomain内にないため、ASR境界まで上限確認が必要。未昇格。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Structure split/merge | Segment/Chunk/lineage/marksの全関数を確認 | 呼出元横断・全組合せproperty test |
+| Chunk edge/text movement | 境界検証・文字移動・alignment再構築を確認 | 競合/overlap/同時発話のproperty test |
+| Recognition planning | context拡張・Chunk/Segment抽出を確認 | audio_frames/min_len極端値テスト |
+| Recut/clear | cut/fill/carry/lineage全関数を確認 | malformed ASR結果・空range・重複range fuzz |
+| Matching/repeat removal | settle_head/place_by_text/text_runs/without_repeatsを確認 | DP入力上限・大規模入力benchmark |
+| Chunk model | Chunk/Lineage/RepresentativeSpeakerを確認 | serialize/DB境界は別crateで確認 |
+| panic/error | 公開境界・expect/assert・算術を確認 | RES-P3-009再現テスト・呼出元横断 |
+| tests/performance | test codeと計算量を静的確認 | テスト・fuzz・benchmark未実行 |
+
+**結論:** domain構造編集・再認識関連4ファイルを全範囲取得し、契約/整合性、メモリ/速度、panic/error/反証の3passを実施。新規P0/P1/P2確定指摘なし。RES-P3-009を登録。text_runsの二次DPメモリ/時間は入力上限確認待ちの候補。テスト/benchmark未実行、コード修正・mainへのマージなし。Rust/Frontend全域レビューは継続中。
