@@ -3891,3 +3891,71 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Speaker/voiceprint UI | eligibility, busy/readOnly and confirmation flows reviewed | React rejection/throw and stale-selection tests |
 
 **結論:** Speaker CRUD/Undo/Redo、speaker relabel、voiceprint store/worker、enrollment quality/audio conversion、device/passphrase backup/restore、adapter、SpeakerManager/Voiceprint UI、関連testsを3 passで静的レビュー。新規P0/P1/P2なし。既存RES-P2-008/011を再確認し、重複登録しない。Voiceprint backup metadataの無制限read/size検証不足をP3 hardening candidateとして記録。コード修正なし。テスト未実行。mainへのマージなし。次はrecognition command dispatchとapp-core Actorのcommand guardをレビューする。
+## Batch 54: Recognition command dispatch・Actor guards・re-recognition lifecycle・Core event/UI synchronization
+
+### 対象ファイル
+- crates/app-core/src/actor.rs (1,484 lines; Message::Execute guard, command dispatch, SaveDone routing, JobFinished, AsrWake, subscription, shutdown)
+- crates/app-core/src/actor/recognition.rs (1,276 lines; start/save barrier, feeder, cancellation, terminal journal, event drain)
+- crates/app-core/src/actor/asr_lane.rs (ASR mailbox lane, bounded delivery, spill/replay, wake ordering)
+- crates/app-core/src/recognition.rs (Core recognition state, start/resume/cancel/finish, Delivery handling, Final/Partial/relabel)
+- crates/app-core/src/rerecognition.rs (range/chunk re-recognition planning, lock, buffered Finals and atomic commit)
+- crates/app-core/src/text_recognition.rs (background split/selection re-recognition, queued targets and replacement)
+- crates/app-core/tests/recognition.rs (Core and Actor recognition integration tests)
+- apps/desktop/src/app/useDocumentSession.ts (CoreEvent reducer, document patch/snapshot, command result)
+- apps/desktop/src/app/useDocumentUpdates.ts (document update waiters)
+- apps/desktop/src/app/resyncGate.ts (single-flight snapshot resynchronization)
+- apps/desktop/src/backend/Backend.ts (event/command contract)
+- apps/desktop/src/backend/tauriBackend.ts (Tauri command and event channel)
+- apps/desktop/src/backend/channelSubscription.ts and tests
+- apps/desktop/src/backend/sharedSubscription.ts and tests
+
+### 1回目: command契約・状態遷移・データ整合性
+- Message::Executeからread_only_rejection、pending_recovery guard、OpenProject workerへの分岐、execute dispatch、complete_commandまでを追跡。拒否時はCore commandを実行せず、Accepted時だけplayback/backups等の後処理を行う構造を確認。
+- StartRecognitionはrecognizer availabilityとproject save targetを確認し、CoreでJobを作成した後、durable pathではevent journalとActive recovery bindingを準備し、RecognitionStart purposeのsaveを通過してからfeederをspawnする。保存完了時にはtoken、job/generation、engine generation、project ID/path、Core revision、journal/session/binding identityを再照合する。
+- save failure、保存中cancel、stale token、project switch/revision change、journal mismatchの各分岐を追跡。古いSaveDoneはis_current_saveとsave_finished_with_idで排除され、RecognitionStart/Terminalのpurpose tokenも一致確認される。
+- Job終了時はfeeder drain完了後にterminal journal recordをappendし、Active bindingをCompleted/Cancelledへ遷移させてsaveする。既存saveが進行中ならbinding transitionを後段へ遅延し、失敗時はbinding rollbackする。
+- command dispatchでは全体認識、chunk/range/selection再認識、CreateChunk/RecutChunk/ExtractChunk、CancelJobをActorが専用経路へ分配。Core側もengine/job/recording/trim/audio/range/revision/target等を独立検証する。
+- 再認識中のFinal/Partialは通常文書へ反映せずbufferし、成功時のみ一括置換してUndo単位化する。失敗/cancel時は元の本文・Chunk・話者・時刻を保持する契約を確認。
+- TextRecognitionsはwaiting/selection/runningを分離し、利用者が始めた認識・録音・文書切替等が来た場合にbackground recognitionをyieldし、JobFinished後に待機commandを再実行する。
+- CoreEvent reducerはDocumentSnapshotでresync gateを解除し、DocumentPatchを順番にapply。patch適用不能時は単一のGetDocumentSnapshotを要求し、snapshot到着までのpatchを捨てる。FinalCommittedは追従segmentのみを更新し、DocumentPatchそのものを置き換えない。
+- Backend契約はcommand resultをAccepted/Rejectedに限定し、状態データはsubscribe eventで受信する。Tauri channelは画面単位で共有し、初回snapshotを後続subscriberが取りこぼさない設定を確認。
+
+### 2回目: 異常系・競合・キャンセル・資源制御
+- durable recognition startの失敗点（journal open、active journal取得、content epoch、binding構築/upsert、save start）ごとにJob finish、journal close、notice、pending token解放を追跡。save完了前にfeederが動き出さない。
+- feeder spawn failureはrecognizer event acceptanceを閉じ、failedを設定し、queued callbacksをdrainし、journalを閉じてCore Jobをfinishする。戻り値Acceptedはcommand自体が開始処理として受理された後の非同期worker failureを意味し、Status/Noticeで終了状態を通知する設計として確認。UIに成功完了を意味する別イベントは出していない。
+- cancelはrecognizer.cancelを先に呼び、feeder stopを後に公開する。cancel failure時はfinalize_on_stopを立て、受理済み音声をfinish/drainしてからJobFinishedを送る。明示cancelとshutdownのfinalize policyを区別。
+- drain_recognizer_before_job_finishedはdrain_events後にInputModeUsed、JobFinishedを同一senderへ順に送る。ActorはJobFinished等の後続message前にASR laneをdrainする。ASR laneはwake_pendingをlock下で管理し、配送とJobFinished等のmailbox順序逆転を防ぐ。
+- ASR laneはresident item数/bytesを制限し、durable semantic eventはreceipt rangeへspillしてjournalから再読込。Partialは同一channelの直近をcoalesceし、spilled rangeは連続receiptをまとめる。wake上限（256件/20ms）後も残件があればwakeを継続する。
+- Spilled receiptのgeneration/journal/job/sequence identity、journal read error、event欠落、apply error時のfail signal、close_lane時のpending/metrics清算を追跡。現在のコード上、durable eventを無言で本文破棄する経路は確認されない。
+- Rerecognitionのtarget/input/range、document revision、active job、buffered Finals、normalization/correction eventの関連付け、空結果、重複echo、失敗、cancel、Undo/Redoを確認。再認識中はrange lockを公開し、他commandの競合を抑止。
+- Background text recognitionのyieldはselection処理と自動待機処理を区別。yield後のJobFinishedでqueued commandsを再投入し、通常message loop末尾のcontinue_text_recognitionで次の待機対象を起動する。
+- UI event subscriptionはchannel generationで旧channelを無効化し、遅れて完了したopenをclose、retry timerを解除。sharedSubscriptionはsubscriberごとの例外を隔離し、最後のsubscriber解除でchannelをcloseする。
+- DocumentPatch欠番時のresyncはsingle-flight。GetDocumentSnapshot拒否/Promise rejectionでpendingを解除し、次のpatch失敗で再試行可能。Snapshot受信時にdocumentRef/stateを更新する。
+- useDocumentSession.runはinvoke例外をFeatureUnavailable rejectionへ正規化しlastResultを更新する。イベントとCommandResultを別責務に保つ。PartialはrequestAnimationFrameでまとめ、unmount時にframeをcancelする。
+- No tests were run. Test source includes start/duplicate start/cancel/stale delivery/Final/Partial/relabel/Actor feeder behavior, subscription retry/late open/double delivery, and shared subscriber lifecycle.
+
+### 3回目: counterexample・false-positive・test gap
+- 新規P0/P1/P2なし。既存RES-P1-001（reservation commit失敗時のdraft loss）、既存RES-P2-001..023のうち本Batchの経路に直接該当する追加確証はなく、既存IDの重複登録なし。
+- Stale completion counterexample: old SaveDoneはsave ID確認前にrecovery purpose処理へ進まず、core save completionでもcurrent save mismatchを拒否する。pending recognition start/terminalはtoken mismatch時にpending stateを戻し、別jobへ誤適用しない。
+- Cancel race counterexample: recognizer cancel→feeder stop→drain callbacks→JobFinishedの順序を保つ。cancel failure時はaccepted samplesのfinalizationを要求する。Coreはcancelling jobの通常Deliveryを無視し、durable journal drainだけはcurrent_job_for_journalで継続する。
+- Durable journal terminal counterexample: callbackと同じmutexでacceptanceを停止し、既存append完了後にdrainし、最後にterminal markerをappendする。Active binding identityを再検証し、save failureはterminal bindingをrollbackする。
+- Re-recognition false-positive review: Finalを即時documentへ書かないこと、失敗時に元データを保持することは仕様上のtransaction boundary。worker終了後のCore finish_jobがrerecognition/text recognition専用finishへ分岐するため、通常全体認識のfinish処理漏れとは判断しない。
+- Event/UI false-positive review: DocumentPatchはbase revisionを含み、applyPatch失敗時はsnapshot resyncへ移る。CoreEvent streamの順序保証とActorのsingle-thread broadcastにより、FinalCommittedとDocumentPatchの順序は保持される。FinalCommittedが独立した文書データをUIへ二重適用する経路はない。
+- P3 hardening/test candidates: (1) channelSubscriptionはopen Promise失敗時のretryを持つが、open後にChannelが無通知で切断された場合を検出する専用disconnect signal/testはこの層に見当たらない。Tauri channel実装/OS側の挙動を含むintegration testが必要。(2) contractVersion() Promise rejectionのUI handling testが不足。(3) recognition feeder panic、drain_events panic、cancel failure、thread spawn failure、journal append/drain failureを各fault pointでend-to-end検証するActor testsが不足。(4) SaveDoneのstale/duplicate、terminal save failure rollback、cancel during start-saveの競合テストを追加すると回帰検出力が上がる。(5) background text recognitionのyield/requeue中に複数commandが連続到着する順序・取消テストが不足。(6) snapshot resync invoke accepted後にsnapshot eventが到着しないケースはsubscription reconnect/initial snapshotとの結合試験が必要。
+- Potential false positive: useDocumentUpdates.waitDocument timeout後にwaiterを解除し、現在のdocumentを返すのは明示された1.5秒 fallback contract。waitChangedはimmutable DocumentView segment object identityを変更検出に使うが、contract reducerはpatch applyでimmutable viewを生成する設計のため、現状で不具合とは断定しない。
+- Potential false positive: feeder spawn failureがCommandResult::Acceptedを返すのは非同期Job開始受付後のfailure通知設計。Job status/Noticeで失敗を伝え、同期command rejectionと混同しないため、新規P2にしない。
+- Static source review only. cargo test/clippy、Vitest、Tauri runtime channel disconnect、filesystem fault injection、native ASR、実機での長時間再認識/キャンセル競合は実行していない。
+
+### Batch 54 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Recognition command dispatch | Core/Actorの二重guardと専用dispatchを追跡 | command拒否理由とUI表示の組合せテスト |
+| Durable start/save barrier | token・job・generation・project・revision・binding照合を確認 | start-save cancel/stale SaveDone fault tests |
+| Feeder/cancel/finish | cancel順序、drain、JobFinished、shutdown policyを確認 | panic/cancel/spawn/drain failure injection |
+| ASR mailbox lane | wake ordering、bounded resident、spill/replay、Partial coalesceを確認 | spill read failure/close race stress tests |
+| Re-recognition | buffered result、range lock、atomic replace、rollbackを確認 | yield/requeue・multi-command race tests |
+| CoreEvent/UI sync | snapshot/patch reducer、single-flight resync、command error normalizationを確認 | snapshot missing/reconnect integration tests |
+| Tauri subscription | generation guard、retry、late-open cleanup、shared lifecycleを確認 | established channel disconnect detection/integration |
+
+**結論:** Recognition command dispatch、Actor command guards、durable recognition start/terminal lifecycle、ASR lane spill/replay、Core全体認識/再認識/文字再認識、CoreEventからReact stateへの同期、Tauri subscriptionと関連testsを3 passで静的レビュー。新規P0/P1/P2なし。新規P3確定登録は行わず、subscription disconnect、fault injection、resync reconnect、background yield/requeue等をP3 hardening/test candidatesとして記録。コード修正なし。テスト未実行。mainへのマージなし。次は録音開始/停止・入力デバイス切替・録音中ASR deliveryとrecovery boundaryの統合経路をレビューする。
