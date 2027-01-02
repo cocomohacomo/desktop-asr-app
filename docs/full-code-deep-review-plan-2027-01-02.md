@@ -4416,3 +4416,62 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | RecorderWidget/status | status/stream/confirmed lines/taskbar/close blockerを確認 | long recording performance・multiwindow test |
 
 **結論:** Recording / RecorderWidget / Source PickerのUI・Actor・Core統合を3 passで静的Deep Review。新規P0/P1/P2なし。Batch55でP3候補としていたrecording reopen thread spawn failureを再確認し、RES-P3-071として正式登録（spawn failure後にWaitingForDeviceから自動回復しない）。その他の新規P3確定なし。confirmedLinesの全件sort性能、worker spawn fault後の実機recovery、hotplug競合は追加検証候補。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはBatch processing UI / job progress / cancel / output integrationを予定。
+
+
+## Batch 62: Batch processing UI / job progress / cancel / output integration（2027-01-02）
+
+### 対象と境界
+- `apps/desktop/src/components/BatchScreen.tsx` / `BatchScreen.test.tsx` / CSS、`AsrJobsBar.tsx` / tests、`FileProgressLabel.tsx`、`ExportDialog.tsx`。
+- `apps/desktop/src/app/fileProgress.ts` / tests、`exportCommands.ts`、`transcriptExport.ts`、AppShellからのBatchScreen command/dialog wiring。
+- `crates/app-core/src/actor/batch.rs`、`crates/app-core/src/batch.rs`、`crates/batch/src/db.rs`、`publish.rs`、`crates/app-core/tests/batch.rs`。
+- Mock batch command/state implementationとcontract/ADR/UI-state contractを照合。Batch DB identity/recoveryの内部全域はBatch28/44/52/53/55/56でレビュー済みのため、今回はUI/Actor command境界・実行worker・progress/cancel/outputの接続に絞り、既存所見を重複登録しない。
+- TranscriptExportのフォーマット生成はBatch50/52の既存レビュー範囲を尊重し、今回の主眼は現行呼び出し元・ファイル出力境界とする。
+
+### 1回目: state / contract / dataflow
+- BatchScreenはBatchView.jobsを投入順で表示し、queued/running/publishing/completed/failed/interrupted/cancelled/needsInput/unconfirmedを状態ラベルへ写像。recognizingの実測progressのみ割合表示し、checking/saving等は不定またはダッシュとする。completedは100%。Core側BatchRun.viewはrecognizing以外をindeterminate、completedを100%にし、Progress契約と一致。
+- BatchScreenの操作表示はstate別に分岐。RetryBatchJobはfailed/unconfirmed/interrupted、RelocateBatchInputはneedsInput/failed、CancelBatchJobはqueued/interrupted/running、RemoveBatchJobは終了状態だけ。publishing中は取消・削除を出さない。unconfirmed削除のみConfirmDialogでdiscardResult=trueを明示する。
+- 全体操作はPauseBatch/ResumeBatch/CancelBatch、RetryFailedBatch。failed集計はfailed+unconfirmed、needsInputは別集計。CoreのRetryFailedBatchはfailed/unconfirmedを対象にし、NeedsInput/Interruptedは個別再試行または入力再指定を要求する。表示文言と対象集合に重大な不一致はない。
+- AppShellのaskEnqueueは入力パス選択→出力先選択→パス分割/trim/filter→EnqueueBatch。askRelocateはパス選択→RelocateBatchInput。Coreは出力dir存在、入力AudioTrack open、InputIdentity captureを確認し、失敗ファイルをskipしてwarning通知。最後の出力先はDB metaに保持。
+- Actor::batch_scheduleはrunnable jobを1件だけ取り出し、DBをRunning/Publishingへ遷移後、専用workerをspawn。BatchProgressはjob idとstage/done/totalをMessageへ送信。Actorはactive running idと一致するprogressだけ採用。BatchDone受信後にJoinHandleをjoinし、JobOutcomeをDB state/Noticeへ反映して次Jobをschedule。
+- batch::run_jobは入力Identity→SHA-256→AudioTrack open→EngineCache acquire→recognition→save_and_publish。進捗は1秒ごとにDBとActorへ通知。認識中のdone/totalだけ実測値、保存/検証/公開はindeterminate。Governorは録音/画面認識のbacklogに応じFull/Reduced/Waitingを制御。
+- save_and_publishはoutput dir確認→unique staging path→DB set_staging→Core begin_save→vdoc::save→batch::publish。publishはstagingをvdocとして検証、SHA/sizeを記録、既存出力を上書きせず空き名へpublish、親dir sync、staging cleanup、最後にCompleted記録。公開を確認できない場合はUnconfirmedとしてstaging/記録を残し、再試行でpublishを再開。
+- Transcript exportはcurrentDocumentでdraft commitをawaitして最新DocumentViewを読み、テキスト/字幕/CSV/Wordを生成。Backend.writeFile利用時は保存先選択後にwriteFile、非対応BackendではdownloadBytes。音声exportはCore ExportAudioへ委譲。Tauri export_fileは一回限りのpath grant、canonical parent検証、symlink拒否、create_new temp、sync_all、renameで既存ファイルを置換。
+- FileProgressはopen/saveのoperation単位で400ms遅延表示。progressPercentはdeterminateかつtotal>0の場合だけ割合を出し、FileProgressLabelはindeterminateをaria-valuenowなしで表現。useShownProgressはoperation変更/unmount時にtimerをcleanupする。
+
+### 2回目: race / failure / resource / persistence
+- BatchProgressのstale messageはrunning idと一致しなければprogress stateへ反映しない。BatchDoneはrunning idが一致する場合だけtake/joinし、重複/古いDoneは無視。workerはBatchDone送信後にreturnするため、Actorのjoinはworker returnまで待つ。progress reportは同じjobのstage値を上書きするが、単一workerで順序が直列化される。
+- Job worker spawn failureはDB stateをFailed、publish resume worker spawn failureはUnconfirmedへ戻す。Job workerがpanic/JoinHandle join errorの場合もbatch_doneはFailedとしてrecord_outcomeする。shutdown deadline超過時はworker DB書込みと競合させないためRunning durable stateを残し、startup recoveryへ委譲。
+- 個別CancelBatchJobはactive jobならstop_runningのみ実行し、DB state変更はworker停止後のBatchDone/record_outcomeへ委譲。CancelBatchはdb.jobsの全runnable jobに対して先にcancel(db, job)を呼び、Running jobもJobState::Cancelledへset_stateした後でstop_runningする。この非対称性を確認。
+- run_job::recognizeはfeeder join後にstop flagを一度確認し、trueならStoppedを返す。しかしfalseならsave_and_publishへ進み、save_and_publish内およびpublish/finish/settleの経路にはstop flagの再確認がない。したがってrecognition終了直後の確認を通過してからCancelBatchが到着した場合、DB rowはcancelledへ変更されてもworkerはstaging write/publishを続け、begin_publish/completeでpublishing/completedへ再遷移し得る。取消がsaving/publishing境界で競合すると、利用者が取消を要求した後に成果物が公開される、または一時成果物/DB記録の状態がworkerとの競合で不整合になる可能性。RES-P2-029として正式登録。
+- さらにCancelBatchがRunning rowへset_state(Cancelled)するとset_state SQLはstaging_path/output_path/output_size/output_sha256をNULLにする。workerが既にstagingを作成/書込み中の場合、cleanup/recoveryが参照するdurable staging情報を消す競合が成立する。publish側はその後own_staging/begin_publishで更新し直す場合もあるが、取消直後にクラッシュする境界では回復記録を失う可能性がある。P2-029の同一根因/同一修正境界に含め、別IDにしない。
+- PauseBatchはpaused metaを保存してstop flagを立て、active jobは停止後Interruptedへ。次回ResumeBatchで先頭から再実行する。CancelBatchのqueued jobsは即時Cancelled、active jobはstop flagでworker終了待ちにするべき契約だが、現行のbulk pathはactive rowも先にDB変更する点が不整合。
+- RetryBatchJobはUnconfirmedだけqueue_publish（認識を再実行せず公開を再開）、Failed/Cancelled/Interrupted/NeedsInputはQueuedへ。RetryFailedBatchはFailedをQueued、Unconfirmedをqueue_publish。RelocateBatchInputは入力identityと既知content SHAを確認してからDB relocate/state queued。既存のP2-020 hash→decoder TOCTOUはBatch44既存指摘であり今回重複登録しない。
+- RemoveBatchJobはfinished stateだけ許可し、UnconfirmedはdiscardResult=true必須。stagingを先にdiscardし、残存時は記録を残して拒否する。Completed成果物や通常Failed入力は削除せず、Job記録だけを除去。出力先既存ファイルはpublish側のno-clobber方式で保護される。
+- UIのaskEnqueue/askRelocateはPromiseのthen chainでcommandを送るが、picker promise rejectionのcatchを持たない。AppShellのaskPathもrejectionをcatchしていないため、dialog/backend failure時はunhandled rejectionになり、利用者向け通知が出ない可能性がある。データ変更の根拠はなくP3候補（dialog rejection test不足）に留める。
+- BatchScreenはenqueue/relocate/全体pause/resume/cancel/retryのcommand送信中にbusy stateを持たず、同一commandの連打をUI側で抑止しない。Actor/DB側のstate guardが多くを拒否するが、同一選択ダイアログの重複起動や連続コマンドは可能。現時点でデータ破壊を示す証拠はなく、P3候補/UX hardeningとする。
+- ExportCommands.writeOutはpath選択キャンセルをno-opとし、writeFile rejectionはerror noticeへ変換。Audio ExportAudioはsession.runをvoidで開始し、完了通知はCore/Actor eventに委譲。Tauri export writerはparent canonicalizationとtarget symlink拒否、temp create_new、sync_all、親symlink再確認を実施。親directory syncはこの経路で未実施だが、既存P3-034のVDoc replace durabilityとは異なるTauri export durability観点で、今回の静的根拠ではデータ破損を確定できないためP3候補に留める。
+- ExportDialogはaudio formatをaudioAvailable/asksPathでdisableし、segmentCount=0時に非音声exportをdisable。AAC availabilityはOS capabilityに連動。copyTextはclipboard write promiseのresolve/rejectをnotice化する。transcript format generationの大半はBatch50/52既存範囲であり、新規問題は確認しなかった。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P2-029反証: 「取消がrecognition中ならfeeder stop→join後stop flag検査→Stopped→Cancelled」という経路は成立し、個別取消もこの契約を守る。しかしsave_and_publishへ入った後のstop検査は存在しないため、取消がこの境界より後に到着するcounterexampleを排除できない。
+- 具体的な順序: workerがrecognizeのstop検査をfalseで通過→save_and_publishでstaging作成/保存開始→ActorがCancelBatchを処理し、Running rowをset_state(Cancelled)してstaging metadataをclear→workerがvdoc::save/publishを続行→begin_publish/completeがrowを再びpublishing/completedにする。CancelBatchJobはactive jobにDB set_stateを行わずstop flagのみ立てるため、このbulk/single cancel非対称性は明確。
+- 既存testsの「取り消しと一時停止」はPauseBatch後にenqueueし、queued jobをCancelBatchJob/CancelBatchでcancelする。active jobがrecognition中/保存中/公開中にCancelBatchを受けるfault-injection testは見当たらない。既存batch publish fault testsはAfterRecord/AfterLink/AfterSync/AfterUnstage等のcrash recoveryを扱うが、Actor cancelとの同時実行を扱わない。
+- RES-P2-029の追加テスト: workerをsave開始直前/途中/after begin_publish/after linkでbarrier holdし、CancelBatchとCancelBatchJobをそれぞれ実行。取消後にoutputが新規公開されないこと、DB stateがcancelled/interruptedの契約どおりに終わること、staging_path/staging_idと実ファイルが回復可能なこと、連続cancel/retry/ResumeBatchで重複publishしないことを検証する。
+- BatchScreen.test.tsxはstateごとのaction visibilityのみをstatic markupで確認し、progress表示・command rejection・picker rejection・二重クリック・state change中のConfirmDialogは未検証。Mock batch testsはenqueue eventと基本command state transitions中心で、real Actor/DBのrace semanticsは再現しない。UI/Actor cross-layer integration testが不足。
+- fileProgress testsはdeterminate/indeterminateの表示だけを検証し、PROGRESS_DELAY_MS timerの表示遅延、operation切替、rapid completion、unmount cleanupをfake timerで確認していない。exportCommandsのpath cancel/write failure/audio command rejection/clipboard rejectionを横断するテストも確認できず。
+- false positive除外: BatchProgressはactive job idでstale progressを除外。BatchDoneもid一致時のみconsume。EngineCache routeはrelease時Noneへ切替えて遅延Deliveryを次Jobへ混入させない。completed statusはpublish完了後のみ。stage pathは既存ファイルを避け、publishは既存outputを上書きしない。Tauri export file grantは1回限りで、parent symlink/target symlinkを検査。FileProgress timerはcleanupされる。既存P2-020、P3-004/034等は同じIDを維持。
+- P3候補: picker promise rejectionの利用者通知、BatchScreenのcommand pending/連打抑止、FileProgress timer lifecycle test、Tauri export parent-directory sync durability、batch long-queue status/progress integration test。これらは現時点で新規P3正式登録をせず、検証/UX hardening候補とする。
+- Static review only。Vitest、cargo test、clippy、TypeScript、lint、Tauri build、real audio/long batch、Windows/macOS/Linuxのfilesystem、disk-full/permission/kill/restart fault injectionは実行していない。
+
+### Batch 62 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Batch UI / state actions | state別actionとcontract guardは概ね一致 | picker rejection/command pending tests |
+| Progress / status | recognizing実測値とsaving indeterminateの契約を確認 | progress timer・end-to-end status test |
+| Actor worker lifecycle | one-job worker、stale progress/Done guard、join/shutdown境界を確認 | save/publish境界のcancel race RES-P2-029 |
+| Cancel / pause / retry | single cancel/pauseはstop flag後に結果記録、bulk cancelはactive rowを先にcancel | bulk/single cancelの順序統一、barrier fault tests |
+| Output / recovery | staging→verify→publish→sync→complete、no-clobberとUnconfirmed recoveryを確認 | cancelとの競合、filesystem crash/disk-full test |
+| Transcript/file export | path grant、atomic temp write、format/export command wiringを確認 | picker rejection、directory durability test |
+
+**結論:** Batch processing UI / progress / cancel / retry / output publish、関連Actor/DB/Mock/contract/tests、transcript/file export bridgeを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-029**（CancelBatchが実行中Jobをstop flag前にDB Cancelledへ遷移させ、save/publishへ進んだworkerと競合して成果物公開・state再遷移・staging recovery metadata消失を起こし得る）1件。新規P3正式登録なし。picker rejection/command連打/file progress timer/出力dir durabilityは候補として記録。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはBatch processing command routing / startup restore / app shell state bridgeの残余と、その他未レビュー範囲を重複排除して継続する。
