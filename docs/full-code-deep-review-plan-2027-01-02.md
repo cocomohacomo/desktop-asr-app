@@ -3038,3 +3038,78 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | 3 MockBackend test files reviewed statically | Vitest execution and timer race tests |
 
 **結論:** Mock batch/settings/input-device 4 modules plus settingsState and 3 test filesを3passで静的Deep Review。新規P0/P1/P2なし。Mock-only P3としてRES-P3-057（rapid enqueue ID collision）とRES-P3-058（project dictionary apply timer stale completion）を登録。テスト実行なし。コード修正なし。mainへのマージなし。次段階はMock edit/recognition/speaker/text modulesと残るASR adapter/batch modulesへ継続。
+
+
+## Stage 1 追加バッチ43: Mock Backend edit/recognition/speaker/text/trim/change-history（2027-01-02）
+
+### 対象と取得範囲
+
+以下のコードを全範囲取得し、関連するMockBackend dispatch/test callsite、仕様書、Core/domain implementationとの契約を照合した。
+
+- apps/desktop/src/backend/mock/editOps.ts（1031行）
+- apps/desktop/src/backend/mock/recognitionOps.ts（311行）
+- apps/desktop/src/backend/mock/speakerOps.ts（180行）
+- apps/desktop/src/backend/mock/textOps.ts（100行）
+- apps/desktop/src/backend/mock/trimOps.ts（65行）
+- apps/desktop/src/backend/mock/changeLog.ts（46行）
+- apps/desktop/src/backend/mock/textOps.test.ts
+- apps/desktop/src/backend/mock/MockBackend.speakers.test.ts
+- apps/desktop/src/backend/mock/MockBackend.editing.test.ts
+- apps/desktop/src/backend/mock/MockBackend.crossEdit.test.ts
+- apps/desktop/src/backend/mock/MockBackend.newChunk.test.ts
+- apps/desktop/src/backend/mock/MockBackend.trim.test.ts
+- Cross-check: crates/app-core/src/core.rs（execute/edit_inner）、crates/app-core/src/speakers.rs、crates/domain/src/structure.rs、crates/app-core/src/text_recognition.rs、crates/app-core/src/recognition.rs、crates/app-core/src/actor/recognition.rs、docs/ui-state-contract.md、crates/contract/src/command.rs
+
+※Core側は契約差分の確認対象。今回の全対象ではないため、Core/domain全域を再レビューした扱いにはしない。Vitest/Core testは実行していない。
+
+### 1回目: API・state invariants・document transformation
+
+- editOpsの各コマンドを、stale revision、target存在、segment/chunk隣接、locked状態、grapheme offset、speaker span、chunk mapping、paragraphStarts、undoイベントまで追跡した。
+- CommitSegmentEditの単一Segment編集はtextOps.applyMarkedOps、複数Segment範囲編集はcrossSegmentEditを使い、跨ぎ範囲は単一のdelete/replaceに制限。対象のlocked確認、保存中確認、段落印移送、空Segment除去、DocumentPatchのremove/insert生成を確認。
+- SplitSegment/BreakParagraphはsplitAtでSegment IDを再発行し、Chunkを中間時刻で分割。speaker spansとparagraphStartsを左右へ再配置。BreakParagraph offset 0では、前SegmentとのChunk共有時にChunkだけを分割する。
+- MergeSegmentsは隣接/ID/lockedを確認し、先頭speakerを継承、Chunk ID集合をunion、paragraphStartsをオフセット補正し、1つのDocumentPatchとUndo entryを作る。
+- MoveSegmentBoundaryはtimelineBoundariesを使って境界を検索し、min/max内に移動して隣接2 Segmentのend/startを同時更新。MergeChunksは隣接Chunkを一つにし、Segment.chunkIdsの重複を除く。
+- AssignSpeakerはtarget IDsの存在、locked、空targetを検証し、指定Segment全体のspeaker spansを更新。ReplaceInSegmentsは同一Segment内replace/deleteのみを許可し、locked/保存中/ID/offsetを検証。
+- SetSegmentsReviewed/SetSegmentNoteはtarget/locked/heading single-line 120文字/note 2000文字を検証。speakerOpsは名前の空白/全角数字/重複/64文字、role、ID、lockedの条件とUndo復元を確認。
+- recognitionOpsはRequestReRecognition/ReRecognizeRange/RecutChunk/CreateChunk(null)でLockを作り、1500msタイマーで解除する構造。CancelJobはmatching job lockをcancellingへ変更し、400ms timerで解除。ReRecognizeSelectionは独立timerで完了Noticeを出す。Mockの簡略実装であり、native recognizerではない。
+- textOpsはIntl.Segmenter由来のgrapheme配列を扱い、改行を段落頭へ写し、spliceで既存start markerを保持。textOps.testは複合書記素/段落挿入・削除・置換の代表例を確認。
+- trimOpsはaudioのkeep範囲とsegmentsを等分文字時刻で対応付け、discarded TrimmedTextを作成。保存時のtrimmedDocumentはChunk/Segment時刻をkeep.start分移動し、音声サンプル長を縮める。
+- MockChangeLogはSegment単位のbefore/after文字列を記録し、発話指定検索/新しい順/最大表示1000件。保存はせずMockのmemory内に持つ。
+- このpassでは等分文字時刻、固定データ、recognizer timerはMockの近似仕様として扱い、実Coreの音声時刻精度やnative認識結果の品質とは混同しなかった。
+
+### 2回目: concurrency・lock/saving gates・timer/history/resource lifecycle
+
+- Core::edit_innerはsaving_rejectionをすべてのedit操作へ適用し、DocumentChangeに触れるRecognitionLockがあればtouches_lockで拒否する。一方Mock editOpsは一部経路（crossSegmentEdit、ReplaceInSegments、speaker command等）だけがsaving/lockedを明示し、構造編集の複数経路で同じ共通ガードが揃っていない。
+- MoveSegmentBoundary、JoinParagraph、MergeChunks、ClearRange、ExtractChunkはMock側で対象Segmentのlocked判定が抜けている。Core側は通常のedit_inner/touches_lock経由で変更差分とlockを照合する。再認識中に直接Backend.invokeされたときMockだけがロック対象本文/構造を更新でき、ロック動作のUI preview/testを誤らせる。
+- SplitSegment/BreakParagraph/MergeSegments/ReplaceInSegments/AssignSpeaker/SetSegmentsReviewed/SetSegmentNoteはそれぞれlocked guardを持つか、経路を確認した。未確認や対象外のものを一括で「すべての編集がlockを無視」とは扱わない。
+- saving中の編集拒否はCore::edit_innerの共通契約。Mock側はcrossSegmentEdit/ReplaceInSegmentsと一部speaker操作に明示確認があるが、SplitSegment/BreakParagraph/MergeSegments/MoveSegmentBoundary/MergeChunks/JoinParagraph/SetSegmentsReviewed/SetSegmentNote等には統一guardがない。Mock Saveは同期的にsaving→saved/failedを連続更新するため、現在の標準preview経路では長いsaving windowがほぼ存在せず、実害はMockの並行/状態再現テストを弱める範囲。P3のMock fidelity gapとして記録。
+- recognitionOpsのCancelJobはlockを400ms後に取り除くが、RequestReRecognitionで先に登録した1500ms timerは完了時にjob lockの状態/存在を再確認せず、rerecognitionDone Noticeを送信する。ユーザーがcancelした後でも、後続で「再認識が完了しました」と通知され得る。
+- recognitionOps.timersは作成したtimeout handleをpushするが、発火後に配列から除去しない。clearRecognitionTimersは全handleをclearし配列を空にする関数として定義されるものの、MockBackend callsiteから呼ばれていない。長時間のpreviewで繰り返し再認識するとtimer handleの配列が増え続ける。timerの処理自体は完了するが、handle retentionは残る。
+- MockBackendのUndo/Redo stackはDocumentView全体をstructuredCloneして積む。clearHistoryはProject switch時などに行うがMock stack自体にCore UndoHistoryの256 entry/約64MiB制限はなく、MockChangeLog.recordsにも保存上限/刈り込みがない。これは長時間のMock preview resource-fidelity gap。Coreのundo budgetレビュー結果を上書きしない。
+- MockBackendはclearRecognitionTimers/clearBatchTimersを呼ぶdispose/unmount APIを提供していない。レベルテストやbatch scenario timerもMock windowの寿命に依存する。通常のアプリwindow終了時にはOSがtimerを破棄するが、同一window内でBackend instanceを交換するtest/hot-reload時はtimer残存を確認する必要がある。
+
+### 3回目: counterexample・contract cross-check・false-positive review
+
+- **RES-P3-059** を登録。apps/desktop/src/backend/mock/editOps.tsの複数編集handlerにsaving guardが不統一。Core::edit_innerの共通Saving拒否とMock挙動が一致せず、Save中の編集拒否/並行状態をMockで十分再現できない。Mock saveの同期性で通常preview上のwindowは短いためP3に留める。回帰確認はsaving状態を明示的に保持できるFake mutator/test harnessで行う。
+- **RES-P3-060** を登録。apps/desktop/src/backend/mock/editOps.tsのMoveSegmentBoundary/JoinParagraph/MergeChunks/ClearRange/ExtractChunkでlocked対象Segmentの拒否が不足。Core::edit_inner→touches_lockの共通チェックに対応していない。RequestReRecognitionでSegmentをlockedにした後に上記Commandを直接invokeするcounterexampleでMockだけが受理/更新する。Mock-onlyのlock parity欠陥。
+- **RES-P3-061** を登録。apps/desktop/src/backend/mock/editOps.ts::MergeSegments。Mockは先頭Segmentのspreadを中心にmerged objectを構成し、Core domain structure::merged_marks が定める reviewed = all sources reviewed、先頭heading、全source noteの改行連結を再現しない。先頭がreviewed=true・後続がfalseならMock結果もtrueのまま、後続noteも落ちる。Mock UIで結合後の校正状態/メモがCoreと異なる。
+- **RES-P3-062** を登録。apps/desktop/src/backend/mock/recognitionOps.ts::RequestReRecognition timer。CancelJobでlockは400ms後に削除されるが、元の1500ms completion timerが取消状態を確認せずrerecognitionDone Noticeを遅れて送信する。Cancel済みなのに完了通知が表示されるMock-only counterexample。
+- **RES-P3-063** を登録。apps/desktop/src/backend/mock/recognitionOps.ts::RecognitionBundle.timers。timeout handleがfire後も配列に残り、clearRecognitionTimersも現MockBackendから呼ばれない。再認識を大量反復した長時間previewで配列が単調増加するMock-only resource issue。
+- No new P0/P1/P2. 既存Core/domainはgeneric edit pathのSaving/lock、Segment marksの正規化、cancel callback ownership等を持つことを確認。今回のP3は本番Coreの不具合として昇格しない。
+- No tests were executed. Test source is evidence of intended coverage only; passing status is not claimed.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Text editing | single/cross Segment ops, graphemes, paragraph markers, stale/lock guardsを確認 | fuzz/property tests across multi-segment marks |
+| Structural editing | split/merge/chunk/boundary/extract/clear/assign flowsを確認 | RES-P3-060 lock parity and edge-case tests |
+| Speaker management | create/rename/merge/delete/role/undo checksを確認 | duplicate/stale/nonexistent speaker edge tests |
+| Recognition locks | start/cancel/timeout/lock projectionを確認 | RES-P3-062 cancel completion race; multi-job overlap tests |
+| Trim | keep/discard mapping and post-save shiftingを確認 | fractional timing/property tests |
+| Segment metadata | reviewed/heading/note constraintsを確認 | RES-P3-061 MergeSegments metadata parity |
+| Resource lifecycle | timer arrays/undo/history snapshots/teardownを確認 | RES-P3-063 timer retention; explicit Mock dispose |
+| Saving state | Core shared guard vs Mock partial guardを確認 | RES-P3-059 controllable saving-window tests |
+| Tests | six test files and relevant tests statically reviewed | Vitest execution; no runtime results claimed |
+
+**結論:** Mock edit/recognition/speaker/text/trim/change-historyの6モジュールと6関連テストを3passで静的Deep Review。Mock-only P3としてRES-P3-059〜063の5件を登録。Core側のSaving/lock/marks/cancellation contractを照合し、製品Coreの新規P0/P1/P2は確認されず。テスト実行なし。コード修正なし。mainへのマージなし。次段階はASR Adapter未レビュー残り（error/event/library/options/power/sys/voiceprint）とBatch残余（db/identity/recover/lib）、続いてFrontend app/hooks/components/CSS、contract-ts/build/release scriptsへ進む。
