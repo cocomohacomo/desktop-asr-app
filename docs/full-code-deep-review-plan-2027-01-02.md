@@ -5594,3 +5594,59 @@ baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の次の4文書を全文確�
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りの過去レビュー/実装計画/受入/故障注入文書をさらに分割し、同時にsource/test/configのpath coverage mappingを継続する。
 
 **結論:** Batch82の4文書（計1,481行）を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし。テスト/CI/実機は今回実施していない。mainへのマージなし。
+
+## Batch 83: 2026-12-18〜19の全コード5段階レビュー・独立3巡レビュー・R22〜R24是正記録の3-pass再監査（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の5文書を全文確認:
+- `docs/five-stage-deep-review-2026-12-19.md`（318行）
+- `docs/five-stage-deep-review-post-pr109-2026-12-19.md`（244行）
+- `docs/full-code-five-stage-deep-review-2026-12-19.md`（538行）
+- `docs/gpt-three-pass-product-review-2026-12-18.md`（257行）
+- `docs/gpt-review-fixes-r22-r24.md`（72行）
+- 合計1,429行。参照先実装として `crates/audio/src/playback.rs`、`crates/audio/src/capture.rs`、`crates/audio/src/journal.rs`、`crates/app-core/src/actor.rs`、`crates/app-core/src/edit_journal.rs`、`crates/events/src/pump.rs`、`apps/desktop/src-tauri/src/launch_files.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/src/app/transcriptExport.ts`、`tools/package/check-asr-bundle.mjs`、`tools/check-docs.mjs` の現行baseline内容を照合。これら11ソースは本Batchで関連箇所を照合したもので、全ファイル全行を3-passレビュー済みと数えない。
+
+### Pass 1: レビュー設計・指摘・証跡の読み直し
+- 2026-12-19の5段階レビュー、PR #109後レビュー、PR #110後の統合台帳について、対象SHA/tree規模、対象ファイル群、各Stageの観点、具体的指摘、受入条件、CI/実機境界、後続追記を確認。各文書自身が全treeの全行逐語確認ではないことを明記しているため、これらの過去レビューを947 pathの全ファイル3-pass証跡として扱わない。
+- REV5-001〜007、S1/S2/S3/S4/R1〜R5各ID、GPT-REV-001〜011、R22〜R30の是正記録を分類し、現行計画内のRES-P2/P3および後続Batchで扱った課題との重複関係を確認。
+- 古い実機FAIL、旧SHAのCI success、PR時点のコード状態、実装済み/CI待ち/実機待ちの区分を確認。特に録音停止、強制終了復旧、loopback長さ、配布モデル欠落、ASR ABI、Windows durability、clean VM、IME/アクセシビリティを現行SHAのPASSへ読み替えない。
+- R22/R23/R24の実装記録は、変更内容・CI投入前チェック・別途残されたR22〜R30項目を分けて確認。実装メモのみでfault injectionやWindows受入が完了したとは扱わない。
+
+### Pass 2: 現行baseline・後続レビューとの整合
+- `playback.rs` は `rewind_unplayed` を `set_speed` と範囲変更で使用し、旧REV5-001/002の先読み未再生区間の巻き戻しを実装している。REV5-001/002は修正済み履歴であり、新規起票しない。複数wrap/速度連打等の追加音響受入は歴史文書にも残る実機・境界検証として維持。
+- `launch_files.rs` は `MAX_PENDING=16`、重複パスの末尾移動、古い項目の削除、poison回復を実装し、最後の1件を開く仕様を明記。旧REV5-003/005の実装項目を現行未修正として再掲しない。Windows file association/未保存確認等の実機確認はコード実装と別。
+- `transcriptExport.ts` は複数行を対象とする `m` フラグ付き行頭escapeとインライン記号escapeを実装。`lib.rs` はvariant名だけを得る `variant_name` を使い、旧REV5-004/007は修正済み履歴と確認。
+- `capture.rs` は `MAX_ACTIVE_CAPTURE_WORKERS=4` と `DeviceWorkers` を用い、旧文書の `MAX_ORPHANS` 命名/2本上限の記述は後続変更前の履歴。現行コードでは同時capture worker全体の上限として説明されている。Windows driver hang、実機復旧は別ゲート。
+- `check-asr-bundle.mjs` は `lstatSync` とsymlink/root外path拒否を実装し、`check-docs.mjs` はMarkdown linkとheading anchorを検査する。旧R4-001/R4-002の未実装記述は後続実装追記より前の履歴であり、現行コードの欠陥として再起票しない。実Release artifactのmanifest照合は別の受入証跡。
+- Actor/EventPump、journal/edit-journalの現行コードにあるshutdown budget、payload boundの意味、snapshot hash、journal block/channel allocation boundを照合。旧レビューのP0/P1記載は対象SHAの当時の状態であり、現行状態は後続BatchのAPR-02/RES記録を正本とする。既存RES-P2-014/015/029/036、RES-P3-004/034等に重複するものは新規起票しない。
+- 2026-12-18レビューにあるActor receipt metadata/全件drain課題は、後続のSpilledRun/range descriptor・bounded batch drain等の実装進捗とBatch80/81の確認に照合。現在の残存懸念は既存P2/P3および長時間stress/実測として扱い、旧GPT-REV IDを別件として重複計上しない。
+- R22/R23/R24の修正記録は旧main SHA `187eda...` と当時の実装ブランチに結びつく。現在のjournal、edit-journal、EventPumpの実装は後続のADR/レビューで再確認済みであり、R22/R23/R24を現行未着手扱いしない。一方、文書に列挙されたR25〜R30は当時の別作業であり、現行のAPR-02/RES台帳へ対応づける。
+
+### Pass 3: adversarial / false-positive / acceptance boundary
+- 旧レビューに記載されたCI run、main SHA、PR merge SHA、Windows端末結果、Linux benchmarkは各文書の時点と条件に限定。現在のreview branchやbaseline `8e9ba8e` のCI成功・実機合格の証拠には使わない。
+- 旧文書のP0/P1は、当時の実機FAILに根ざす項目と、静的コード疑義、計測待ち、将来設計提案が混在する。現行コードで修正済みの項目をopen issueへ戻さず、実機FAILの再試験未了をコード欠陥の断定へ変換しない。
+- 旧文書の「全コード」「全域」等の題名・表現は、本文の明示的なレビュー限界に従って解釈する。tree inventoryや機能横断の重点レビューは、全947 tracked blobsの全行3-pass確認を意味しない。生成物・ライセンス・画像・バイナリの存在棚卸しも、内容の全行レビューとは別。
+- R22〜R30のチェックリストで `[x]` となっている項目は当時のレビュー/実装者記録であり、本Batchでテストを再実行した結果ではない。実機・電源断・長時間負荷・実配布DLL ABI・clean VM・NVDA等は今回も実施していない。
+- `check-asr-bundle` symlink拒否、docs heading anchor check、launch file queue bound、Markdown escaping、variant name軽量化、capture worker上限は現行コードの該当実装を確認。既存のRES/acceptanceにない新規P0/P1/P2/P3は確認しなかった。
+
+### Batch 83 判定
+| 文書/領域 | 判定 | 残作業 |
+|---|---|---|
+| five-stage review 2026-12-19 | 318行3-pass | 旧REV5は履歴。実機・音響受入は現行acceptance ledgerで管理 |
+| five-stage post-PR109 | 244行3-pass | 録音/復旧/loopback/配布の旧FAILは対象SHAを固定して再試験 |
+| full-code five-stage review | 538行3-pass | 旧R1〜R5は後続状態を正本へ照合。全path coverage証跡には数えない |
+| GPT three-pass product review | 257行3-pass | 旧GPT-REVは後続RESへ統合。stress/RSS/Windows実測は別途 |
+| R22〜R24修正記録 | 72行3-pass | R25〜R30の現行台帳対応と残るfault injection/実機項目を継続 |
+| 実装照合 | 11ファイルの関連箇所 | 関連箇所の静的照合のみ。全行3-pass coverageとはしない |
+| 新規指摘 | なし | 既存RES/acceptance項目を維持 |
+| 新規P0/P1/P2/P3 | なし | 旧レビューの歴史的指摘を重複起票しない |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97ファイル（Markdown 80、その他17）。
+- Batch83で上記5文書をファイル単位で3-pass確認。前回までの66件に加算し、**docs確認済み71/97、残り26ファイル**。既存ADR等の過去Batch重複を除く最終path-level機械照合は継続。
+- 2026-12-19の過去レビュー文書が参照する654/731/734件のtree inventoryは各時点の履歴値。現行baselineの947 blobsと混同しない。
+- design/6件のうち本文3件のレビュー記録は既存Batchで確認済み。Pen 2資産の全画面/全レイヤー・視覚内容・参照asset・出典検査、assets/.gitkeepの台帳処理は未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、`.github`、locales、rootのsource/test/config/fixture/generated/binaryについて、過去の機能別レビューと各pathを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは未レビューの残りMarkdown/非Markdown docsを続け、並行してsource/test/configのpath-level coverage mappingを進める。
+
+**結論:** Batch83の5文書（計1,429行）を3-pass静的レビュー。旧指摘は現行コード/後続RESへ照合し、新規P0/P1/P2/P3なし。コード変更なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
