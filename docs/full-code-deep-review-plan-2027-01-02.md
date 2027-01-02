@@ -2020,3 +2020,62 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Memory/performance | bounded FLAC workers/PCM task buffers/JSON limitsを確認 | multichannel export peak RSS |
 
 **結論:** VDoc schema/conversion・history/recovery metadata・audio encodingの16ファイルについて、schema/read/write invariant、encoding/memory/history durability、malformed/format/counterexampleの3passを実施。新規P2はRES-P2-012/013、P3はRES-P3-035。テスト/benchmark未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ28: Batch engine worker・EditJournal durable writer/scan/recovery（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下2ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/batch.rs（577行）
+- crates/app-core/src/edit_journal.rs（1530行）
+
+関連するActor batch scheduling/worker join, batch::JobDb/publish/recover, ProjectState edit journal cadence/save cleanup, vdoc save/open/history, project lock/recovery marker, child process kill testと照合。test codeの全crash points/multiprocess casesを静的確認、実行なし。
+
+### 1回目: batch worker contract・edit journal generation pair
+- Batch Governorはrealtime/recognizer backlogでFull/Reduced/Waitingをhysteresis制御。EngineCacheはconfig一致時だけrecognizerをreuseし、routeをJob channelへ付け替え、new_session成功時だけkeep。失敗/停止/次Jobなし/設定変更はcancel+drop。
+- Batch runはPublishing stateならresume_publishし、Lostだけstartして再認識。InputIdentity check→full SHA256→AudioTrack open→dedicated Core→recognition→VDoc staging save→batch::publish。input変更/消失はNeedsInput。
+- feederは1秒chunk、governorでrealtime pace、stop poll 100ms、Final deliveryをCoreへ適用してfinish_job後にsave/publish。進捗は1秒周期でDB/UIへ。
+- EditJournalWriteはsnapshot + metadata + ticket。writeはglobal WRITE_LOCK、Published floor、primary/backup two-file pair、snapshot SHA256、atomic metadata replace、parent sync、reopen verifyの順。古いticketはnewer publish/remove後にno-op。
+- primaryがvalidならbackup snapshot/metaを個別atomic copyし、primary snapshotをVDoc save、metaに新snapshot hashを書き、atomic replace。どのcrash pointでもprimary/backupの少なくとも1組を完全に残す構造。
+- removeはbackup metadata→backup snapshot→primary metadata→primary snapshotの順で削除し、remove ticket floorを先に上げる。古いwriterが削除後にjournalを復活させない。
+- scanはprimary/backup pairをinspectし、primary不整合時のみbackupを採用。version/hash/VDoc openを確認し、壊れたrecordは理由付きで一覧へ出し自動削除しない。active writerのhost/PIDはskip。
+- このpassで新規P0/P1 durable pair破損は確定しなかった。
+
+### 2回目: concurrency・I/O/memory・recovery metadata trust
+- WRITE_LOCKはwrite/remove/sweepを同一processで直列化。Published floorはticket orderingを守り、late old writerがnew generation/remove後に復活しない。Atomic tempはsame directory + create_new、copyはsync_all + atomic replace + parent sync。
+- **RES-P2-014**: inspect_pairはmetadata JSONをparseしてsnapshot SHAを照合するが、meta.project_idと開いたsnapshotのopened.meta.project_id、meta.base_revisionとopened.history.currentの一致を検証しない。restore_modeはmeta.project_id/base_revisionとoriginal VDocを比較してOverOriginalを選ぶ一方、apply_edit_recoveryはrecovered snapshotのproject_idを再照合せずcurrent Core documentを置換する。metadata sidecarだけを改変/破損させ、別project ID/base revisionを現在のoriginalへ合わせると、別project snapshotをOverOriginalとして既存projectへ適用し得る。metadataとsnapshotのidentity binding検証をinspect_pairで必須化する必要。P2登録。
+- **RES-P2-015**: inspect_pairはmeta_pathをstd::fs::readでサイズ上限なしに全量読み込む。startup scanは全.vdoc sidecarに対してこれを実行し、巨大/壊れたJSON sidecarでunbounded allocation/OOMの可能性。metadata DTOは小さく、1MiB程度のhard cap + File::take(limit+1)で実読込を制限すべき。P2登録。
+- Published(Vec<(PathBuf,ticket)>)はpathごとのfloorをremove後も保持し、project/run pathが増えるたびentryが増加。long-running processでunbounded VecとO(N) lookup/raise。**RES-P3-036** としてcleanup/bounded map確認候補。
+- scan_untilはread_dir entriesをpathへ変換し.vdoc extensionで絞るがsymlink_metadata no-follow checkなし。inspect_pair/openはsymlinkをfollowしてread-onlyで開く。journal recoveryはuser-selected action後もoriginal fileは保存前に上書きしないが、local app data内symlinkはuntrusted read targetになる。P3 candidate。
+- write holds global WRITE_LOCK while vdoc save/hash/copy, serializing every edit journal in one process. Actor has one Core writer, but other Core instances in same process/tests could block. no current parallel project writer in product.
+- temp_owner_pid uses process_alive(pid)==Some(false) only; unknown/reused/live temp remains. safe fail-closed. startup scan tests SLO 220 entries/1s and cancellation.
+- Batch recognize calls feeder.join without timeout; duplicate with Actor-level RES-P3-017 and no new ID. save_and_publish relies on JobDb.begin_publish state check, so a job cancelled before publish cannot transition from Cancelled to Publishing. Cancellation during final save may still finish save/staging but publish transition rejects; no wrong output publication.
+- memory: journal snapshot SHA reads 64KiB; VDoc snapshot write has own size caps; sidecar read is the only unbounded allocation.
+
+### 3回目: stale metadata・partial pair・crash/kill counterexample
+- metadata project_id/base_revision are generated from Core project state and should match snapshot/history. Current inspect_pair validates snapshot_sha256 only. Because metadata itself has no hash/signature and is independently mutable, a valid JSON edit can misroute restore_mode. P2-014 maintained.
+- EditJournalMeta.snapshot_sha256 is optional for legacy journals; legacy pair has no cryptographic snapshot/metadata binding. Current new writes always set hash. For legacy, project_id/base_revision cross-check remains necessary.
+- sidecar read cap is absent in both primary and backup inspect. A huge .json file can be loaded during startup scan. P2-015 maintained.
+- crash tests enumerate all fault points from probe and kill child OS process; recovery process reclaims lock, verifies primary or backup complete generation, writes next generation, releases lock. Tests also cover first generation incomplete, primary/meta mismatch, concurrent writers, cleanup failure, stale writer cannot resurrect, 200 journals/1s/cancel.
+- remove failure can leave a broken primary snapshot after metadata removed and backup already removed; removal is called only after recovered project is durably saved, so source journal is no longer needed. A malformed leftover is shown with reason and not auto-applied.
+- Edit recovery apply preserves source snapshot/meta until subsequent project save cleanup. restore_mode opens original only if project ID and base revision match metadata; otherwise AsNew. Without snapshot identity check, RES-P2-014 remains.
+- Batch engine route is set None before cache release/new_session, so old callback delivery after route swap is dropped. new_session separates timeline. Batch feeder join unbounded but Actor has shared shutdown deadline and can detach job thread for startup recover.
+- 3回目の反証で新規P1なし。RES-P2-014/015、RES-P3-036を登録。
+
+### 追加指摘
+- **RES-P2-014**: crates/app-core/src/edit_journal.rs::inspect_pair / restore_mode / Core::apply_edit_recovery。metadata project_id/base_revision not cross-checked against opened snapshot project_id/history.current; altered sidecar can make unrelated snapshot eligible for OverOriginal restore. Validate pair identity before listing/applying.
+- **RES-P2-015**: crates/app-core/src/edit_journal.rs::inspect_pair. std::fs::read(meta_path) unbounded at startup for every recovery item. Hard file-size limit and bounded read required.
+- **RES-P3-036**: crates/app-core/src/edit_journal.rs::Published. Path→ticket floor Vec never pruned after journal removal/project close; unbounded memory and O(N) floor lookup.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Batch worker | engine cache/governor/feed/save/publish/resume stateを確認 | native cancel/join hang (RES-P3-017) |
+| Engine cache | route detach/new_session/release/dropを確認 | factory failure/late callback stress |
+| Edit journal pair | primary/backup snapshot/meta/hash/atomic renameを確認 | sidecar size cap・identity cross-check |
+| Writer ordering | ticket/floor/global lock/remove anti-resurrectionを確認 | Published floor pruning |
+| Startup scan | active writer skip/backup fallback/cancel/220 item SLOを確認 | symlink no-follow check |
+| Recovery apply | original vs AsNew/linked audio/source retentionを確認 | malformed metadata pair regression |
+| Crash consistency | fault point/OS kill/restart/multiprocess testsを静的確認 | tests実行・Windows/macOS実機 |
+
+**結論:** Batch engine worker・EditJournal durable writer/scan/recoveryの2ファイルについて、worker/generation contract、concurrency/I/O/metadata trust、stale/crash/partial pair反証の3passを実施。新規P2はRES-P2-014/015、P3はRES-P3-036。テスト/kill matrix未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
