@@ -6469,3 +6469,70 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - コード修正、テスト実行、CI実行、mainマージは行っていない。
 
 **結論:** Batch98は5ファイル・1,198行を3-pass静的レビュー。RES-P3-109を新規記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 99: 終了フロー・メディア取り込み判定・Partial表示バッファの3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+- apps/desktop/src/app/closeFlow.ts（173行、blob ad08fd5131b977aa6563262f8b2361d5e947bcfa）
+- apps/desktop/src/app/closeFlow.test.ts（297行、blob 04a8c28e7d1f9414ad8a047c42bcc7ccd0345703）
+- apps/desktop/src/app/importFlow.ts（67行、blob 32fa751739cca88fa2f8d6a67cb78e405e16a609）
+- apps/desktop/src/app/importFlow.test.ts（51行、blob 1e120cc22d5c842d21bb0ef84dec2e495362898f）
+- apps/desktop/src/app/partialDisplay.ts（53行、blob 3284341f0fa7147880f830f8ea23729b4ed0b1cd）
+- apps/desktop/src/app/partialDisplay.test.ts（41行、blob f27dd5fdc1f4d95a9eb808f86e15eb995e5a9f46）
+- 合計6ファイル・682行。各ファイル本文とblob SHAをbaselineから取得。useDocumentSession.ts（427行、blob a185b2564706998040c5dad5c6d7c96c40045113）、AppShell.tsx（1,043行、blob 56b4379fe46cf7446a00428fe4e8021a80e528e6）、CoreEvent生成/契約、ui-state-contractは統合境界の参照のみであり、Batch99の対象ファイル数には含めない。
+
+### Pass 1: API契約・状態遷移・データフロー
+- closeFlow.saveThenClose: 録音中ならStopRecordingを要求し、recording非activeまで待つ。最後の認識（running/cancellingかつjobIdなし）とsave.state=savingの終了を最大FINISH_LIMIT_MS待ち、Saveを実行。Save rejected/SaveLocationRequired、save failed、保存後に再認識が再開した場合の再保存を追跡。
+- closeRequestHandler: commitDraftsをCOMMIT_LIMIT_MSまで待ち、拒否/例外/timeoutなら初回は終了を止めて警告。2回目は未確定入力を失う可能性を明示してblockers確認へ進む。timeout後の未完了promiseをlateに保持し、完了まで次のcommitを開始しない。inFlightで同時close requestを集約。
+- closeFlow.test: StopRecording→最後のASR→Save、保存中/失敗/保存先キャンセル、再認識再開、timeout、commit拒否/例外、同時close、late promise完了と再要求を確認。
+- importFlow.canImportはsupported/environmentDependentのみ許可。VERDICT_LABELはverdict全値のRecord。suggestedProjectNameは最終dotで拡張子を置換。sourceFolder/joinPathはslash/backslashの簡易処理。resolveImportFolderは元ファイル親フォルダまたはtempDirを選択。formatBytesは1024単位でB〜TB表示。
+- importFlow.testはverdict全種、null、通常のWindows path、slash path、拡張子なし/先頭dot、通常byte表示を確認。
+- PartialDisplayBuffer: pending Partialを保持し、同一jobId内の古いgenerationを破棄。clear(jobId)はpendingが同じjobのときだけpendingをnull化し、clearedJobIdを記録。markScheduledはrAF予約の重複を抑止、takeForPaintでflush flagを解除し、clear markerがあればnullを返す。
+- useDocumentSession統合ではPartialUpdatedをpush、PartialClearedをclearし、どちらも同一schedulePartial経路でrequestAnimationFrameを1つ予約。flushPartialはtakeForPaintの結果をReact stateへ反映。cleanupは購読解除とrAF cancel。
+- CoreEvent生成契約にはイベント配送順保証の記述がある。ui-state-contract v0.43では一部チャンネルFinal後も他チャンネルpartialが残る場合PartialClearedではなくPartialUpdatedが届くと規定。v0.60ではlivePartials無効化時にPartialClearedを送る契約。
+
+### Pass 2: 並行性・異常系・リソース・境界値
+- closeFlow: StopRecording rejectedは終了を中断するが、accepted後のrecording inactive待機にはこの関数内のtimeoutがない。FINISH_LIMIT_MSは最後のASR待ちに限られ、録音停止待ち/Save command/保存完了待ちには適用されない。保存の完了を確認せず閉じる危険を避ける設計とのトレードオフであり、waitForが永久に解決しない異常状態ではclose操作が停止する。状態配信停止時の回復契約はuseDocumentSession/AppShell側のstatus resyncを含む統合テストが必要。新規findingにはしない。
+- saveThenCloseのfinish timerは一度expiredになった後も再認識を待たずにSaveするが、Saveそのものとsave.state遷移の確認は待つ。これは「残りの認識を待ち続けず、現在までの結果を保存して閉じる」仕様と整合。保存完了まで無期限待機することを認識timeoutの漏れとして誤検出しない。
+- closeRequestHandlerのlateはtimeout後もworkの完了を監視し、finallyでlateを解除。拒否(false)で終わった場合も次のclose requestで再commitし、timeout後に遅れて成功しても自動closeしない。2回目の確認でのみ未確定テキスト喪失を許容するため、遅延完了が勝手に画面を閉じる競合は見当たらない。
+- ただしdeps.commitDrafts自体が同期throwするケースはcloseRequestHandler外側catchが処理し、lateには残らない。Promise rejectionはtimeout後にcatchでログ化。inFlight解除はfinallyで保証。console.errorにerror objectを渡すが、今回の経路で利用者本文を含むエラーかはcommitDrafts producer次第であり、ログprivacyの横断確認対象。
+- importFlow.sourceFolderはslash index<=0の場合にpath全体を返すためPOSIX root直下のファイル（/a.wav）では親folderが/ではなく/a.wavとなる可能性がある。Windows drive root（C:\a.wav）はslash index=2でC:を返す。今回の関数は簡易パス文字列処理で、path parserとしての完全性を約束していない。実際の利用元はAppShellであり、POSIX root pathのimport時に誤った保存先を作るかを統合確認する必要がある。既存RES-P3-068はFilePicker breadcrumb root slashであり別箇所。ここはimport path helperのテスト不足として記録し、実利用での誤動作が未立証のため新規findingにはしない。
+- suggestedProjectNameはfileNameが空ならuntitledへfallbackするが、fileNameが"."の場合はstem空でuntitled。複数dot/hidden fileでは最後のdotを拡張子区切りと扱うため、".hidden"は".hidden.vdoc"、"archive.tar.gz"は"archive.tar.vdoc"。UIの意図するファイル名ルールとしてテストを追加すべき。path traversalはこの関数の入力がbasenameである前提であり、関数単体ではbasename制約なし。AppShell側fileNameOfがbasenameを渡す。
+- formatBytesは負数を"-1 B"、NaNを"NaN B"、Infinityを"Infinity TB"として表示し、巨大有限値でもTBに留める。AudioInspectionView.sizeBytesの契約上の値域/producer validationに依存。実際のUI値はCore inspectionから供給されるため、今回の関数だけで危険な割当やクラッシュは起きない。境界値テスト不足として記録。
+- PartialDisplayBuffer.clear(jobId)はpendingが別jobならpendingを保持する一方、clearedJobIdは常にjobIdへ更新する。したがって別jobのpendingがある状態でclear(oldJobId)を受けてtakeForPaintするとnullを返し、別jobのpendingを一度のpaintから落とす構造。ただし現行UI-state契約はイベント配送順を保証し、部分結果表示が一つの現在jobに束ねられる設計。並行する別jobのPartialUpdated/PartialClearedが同一bufferへ交差する実行があるかはCore job schedulingの全域確認が必要で、今回の証拠だけで実害を断定しない。異なるjobIdのpending保持/clear交差テストが存在しないためテストギャップとして残す。
+- PartialDisplayBuffer.pushはpush時にclearedJobIdを無条件null化する。clear(jobId)後に同jobの遅延PartialUpdatedが届けば表示が再出現し得るが、CoreEventの順序保証とCore側generation検査/terminal clearの発行順が前提。transportの順序保証を無視して「遅延イベント」バグと誤判定しない。generation比較は同じjobId内のみで、job切替時のgeneration再利用を許す設計。
+- PartialDisplayBufferはpendingをtake後も保持する。次のrAFが予約されていない限り同じPartialがReact stateに再設定されない。clear markerは一度消費される。pendingの参照を複製しないため、buffer自体のメモリ量は最新Partial一つに制限される。PartialView.text/othersのサイズ上限はCore契約に依存し、今回のbufferはcopy/concatしない。
+- P0/P1/P2の新規指摘なし。新規P3なし。テストギャップを記録。
+
+### Pass 3: cross-file / adversarial / false-positive / regression
+- closeFlow AppShell接続ではcommitDraftsRefを通じ編集画面のdraft commitを呼び、終了要求時にcommit拒否なら閉じない。closeFlow.testの同時要求/timeoutケースはlate promiseの自動close防止を確認。saveThenCloseは別の「保存して終了」経路であり、CloseGuardの単純close requestと混同しない。
+- saveThenCloseはrecordingActiveがtrueならStopRecordingを送信し、stateがstoppingなら重複送信しない。recording stateがidle/errorの場合は停止commandを出さない。asr.jobIdがある全体ASRはresumableとしてfinish待ち対象から除外。jobIdなしのrunning/cancellingのみ待機する。
+- saveFailedSince(before)で今回の保存に起因する失敗を見分ける。save.stateがsavedなら成功。before statusがnullのときの失敗比較やstatus resync遅延はtrimSave.tsとStatusView revision contractに依存し、今回対象外の境界として残す。
+- closeRequestHandlerの拒否後2回目は、commit失敗/timeoutならreasons先頭に入力喪失警告を追加し、blockersが空ならclose、あればconfirmへ渡す。committed=trueならrefused=falseに戻し、通常blockersだけを確認。commit後のblockers取得は最新関数を呼ぶため、古いReact closureを固定しない。
+- importFlow.canImportはinspection=nullを拒否し、environmentDependentは「このPCでデコード可能」なら許可するコメントと整合。AudioInspectionViewのpath/fileName/format/sizeの整合性検証はこのhelperでは行わず、Core inspection producerの責務。path joiningはURL/path canonicalizationではなく、Windows/Unixの表示・既定保存先用文字列合成。
+- importFlow testはroot path、UNC、mixed separator、empty path、"."、複数dot、負/NaN/Infinity bytes、TB上限をカバーしない。関数の契約と利用元を確認し、単独でP2/P3実害を確定できないため追加findingなし。
+- PartialDisplayBuffer testsはgeneration上書きと200件pushの最新値保持のみ。clear(jobId)の同job/別job、clear後push、job切替、markScheduled/takeForPaintの予約解除/再予約を確認しない。useDocumentSessionはイベント順保証に依存するため、CoreEvent順序保証の破れを前提にした誤検出はしない。job切替・clear交差のproperty testを推奨。
+- CoreEvent generated contractのコメントはdelivery order guaranteed。Core contract event.rsとrecognition.rsがPartialClearedを生成し、ui-state-contractが同時チャンネルpartialの継続動作を明記。今回のbuffer内の別job交差は、複数jobが同時にPartialを出せる場合に限って実害化するため、scheduler側の同時partial保証を確認してからfinding化する。
+- Batch96 RES-P3-108（draft projection timeout/retry）は別経路でありcloseFlowのcommit timeoutとは重複しない。既存RES-P1-001のreservation draft commit failureもcloseFlowの正常系で解消されたと断定しない。予約経路のcommitDraftsは別関数であり、失敗伝播を継続監査する。
+- 3-passで新規P0/P1/P2/P3なし。テストギャップ: import path root/basename/boundary、PartialDisplayBuffer clear/job interleaving、saveThenClose waitFor never-settles/timeout semantics。
+
+### Batch 99 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| closeFlow.ts | 3-pass | close/save/late promise lifecycle |
+| closeFlow.test.ts | 3-pass | timeout/concurrency/retry tests |
+| importFlow.ts | 3-pass | verdict/path/name/size helpers |
+| importFlow.test.ts | 3-pass | normal cases; path/boundary gaps |
+| partialDisplay.ts | 3-pass | job/generation/clear/rAF buffer |
+| partialDisplay.test.ts | 3-pass | generation only; clear interleaving gap |
+| 新規P0/P1/P2/P3 | なし | 未証明の並行job仮説はfinding化せず |
+| 実行検証 | 未実施 | Vitest/typecheck/build/Core event integration/real file paths |
+
+### 残り4回のcoverage計画
+- Batch99完了時点で残り3回（Batch100〜102）。baseline treeは947 blobs、tree.truncated=false。
+- 過去Batchの対象path表記揺れがあるため、全文path mention 188件などの単純な文字列出現はcoverageに使用しない。明示対象節の正規化済み台帳は未完成であり、現時点の厳密な累積review済みpath数は未確定。
+- Batch100〜102は大きな未レビュー機能群を優先し、各pathのPass1/2/3証跡とblob SHAを記録する。全947を4回で完了できる根拠はまだないため、最終回で未検査が残る場合は完了を偽らず、正確な残存領域を報告する。
+- コード修正、テスト実行、CI実行、mainマージは行っていない。
+
+**結論:** Batch99は6ファイル・682行を3-pass静的レビュー。新規findingなし。テストギャップを記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
