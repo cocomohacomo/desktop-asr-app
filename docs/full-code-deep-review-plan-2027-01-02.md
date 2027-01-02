@@ -5149,3 +5149,57 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは故障注入/受入・残りdocsの種類別レビューと、未照合のソース/設定/fixture/生成物のファイル単位coverage mappingを進める。
 
 **結論:** 性能計画・性能測定記録・実装ロードマップ・実装コード計画・配布計画の5文書を3-passで静的レビューし、数値の測定条件、SLOの未測定項目、P0-01未完了、配布実機依存を区別した。新規P0/P1/P2なし。新規P3は **RES-P3-093**（P5-01のEsc取消が現行のEscでは破棄しない仕様と矛盾）、**RES-P3-094**（Offline engineの保持/破棄条件が§5.1と§12.7・現行EngineCacheで不一致）。コード修正なし。テスト/CI/実機は未実施。mainへのマージなし。
+
+## Batch 75: 故障注入・受入台帳・実機検証手順・デザイン引継ぎの3-passレビュー（2027-01-02）
+
+### 対象と方法
+- docs/acceptance-ledger.md（211行）、docs/fault-point-ledger.md、docs/recording-fault-injection.md、docs/product-acceptance-2026-12-19.md、docs/p0-07-windows-acceptance-procedure.md、docs/ed-01-05-device-acceptance-plan.md、docs/ux-update-device-test-items.mdを確認。
+- 設計引継ぎ資料としてdesign/README.md、design/component-handoff.md、design/implementation-baseline.mdを確認。Penファイル2件の全レイヤー・全画面の視覚レビューは未実施。
+- 関連コードとしてcrates/app-core/src/fault.rs、child_process.rs、recovery.rs、db_backup.rs、crates/app-core/tests/shutdown_lifecycle.rs、crates/audio/src/journal.rsを照合。
+- Pass 1: 故障注入の種類・注入点・期待不変条件・回帰試験の対応を確認。
+- Pass 2: 受入台帳の状態語、試験SHA、Release artifact、CIと実機の区別、再試験条件、P0/P1の出荷ゲートを照合。
+- Pass 3: panic/crash/killの意味、子プロセス試験の実際のOS終了、実機で残る境界、設計の正本と現行UI/仕様との矛盾を反証確認。
+
+### Pass 1: 故障注入と永続化・終了処理
+- fault-point-ledger.mdのedit journal、DB backup/restore/prune、claim、recording marker、emergency part、PCM journalの注入点とテスト名をfault.rs / child_process.rs / db_backup.rs / recovery.rs / audio::JournalWriterに照合。
+- I/O failureはarm / fail_from、panicはarm_crash、OS killは子プロセスを注入点で停止させてChild::killする3種類に分かれる。DB backupのrestore/create/prune、edit journal、recording marker/emergency mergeでは子プロセスkill試験が実装されている。
+- PCM journalはaudio::Storage差替えによるwrite/partial write/sync/truncateの組合せ行列を持つ。録音途中の実音源スレッドを子プロセスkillで止める試験がない理由も資料に明記されており、物理電源断や実媒体故障の保証とは分離されている。
+- Shutdown lifecycleはsource panic、stop直後shutdown、二重stop、read待ち中shutdown、subscriber panicを統合試験する。Actor Stopと実OS disk-fullを同時に発生させる統合試験は未実施と明記されている。
+- **RES-P2-036**: fault::arm_crashはassert!によるpanicを発生させ、テスト側はcatch_unwindで捕捉している。Rustの通常のunwindではpanic時にスタック巻き戻しが行われ、ローカル値のDrop/destructorが実行される。Cargo.tomlにpanic = "abort"のtest profile指定はない。したがってarm_crashは「後始末を一切走らせないプロセス強制終了」ではなく、Dropが走るpanic経路である。fault-point-ledger.mdのcrash説明とfault.rsのコメントが「後始末は走らない」と断定しており、panicテストをOS crash/kill相当と誤認する可能性がある。child_process::Child::killによる別プロセス試験は存在するが、arm_crashを使う全注入点がkill試験で覆われているわけではない。panicを「unwindする例外経路」と定義し直し、OS kill相当の保証は子プロセスkill試験に限定する。必要ならDrop実行の確認テストと、kill試験の点別coverage表を追加する。証拠: crates/app-core/src/fault.rs::hit/arm_crash、Cargo.toml profile設定、crates/app-core/src/recovery.rsのcatch_unwind、crates/app-core/src/db_backup.rsのcatch_unwind、crates/app-core/src/child_process.rs::Child::kill。確度 confirmed。優先度P2。
+- 新規P0/P1は確認しなかった。P2-036は永続化障害試験の意味づけ・保証範囲に関するテスト信頼性の問題で、実装の本番経路が直接panicするという指摘ではない。
+
+### Pass 2: 受入台帳と実機試験の証跡
+- acceptance-ledger.mdの状態語、PASSに必要な試験SHA/artifact SHA-256、FAIL是正後の再試験ルール、CIと実機の分離、P0/P1の出荷不可条件を確認。
+- PASS行はv7〜v27等の個別試験ビルド/Release runに結び付けられており、古いSHAのPASSを現行mainへ読み替えない規則がある。2026-12-29時点の出荷判定と2026-12-22 CI baselineが日付付き履歴として記録されている。今回の基点8e9ba8eのCI/実機PASSを意味しないため、古い結果を新しいSHAのPASSへ転用しない。
+- NOT RUN/BLOCKED/既知の制約として残る項目（USB/物理disk-full、Windows 11、WebView2なし、SmartScreen、USB抜差し/スリープ、IME、複数画面/DPI、共有先切断、実機の電源断等）は台帳で区別されている。P0-07手順も試験SHA・artifact SHA-256・OS build・storage type・証跡を要求し、未実施をPASSにしない。
+- ED-01〜05は実IME、composition中Final、Undo/Redo、stale revision、Chunk境界を対象とし、UI/Core双方のsnapshot比較と反復条件を定義している。自動CIを実IME/実画面の代用としない点は妥当。
+- product-acceptance-2026-12-19.mdは2026-12-19時点の歴史的判定文書であり、後続の正本acceptance-ledger.mdが単一台帳と宣言している。歴史資料の「コードと自動試験の面では合格水準」を現時点の出荷PASSとして扱わない。
+- 受入計画はAT-001〜025を合格条件として列挙する一方、個々の実機証跡はacceptance-ledger側に分けられている。資料上の役割分担は明示されており、IDの違いだけで重複・欠落とは判定しない。
+- 新規P0/P1/P2はなし（P2-036を除く）。今回、Release成果物の実機試験や物理障害注入は実行していない。
+
+### Pass 3: デザイン資料・矛盾・反証
+- design/README.mdとdesign/component-handoff.mdは、Penファイルの状態見本と現行基本仕様/UI契約の役割を分けている。過去のペイン配置・CodeMirror記載等は旧設計/過去記録として注記されている部分がある。CodeMirror 6採用記述は既存RES-P3-090に統合し、重複起票しない。
+- design/implementation-baseline.mdの旧リポジトリ構成・CodeMirror 6記載は現在の実装と合わないが、デザイン作業時点の参照メモとして明示されている。RES-P3-090の既存対象であり、新規指摘にしない。
+- design/README.mdのSTEP 3/9等にあるEnter/Escの古い見本は、現行基本仕様v3.14の後発決定と食い違う。ロードマップ側はBatch74 RES-P3-093で記録済み。デザイン見本の実際の操作意味・状態名をPen内部まで確認していないため、別指摘を追加せず視覚/レイヤー単位の未検査として残す。
+- recording-fault-injection.mdは自動注入と実機検証を区別し、電源断・揮発キャッシュ耐久性を保証しないと明記している。P0-07手順の実機ケースと整合する。
+- 反証: arm_crashの影響を過大評価しない。OS killの別試験はDB backup、edit journal、recording marker/emergency mergeに存在する。問題はpanic試験をkill同等と誤解する説明、およびkill coverageの明示不足であり、全ての永続化試験が無効という意味ではない。
+- 反証: acceptance-ledger.mdの古い試験日/対象SHAは証跡の欠落ではなく、個別SHAに紐付く歴史的PASSである。基点SHAへの転用禁止規則が明記されているため、stale PASSを現行PASSとする誤りはない。
+
+### Batch 75 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Fault injection map | 注入点・方式・不変条件・試験を照合 | panic/unwindとOS killの説明を正確化、kill coverageの点別明示（P2-036） |
+| PCM / recording durability | Storage failure matrix・shutdown lifecycle・実機境界を照合 | 実音源途中kill、物理disk-full/USB切断/電源断は実機未実施 |
+| DB backup / edit journal / marker | child process kill経路と再起動回復を確認 | 実OS/FSごとの実機試験 |
+| Acceptance ledger | PASSのSHA/artifact紐付け・BLOCKED/NOT RUN・release gateを確認 | 現行候補SHAのReleaseで残る実機ケースを再試験 |
+| IME/edit acceptance | ED-01〜05の手順と状態比較を確認 | Microsoft IME/Google IME実機反復は未実施 |
+| Design handoff | README/component-handoff/implementation-baselineを静的確認 | .pen 2資産の全画面・全レイヤー検査は未完了 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree 8e9ba8e...: 947 tracked blobs、tree truncated=false。docs/97件、design/6件。
+- Batch75でファイル単位3-pass確認した文書: docs/acceptance-ledger.md、docs/fault-point-ledger.md、docs/recording-fault-injection.md、docs/product-acceptance-2026-12-19.md、docs/p0-07-windows-acceptance-procedure.md、docs/ed-01-05-device-acceptance-plan.md、docs/ux-update-device-test-items.mdの7件。design/README.md、design/component-handoff.md、design/implementation-baseline.mdの3件も3-pass静的確認。
+- docs確認済み26/97、**残り71文書**。designは文書3/6確認、.pen 2件とassets/.gitkeepは全内容レビュー未完了。
+- apps/desktop 442、crates 231、packages 118、tools 34、.github 6、locales 2、root等の947-path coverage ledger照合は未完。過去Batchの機能別レビューを全パスに1:1対応させる作業も残る。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りdocsのレビューを継続し、.penの構造/画面一覧/状態見本/トークンの確認を分割実施。並行して全ソース・テスト・設定・fixtureのcoverage mappingを進める。
+
+**結論:** 故障注入・受入台帳・Windows実機手順・IME受入計画・デザイン引継ぎを3-passで静的レビュー。新規P0/P1なし。新規P2は **RES-P2-036**（arm_crashはcatch_unwind可能なpanic/unwindでDropが実行されるため、OS kill相当と説明するのは誤り。panic試験と実プロセスkill試験の保証範囲を明確化すべき）。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
