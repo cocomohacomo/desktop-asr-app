@@ -660,3 +660,74 @@
 | panic/error | 取得9ファイルの主要production経路確認 | app-core全ファイルのpanic到達性台帳 |
 
 **結論:** app-core追加9ファイルに対し、契約/境界、並行性/メモリ/速度、panic/error/反証の3passを実施。新規P0〜P2確定指摘はなし。P3候補RES-P3-005/006を登録。今回テスト実行・ベンチマークは行っていない。コード修正・mainへのマージは行っていない。Rust全225件の全域レビューは継続中。
+
+
+## Stage 1 追加バッチ4: domain基礎型・Unicode編集・editing session（2027-01-02）
+
+### 対象と取得範囲
+
+固定基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` から以下の9ファイルを全体取得して確認した。
+
+- `crates/domain/src/error.rs`
+- `crates/domain/src/ids.rs`
+- `crates/domain/src/position.rs`
+- `crates/domain/src/text.rs`
+- `crates/domain/src/timeline.rs`
+- `crates/domain/src/transcript/segment.rs`
+- `crates/domain/src/trim.rs`
+- `crates/editing/src/session.rs`
+- `crates/editing/src/text_edit.rs`
+
+追加で `transcript/document.rs`、`editing/change.rs`、`editing/undo.rs`、関連editing testファイルを取得し、主要な契約と実装断片を確認したが、今回の出力で全範囲を精査できていないため完了件数には含めない。これらの大規模ファイルの全域レビューは未完了。テストは実行していない。
+
+### 1回目: 型/API契約・境界値・データ整合性
+
+- `Id16` は16byte固定、ASCII小文字英字/数字のみを受理し、typed IDは同一表現を共有する。RandomIdSourceは衝突時に最大64回再生成し、OS乱数を利用。
+- `SampleRange` は半開区間かつstart<endを型生成時に保証。contains/intersects/hullは半開区間の意味と整合。
+- `SampleRate` はNonZeroU32で0Hzを排除。sample/time変換はu128中間値を使い、通常のu64 sample位置のto_elapsedで中間積overflowは起きない。
+- ただし `SampleRate::from_elapsed` はDuration×sample rateをu128で計算後、u64へtry_fromしてexpectする。外部から非常に大きいDurationを渡すとpanicする公開APIである。**RES-P3-007**として記録。音声アプリの通常再生長では到達しにくいが、API境界としてpanicをResult/Optionへ返すか、入力上限を明記する余地がある。
+- TextPositionはSegment IDと書記素offsetで保持し、locate/locate_rangeで存在・offset・順序を検証。Segment間の順序はdocument indexで判定。
+- Segment::newは空文字、改行、書記素クラスタ結合で不安定になる配列を拒否。先頭文字のparagraph属性はSegmentMarksへ正規化。with_charsは既存marks/editedを引き継ぐ。
+- trimは音声keep範囲とのoverlapを使い、残す文字の時刻を新音声の先頭へ移動し、IDを保持。時刻なし文字は直前（先頭は次）のalignmentに従う契約。
+- Text editは入力文書を直接変更せず、新しいDocumentを返す。範囲をlocate_rangeで検証し、改行は段落境界へ変換。書記素境界の安定性はSegment::newで再検証。
+- このpassで新規P0/P1/P2確定指摘なし。
+
+### 2回目: メモリ・速度・編集セッション・Undo/Redoライフサイクル
+
+- EditSessionはbase/workingの文書を保持し、未確定編集のscopeをHashSetで管理。workingを更新する唯一のapply経路でscopeを更新する構造。scopeの差分再計算を読み取り側で繰り返さない。
+- 未確定編集中はscope外Segmentへの移動/編集を拒否し、commitはbase→working差分を最新currentへ適用する。編集中に届いたscope外のASR Finalを維持する狙いと実装が整合する。
+- Text editのinsert/delete/replaceは必要なSegmentだけArcを差し替える。SegmentReplacementsは発話ごとに処理してfinishで全体へ戻し、「すべて置換」の文書全体再indexを操作回数分繰り返さない設計。
+- trimは対象Segment/Chunkだけを再構築するが、残す文字列・alignmentをVecへ収集する。これは必要な新文書を作るための一時領域で、今回確認範囲に長時間音声全体のPCM展開はない。
+- DocumentChangeは全体snapshotでなく変更Segment block/Chunk/lineageのみ保持。apply時は順序走査を優先し、anchor順が成立しない場合にsearch fallbackへ移行する。
+- UndoHistoryは256件/概算64MiB上限を持ち、最新1件は保持する仕様。estimated_bytesはcapacityとネストしたヒープを概算するが、allocator overhead/shared Arc重複などを含まない概算値である旨が明記される。
+- 新規の確定P1/P2性能・メモリ問題なし。大規模文書benchmark、長時間編集、peak RSSは未測定。
+
+### 3回目: panic/error・競合・Unicode境界・テスト反証
+
+- DomainErrorは失敗を値として返し、ErrorKindからUI contract codeへ対応づける。未知ID/不正位置/不正範囲/書記素境界違反を区別。
+- TextPositionはoffsetがlenと等しい末尾位置を許可し、len超過を拒否。逆順rangeを拒否する。
+- Unicode操作はgrapheme cluster単位。join_stableで隣接クラスタが結合する入力を拒否し、暗黙のUnicode正規化を行わない。
+- Segment::with_paragraph_startsはstarts.containsを文字ごとに呼ぶためO(segment grapheme count × starts count)。同様の全件処理が高頻度/巨大Segmentで問題になるかは実測が必要。以前のsegment境界検索候補と同様、今回P2には昇格しない。大きなstarts配列の境界テスト/benchmarkは未実施。
+- EditSession::commitはDocumentChange::apply_toでcurrent側の変更箇所の一致を検証し、競合時はStaleRevision系エラーで失敗する設計。scope外に届いたFinalを残すテストコードを確認した。
+- Text edit testには複数Segment、段落途中、Unicode結合、500回の乱択batch replace比較が存在。Undo/session testにはstale revision、ASR Final到着、redo破棄、未確定編集のcommit/rollback、scope一致テストが存在。ただし今回はテストを実行していない。
+- `Generation::next`、`RandomIdSource` は異常上限時にpanicする実装。世代u64枯渇/64回連続ID衝突は通常利用では非現実的で、仕様上のfail-fastと判断し新規指摘にしない。
+- `text::is_boundary` はbyte_index>text.len()でassertする。引数範囲を守るAPI前提であり、呼出側が不正byte offsetを渡す経路がないかは今後の呼出元横断レビュー対象とするが、単体で欠陥とは確定しない。
+- 3回目の反証で新規P0/P1/P2確定指摘なし。RES-P3-007のみ維持。
+
+### 追加候補
+
+- `RES-P3-007`: `crates/domain/src/timeline.rs` の `SampleRate::from_elapsed`。大きなDurationと高いsample rateの組み合わせでsample countがu64を超え、expect panicとなる。極端な入力境界だが公開APIのpanic契約として確認/テストが必要。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| ID/time/position型 | 主要型と境界契約を確認 | from_elapsed極端値・API panic policy |
+| Unicode/Segment | grapheme/paragraph/marks不変条件を確認 | UAX edge corpus・巨大Segment |
+| trim | 時刻/文字/Chunk再配置の実装確認 | 全alignment組合せproperty test |
+| EditSession | base/working/scope/commitの主要経路確認 | 複数ASR更新との実機並行検証 |
+| Text editing | insert/delete/replace/batch設計とtest code確認 | テスト未実行・fuzz |
+| Undo/Redo | 差分適用・予算・競合方針の主要断片確認 | change.rs/undo.rs全域・全分岐の精査 |
+| Domain document | index/Chunk/Segment検証の主要断片確認 | document.rs全域・全生成経路の精査 |
+
+**結論:** domain/editingの基礎型・Unicode・trim・編集セッション等9ファイルについて、契約/境界、メモリ/速度/ライフサイクル、panic/error/反証の3passを実施。新規P0〜P2確定指摘なし。RES-P3-007を登録。大規模change/undo/documentファイルは部分確認に留め、完了扱いしない。テスト/benchmark未実行、コード修正・mainへのマージなし。全RustおよびFrontend/設定等の全域レビューは継続中。
