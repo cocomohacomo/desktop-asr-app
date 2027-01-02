@@ -17,7 +17,7 @@ try {
   Say "候補を上書き $(Go $New '/S')"; $d = Show '上書き後'
   $app = (Get-ChildItem app -Directory)[0].FullName; $same = (Get-FileHash "$d\desktop-asr.exe").Hash -eq (Get-FileHash "$app\desktop-asr.exe").Hash; $asr = (Get-ChildItem $d -Recurse -Filter sherpa_embed_asr.dll | Select-Object -First 1).DirectoryName
   $miss = @(Get-ChildItem "$app\asr" -Recurse -File | Where-Object { $x = $_.FullName.Replace("$app\asr", $asr); -not (Test-Path -LiteralPath $x) -or (Get-FileHash -LiteralPath $x).Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash }).Count; Say "本体が持ち運び版と同じ=$same 音声認識の違い=$miss 件"
-  $env:INSTALLED = $d; & powershell -NoProfile -ExecutionPolicy Bypass -File rc.ps1 -Run $Run -Tests 'INSTALLED' -From ready; $r = Get-Content "$Run.log" -Encoding UTF8 -Tail 4; Say "起動の試験 $r"
+  $env:INSTALLED = $d; & powershell -NoProfile -ExecutionPolicy Bypass -File rc.ps1 -Run $Run -Tests 'INSTALLED' -From c1; $r = Get-Content "$Run.log" -Encoding UTF8 -Tail 4; Say "起動の試験 $r"
   if (Get-Process desktop-asr -EA 0) { throw '試験のアプリが残っている' }
   $u = Get-ChildItem $d -Filter 'uninstall*.exe' | Select-Object -First 1; Copy-Item $u.FullName "$rc\un.exe" -Force
   Say "アンインストール $(Go "$rc\un.exe" "/S _?=$d")"; Start-Sleep 5; [void](Show '削除後'); Say "残ったもの: $(if (Test-Path $d) { (Get-ChildItem $d -Recurse -File | ForEach-Object Name) -join ' ' } else { 'なし' })"
