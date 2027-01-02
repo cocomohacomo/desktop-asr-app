@@ -6621,3 +6621,87 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - コード修正、テスト実行、CI実行、mainマージは行っていない。
 
 **結論:** Batch100は13ファイル・4,055行を3-pass静的レビュー。RES-P3-110/111を記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 101: Batch公開/復旧・編集ジャーナル・AAC/ASR FFI・Windows起動境界・契約型の3-passレビュー（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+以下15ファイル・4,608行をbaseline refから取得し、各blob SHAを固定してレビューした。計画書の既存箇所に完全path表記がない候補を優先した（ただし過去の対象節の表記揺れがあるため、過去Batchで絶対に触れていないと断定する意味ではない）。
+- crates/batch/src/publish.rs（455行、blob 88d091c8bcbaede43a3adee09e6fbb8551bad1b6）
+- crates/batch/src/staging.rs（449行、blob a3d8b84f6db7370af7eb493fec1e864ca44f2a36）
+- crates/app-core/src/actor/edit_journal.rs（751行、blob 6568c54609e5a0c816fbcc99dd17baa530e42333）
+- crates/aac-encoder/src/lib.rs（130行、blob 02bacdb4cb0577986010707710b1ad1545b8f771）
+- crates/aac-encoder/src/media_foundation.rs（301行、blob ce0261384b760134de9372a132bd560c65d67ace）
+- crates/asr-adapter/src/engine.rs（472行、blob b0aa6c0a336275ba4f53e61ce07efcf81bc7fa74）
+- crates/os-process/src/lib.rs（14行、blob d6514d3c62ed54e6bad5570ce5ccb2252a98d962）
+- crates/os-process/src/win.rs（130行、blob caad421f4b8d0882407882f396e7f04ee32f3d09）
+- crates/startup-splash/src/lib.rs（107行、blob 95ba49a62baccfcc7cfff1c025f3a876fe68c504）
+- crates/startup-splash/src/win.rs（330行、blob 877eaebb233e5d89956561eba87e6ee09037a6a6）
+- crates/contract/src/common.rs（46行、blob 1cac9e70d03c7a617ce91e8c61a018a89fde99ea）
+- crates/contract/src/document.rs（301行、blob ea61d81ea7b8cd3f54a3acd0f5c8c1976b32f8c0）
+- crates/contract/src/event.rs（968行、blob 7d771b0dad6bc861cee09de2795dde74c6c2c965）
+- crates/contract/src/wire.rs（61行、blob b9dc198bb680291edad67126a6ec83312ff1fb37）
+- crates/contract/src/lib.rs（93行、blob 8e6a454445dce4d82966ff549e462cfe96de536b）
+
+### Pass 1: 責務・制御フロー・不変条件
+- publish.rs: stagingの所有権stamp確認→VDoc open検証→SHA-256/size取得→公開予定をDBへ永続化→非上書きlink/rename/copy→親directory sync→staging片付け→DB completeの順序を確認。AlreadyExistsのみ番号繰り上げ。SyncDurability unavailableはUnconfirmedとしてstagingとDB記録を保持。Fault points AfterRecord/AfterLink/SyncFails/AfterSync/AfterUnstageを追跡。
+- staging.rs: staging所有権をstampまたは公開先と同一file identityで判定。symlink_metadataでsymlink自体を扱い、専用workspaceへ移動後に再検査し、所有権を確認できるファイルだけ削除。置換・同一内容の別ファイル・途中停止・再実行・symlink・権限不可をテストで確認。
+- edit_journal.rs: periodic writerをactorが一つだけ保持。writerのJoinHandleとwriting_path/keyを記録し、失敗時はjournal path単位でexponential backoff。shutdownは共通deadlineまでjoinし、timeout時はwriting/ownershipを保持。終了時に最後のsnapshotをdurableになるまで同期retryし、unfinished saveではheld project lockからvdoc_pathを補完。復旧後は保存が成功したときにapplied journalを削除。
+- aac-encoder: Windows以外はunavailable stub。入力レート44.1/48kHz、1/2chを検証し、interleaved frame境界を検証。f32→PCM16変換はNaNを0、±Inf/範囲外をclamp。ブロック上限65,536 frame。
+- media_foundation.rs: COM MTA init→MFStartup→SinkWriter構築→PCM input/AAC output media type→BeginWriting→block単位sample timestamp/duration→Finalize→COM/MF shutdownを追跡。write失敗後はwriterを再利用せずfinishも拒否。writer fieldがSessionより先にdropされる宣言順を確認。
+- asr-adapter/engine.rs: raw engineとcallback contextの所有関係、callback event copy、panic境界、create readiness、destroy時のcallback停止、PCM push/flush/drain/reset/new_session、runtime option、JSON/string buffer、voiceprint import/exportを追跡。Engineはraw pointerを持ちSendでなく、LiveEngine側で直列化する設計。
+- os-process: OpenProcess後にGetProcessIdでPID完全一致を検証し、PID切り捨て/別プロセス誤認を防止。WaitForSingleObjectで終了済みhandleを非稼働扱い。FILETIME→.NET ticksのepoch加算をchecked_add。
+- startup-splash: showはbest-effort thread spawn、Dropはatomic done flag。Windows threadがwindow class/register/create/place/show/timer/message loop/paint/destroyを一貫して所有。WM_TIMERでdone/limitを検査。
+- contract: SamplePos/u64をJS safe integer制約付きserdeで送受信。DocumentViewはchunks時間順、segments本文順、DocumentPatchはbase/doc revisionと連続block置換、CoreEventは順序保証・snapshot/patch/partial/final/status/command結果を表す。CONTRACT_VERSION 0.66.0とTypeScript export entryを確認。
+
+### Pass 2: 並行性・耐久性・境界値・異常系
+- **新規 RES-P2-037**: Batch publishが公開先を作成した後、DB completeまでの間に公開先pathnameを外部プロセスが置換できる。publish.rs::finishはlink_new成功後にsettleへ進むが、settleは親directory syncの後、公開先のfile identity/size/SHA-256を再検証せずdiscard_staging→db.completeを実行する。Unixではlink/rename/copy後に別プロセスが同じpathnameをunlink/renameで置換できる。staging側は元のstampが一致するためdiscard_stagingが削除し、DBは置換されたファイルのpathnameをCompletedとして記録し得る。結果として正しいstaging成果物を消した後、利用者の別ファイル/不正な成果物を完了出力として表示する可能性。初期のno-clobberは「作成時に既存ファイルを上書きしない」保証であり、公開完了までのpathname identity保持ではない。P2（公開成果物の完全性/完了状態誤表示）。OS race reproduction/testは未実施。修正しない。
+- **新規 RES-P3-112**: startup-splash/src/win.rs::runはSetTimerの戻り値を検査しない。SetTimerが失敗して0を返すとWM_TIMERが来ず、GetMessageWが待ち続ける。Splash::dropはdone atomicを立てるだけでthread/window messageをwakeしないため、limit経過後もsplash thread/windowが閉じない。OS timer資源枯渇など低頻度の異常系。P3。SetTimer失敗注入テストなし。修正しない。
+- publish.rsのfirst_freeはPath::existsで先行検査するが、dangling symlinkや検査後の競合はlink_newのAlreadyExistsで次番号へ進む。hard_link/rename persist_noclobber/create_newは初回の既存ファイル上書きを防ぐ。問題はその後のpathname置換を完了直前に検査しない点に限定。
+- copy_newはcreate_newで排他作成し、copy/sync失敗時はsame_file Handleで自分が作ったpathnameか確かめてから削除する。失敗時の他者ファイル削除は抑止。ただしcopy成功後〜settle完了の置換競合は上記P2-037に含む。
+- staging.rsのworkspaceはUnix 0700、TempDir名はJob ID prefix＋random suffix。Moved後に所有stampを再検査し、他者ファイルは元へ戻す/asideに残す。leftoversのread_dir失敗は探索を諦めるが、ファイルを消す誤動作ではなく、アクセス不可の残骸を後で再検出できない可能性にとどまる。削除失敗時は場所をnoticeに含める。
+- edit_journalのshutdown retryは永久に書けない媒体でgraceful shutdownを無期限に保留する。コメントと仕様上、最後の未保存snapshotを失わないための意図的なfail-safe。ユーザー操作上の待ち時間問題だが、データ損失回避とのトレードオフとして新規findingにしない。writer timeout後にwriting ownershipを保持し、shutdown journalのgeneration/serialized writerで遅延書き込みが削除済みjournalを復活させない設計を確認。
+- edit_journalのretry counterはsaturating_add、指数は最大64倍、Durationは上限5秒tickの想定。別path retryを独立管理。timer spawn失敗はlog/noticeとretry経路へ戻す。shutdown writerがpanicした場合は失敗として扱い、最後のsnapshotを再書き込み。
+- AAC blocksは空入力で空block、partial channel frame拒否。PCM16のcast挙動はテストで全i16 roundtripとNaN/Infを確認。Media Foundationのsample byte lengthはu32へchecked conversion、timestampはu128計算後i64へclamp。実用の音声長でoverflowしない。OS上のCOM/MF実動作は未検証。
+- Engine callback contextはEngineがBox所有しdestroyの後に解放する。on_eventはC境界へpanicを返さず、eventを同期コピーしてsinkへ渡す。destroyがcallbackを停止してから戻るという外部ASR ABI前提に依存。ライブラリのWindows/Linux実機並行callback検証は未実施。push_interleavedはchannel count>0とframe alignment、i32 frame countを検証。4096 byteのedit_final返却バッファが満杯/非終端時に空配列へfallbackする経路はAPIの出力上限契約が不明なためテストギャップとして記録し、実際の切り捨てバグとは断定しない。
+- os-process: PID 0はSystem Idle Processとして常にtrue。ERROR_ACCESS_DENIEDは存在true、ERROR_INVALID_PARAMETERはfalse、その他はNone。start_ticksは取得不能時None。PID reuseを避けるためプロセス開始時刻も使う設計。権限・PID raceはOS実機検証が必要。
+- startup-splash: RegisterClassW/CreateWindowExW/SetWindowPos/ShowWindow/SetTimerの戻り値のうち、window nullは早期return、SetTimer失敗だけはloop終了条件に直結するためP3-112。WM_TIMER自体は描画invalidatesとdone/limitの検査に使う。GDI allocation failuresは明示検査なしだが、描画失敗/一時的表示不良として新規findingにしない。
+- contract/common+wire: u64とOption<u64> serialize/deserialize双方でMAX_SAFE_INTEGERを拒否。SamplePos/Progress/DocumentView revision/patch revision/Partial generation/Event revision等へ適用。contract型自体は範囲・ID形式を全てdeserialize時に検証しないが、Coreが生成する表示projectionとcommand validationが責務であるため、契約型単独の欠陥とはしない。
+- DocumentPatchはUIがbaseRevision一致時だけ適用し、欠番はsnapshot再同期する契約。ChunkBlockPatchのat/removeはu32で、Coreが生成した本文を使う。SegmentBlockPatchはafter_idとremove_idsで本文順を維持。SampleSpanのstart<=endなど意味制約はCore domain validationに委譲。
+- event.rsはCoreEvent順序保証、PartialCleared/FinalCommitted/ProjectChanged/BatchChanged/ChangeHistory等のserde tag/camelCaseを確認。JS safe integer対象u64に漏れがないか検索し、frames/discarded_bytes/size等のu64フィールドにもjs_safe適用を確認。f64はserde_json非有限値を表現できず、Core側でfinite値を生成する前提。
+- P0/P1新規なし。P2新規RES-P2-037、P3新規RES-P3-112。
+
+### Pass 3: adversarial / cross-file / false-positive / regression
+- P2-037をpublish→finish→link_new/rename_new/copy_new→settle→discard_staging→JobDb.completeの全経路で再追跡。Hardlink成功でもstagingとoutputは同じinodeになるが、pathnameの置換後にstaging側だけを所有stampで消せる。rename成功時はstaging pathnameが消え、output pathが置換されても復旧元が残らない。copy成功時もstagingは別に残るが、settleがstagingを消す。いずれもsettleにtarget identity/hashの再検証がない点が共通根因。再現用のFault pointはAfterLink/AfterSync/AfterUnstageだが、外部置換を注入するテストは存在しない。既存の同時publish testは「作成時のno-clobber」を検証するもので、この後段置換raceを覆わない。
+- P2-037はRES-P2-034（stage-asr output path collision destructive deletion）やRES-P2-029（CancelBatch active worker race）とは異なる公開先pathname integrity issue。対象ファイルとライフサイクルが異なるため重複扱いしない。
+- P3-112をSplash::show→thread::spawn→win::run→SetTimer→GetMessageW→WM_TIMER→done/limit→DestroyWindowへ追跡。Dropはatomic storeのみで、PostThreadMessage/SetEvent等の別wake経路はない。SetTimer成功時は33ms周期で終了条件を評価できる。失敗時だけ無期限waitが成立。通常起動時の成功を前提にOS資源枯渇時の低頻度P3とする。
+- edit_journalのwriter completion messageとJoinHandleを照合。workerはMessage送信後にResultを返し、actor側は受信後joinするためwriterの実終了前にstateをclearしない。shutdown timeout時はhandleをdetachするがwriting path/key ownershipを保持し、最後のjournal generationが先にwrite/removeを完了するまでproject lockを保持する設計。ここはfindingにしない。
+- staging.rsの「同じ内容でもstampが異なる他者ファイルは消さない」方針をpublishのhardlink経路と照合。hardlinkされたstagingとoutputは同一file identityであるため公開済みの片側名を減らす場合だけ同一性で消せる。P2-037の外部pathname置換時はstaging自体のstampが一致するため、targetが別物になったことを検出できない。
+- AACのCOM/MF lifetimeはwriter COM interfaceが先にdropされSessionが最後にMFShutdown/CoUninitializeする。Session startでMFStartup失敗時にCoUninitializeし、成功時のみDropが両方を閉じる。write失敗はfailed flagを立て、finish/write再試行を拒否。非Windows stubはAVAILABLE=falseでcreateを拒否。
+- Engine Dropはasr_engine_destroyの後にCallbackContextをdropする。Engineのraw pointerを含むためSendでなく、LiveEngineのmutex actor経由で使う。callback sink panicはcatch_unwindで封じる。C ABI callbackのdestroy同期保証は外部library contract/実機で確認すべき項目。
+- os-process::openのPID完全一致検査はOpenProcessが別PIDを返す誤認防止。GetProcessTimesのFILETIMEをu64へ組み立て、epoch加算overflowはNone。アクセス拒否を生存trueとするのはlock ownershipの誤解放を避けるfail-safe。
+- contractのgenerated TypeScriptはRust contract exportを正本とするが、今回packages/contract-ts/src/generatedの全生成ファイルは対象外。契約exportの再生成差分・TS compile・serde golden testsは実行していない。contract version 0.66.0と既存のUI state contractは整合参照を行ったが、全イベントの実行時往復を検証したものではない。
+- 3-passで新規P0/P1なし。新規P2はRES-P2-037、新規P3はRES-P3-112。その他はWindows/ASR library/COM/FFI/電源断/外部プロセス競合の実機・fault-injection検証ギャップ。
+
+### Batch 101 判定
+| 対象群 | 判定 | 留意点 |
+|---|---|---|
+| batch publish/staging | 3-pass | no-clobber初期作成、後段pathname置換raceを発見 |
+| edit recovery journal actor | 3-pass | writer/shutdown/retry/ownershipを確認 |
+| AAC encoder/Media Foundation | 3-pass | Windows COM/MF実機未検証 |
+| ASR adapter Engine | 3-pass | callback destroy同期は外部ABI前提 |
+| OS process | 3-pass | Windows PID/start time実機未検証 |
+| startup splash | 3-pass | SetTimer失敗時のthread残留 |
+| contract common/document/event/wire/lib | 3-pass | serde/TS生成・runtime roundtrip未実行 |
+| 新規P0/P1 | なし | - |
+| 新規P2 | RES-P2-037 | publish後の出力pathname置換を完了前に検出しない |
+| 新規P3 | RES-P3-112 | SetTimer失敗時にSplash threadがwakeしない |
+| 実行検証 | 未実施 | Rust tests/clippy, Windows MF/Win32, ASR ABI, fault injection, power-loss |
+
+### 残り1回（Batch102）の完了判定条件
+- baseline treeは947 blobs、tree.truncated=false。Batch101時点でもpath-to-batch正規化台帳は完成していない。計画書内のpath文字列出現数をレビュー済み件数として扱わない。
+- 最終回は残る本番Core/Actor/Store/ASR/Audio/DomainとUIの未対象候補を優先し、対象節に明記したpathごとにbaseline blob SHA、行数、Pass1/2/3を記録する。
+- その後、全Batchの明示対象pathを正規化・重複排除してbaseline 947 blobsと照合する。947すべてに3-pass証跡、または対象外の根拠が付いた場合のみ「未検査領域なし」と報告する。未証跡が残る場合は残数とpath群を明記し、完了とは言わない。
+- コード修正、テスト実行、CI実行、mainマージは行っていない。
+
+**結論:** Batch101は15ファイル・4,608行を3-pass静的レビュー。RES-P2-037/RES-P3-112を記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
