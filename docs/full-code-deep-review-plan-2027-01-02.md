@@ -1623,3 +1623,59 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Resource/performance | scan/merge bounded buffer/audio journal designを確認 | huge recovery directory/long journal benchmark |
 
 **結論:** Crash recording recovery・active marker・emergency mergeの1470行について、marker/merge integrity、concurrency/filesystem boundary、malformed/time/error/反証の3passを実施。新規P2はRES-P2-007、P3はRES-P3-029。テスト/kill matrix未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ21: Voiceprint enrollment・store restore・encrypted backup（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下2ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/voiceprint.rs（978行）
+- crates/app-core/src/voiceprint_backup.rs（361行）
+
+関連するasr_adapter::VoiceprintStore、VoiceprintService actor worker、recognizer import/export、enroll_quality、AudioSource/read_at、db_backup sha/write_atomicallyと照合。backup moduleにtest moduleはなく、voiceprint.rsはPhaseMixerのphase inversion testのみ。実行なし。
+
+### 1回目: store contract・validation・backup integrity
+- Voiceprints traitはstatus/list/enroll/rename/set_active/delete/store_file/reloadを持ち、adapter error codeをBusy/AccessDenied/OtherModel/NotFound/NotReady/Otherへ分類。平文store backupを拒否し、暗号化storeのままdevice backupを作る。
+- VoiceprintOpはRefresh/Enroll/Rename/SetActive/Delete/Backup/Restore。run_opはoperation後にstatus/listを読み直し、profiles/backup list/auto backup resultをVoiceprintDoneへまとめる。
+- EnrollはAudioSourceの[start,end)をmono化し、enroll_quality assessのproblemsが空のときだけnative storeへ渡す。Core command側は3..120秒、existing profile ID、recording禁止、audio exists/rangeを検証。native store側もID/name/sample rate/PCMをvalidate。
+- PhaseMixerはchannelごとに累積energy/product/step correlationを計算し、逆相channelだけ符号反転してmono average。channel chunksを跨いでphase evidenceを累積する。test codeはnormal/silent/inverted channelを確認。
+- Device backupはSEAVPE01 headerを要求し、store SHAが最新device backupと同じならskip。Passphrase backupはrecognizer.export_voiceprintsがSEASEC01 headerを生成したことを確認してからmanifestをcommit。
+- Backup manifestはkind/size/SHA/profiles/createdAtを持ち、listはmetaとbodyの存在を照合。source(Backup)はbody SHAを再計算し、source(File)はSEASEC01 headerを確認。7世代上限、before-restore aside 3世代。
+- Device restoreはset_aside→replace_store→reload/status、open failureならput_back→reload。Passphrase restoreはset_aside→recognizer.import_voiceprints→store.reloadを試みる。
+- このpassで新規P0/P1の暗号化漏洩/backup hash bypassは確定しなかった。
+
+### 2回目: memory・concurrency・restore rollback・failure
+- Voiceprint workerはstoreを専用threadで&mutアクセスし、operationを逐次実行。Coreはworking flagで2つ目のoperationを拒否。native store lock/timeoutはadapterへ委譲。
+- Enrollment read_monoは最大65,536 frames/readのchunked I/Oだが、最終mono PCM全体をVecへ保持する。3〜120秒上限でもhigh sample rate時は数十〜数百MiBへなり得る。PhaseMixerも同じ長さのoutput Vecを持つため、large sample rate enrollmentのpeak RSS測定候補。P2へは実機rate/peak測定なしで昇格しない。
+- Device backup/restoreはstore fileをread/write atomicallyし、manifest SHAを検証。backup bodyとasideの世代pruneはmanifest有効世代のみを対象。
+- **RES-P2-008**: Passphrase restoreはset_asideで現行storeを退避した後、recognizer.import_voiceprintsがErrを返してもput_backを呼ばない。native importがstoreを途中まで変更してから失敗する場合、現行storeがpartial/invalidになり、asideに元データが残るだけで自動rollbackされない。さらにDevice restoreのreload/status failure pathはput_backを呼ぶが、put_back自体はwrite_atomically/remove_fileのerrorを無視して成功/失敗を返さないため、rollback失敗を利用者へ知らせられない。import error時のrollback、rollback failureのnotice、成功後reload failureの扱いを統一する必要。P2登録。
+- VoiceprintBackups::set_asideはbefore-restore-<millisecond>.oedを直接copyし、同時process restoreが同一msなら同名asideを上書きし得る。store native lock取得前にaside作成するため、cross-process restore raceの可能性。P3候補。
+- new_idもmillisecond timestamp + exists loopで、cross-process concurrent backup時に同じidを選ぶraceがある。body/metaのatomic replaceが競合し、一方のmanifest/bodyを上書きする可能性。backup store native lockはbackup creationを囲わない。P3候補。
+- passphraseはmin 8 chars/control checkのみで最大長なし。native adapter string max 1MiBはあるがCore/UI側上限なし。巨大passphraseでallocation/FFI buffer負荷の可能性はあるが、ユーザー入力由来でP3 candidate。
+- put_back is best-effortでエラーを返さないため、backup/restore failure noticeだけでは元store復元の成功を保証できない。RES-P2-008維持。
+
+### 3回目: partial import・backup race・counterexample
+- Device restore replace_storeはsealed headerを再検証し、write_atomically後にstore.reload/status。失敗時はasideを戻す意図だが、put_back errorが無視される。
+- Passphrase restoreはbackup source SHA (listed backup) or SEASEC01 header (external file)を確認してからnative importへ渡す。import error後にrollbackしない。native importのtransactional guaranteeが不明なため、partial writeの再現は未実施だが、既にasideを作成しているのにrollback pathがないため指摘成立。
+- Backup metadata source uses list and SHA for internal backups. External file has header only; native import handles sealed payload/authentication. Wrong passphrase is native failure. Existing store backup aside is not restored on error.
+- VoiceprintDone.changed() returns true for successful Restore even if status/list after operation fails. Actor may reload recognizer despite store reload failure. restore ignores store.reload result in passphrase branch; this can mark outcome success and trigger engine reload while store status/list are unavailable. This is included in RES-P2-008.
+- Profile display name is trim/nonempty in Core; native store validates maximum/name. profile ID is typed generated ID or known profile. Enroll rate is inherited from AudioSource, and adapter validates nonzero/maximum.
+- PhaseMixer::add uses chunks_exact(channels), dropping trailing partial frame; audio::read_at contract returns complete interleaved frames. Core path respects that contract.
+- 3回目の反証で新規P0/P1なし。RES-P2-008を維持。aside/id cross-process raceとpassphrase max lengthはP3候補として記録。
+
+### 追加指摘
+- **RES-P2-008**: crates/app-core/src/voiceprint.rs::restore / voiceprint_backup.rs::put_back。Passphrase restore import failureでold storeをrollbackしない。Device restore rollbackのput_backもerrorを握り潰し、rollback失敗を通知しない。store partial-write/rollback failure時のvoiceprint data integrity risk。確度: code path confirmed / native import partial-failure injection required.
+- VoiceprintBackups::set_aside/new_idのcross-process same-ms filename race、passphrase max length、large PCM enrollment peak RSSは追加測定候補。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Enrollment | range/time/quality/mono phase mixingを確認 | high-rate 120s peak RSS・native quality |
+| Store worker | serialized operation/status/list/changed semanticsを確認 | old worker stale generation guard (RES-P3-022) |
+| Device backup | sealed header/SHA/manifest/skip duplicateを確認 | multiprocess backup race |
+| Passphrase backup | native export/SEASEC01/manifest/SHAを確認 | wrong passphrase/partial export fault |
+| Restore | aside/replace/reload/status/rollbackを確認 | import failure rollback・put_back error propagation |
+| Backup retention | 7 generation + 3 aside pruningを確認 | concurrent same-ms id/aside race |
+| Secrets | Passphrase Debug redaction/min/control validationを確認 | max length & secure zeroization |
+
+**結論:** Voiceprint enrollment・store restore・encrypted backupの2ファイルについて、store/backup contract、memory/concurrency/rollback、partial failure/counterexampleの3passを実施。新規P2はRES-P2-008。cross-process backup race/large enrollment RSSは測定待ち。テスト/native fault injectionなし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
