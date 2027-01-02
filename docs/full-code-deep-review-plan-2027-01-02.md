@@ -2691,3 +2691,88 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test hygiene | temp root cleanup across batch/store/vdoc fixturesを確認 | RES-P3-055 and RES-P3-046 guard |
 
 **結論:** Batch/Contract/Domain/Editing/Events/Store/VDocの13 test files、計177 tests・5,467行を3passで静的Deep Review。新規production P0/P1/P2なし。test cleanup候補RES-P3-055を登録し、RES-P3-046にVDoc 4GB+ testを追記。テスト/benchmark/CIは実行していない。コード修正・mainへのマージなし。Rust crate testsのこの範囲は静的レビュー完了、Tauri/frontend/build/package/docs領域のレビューは継続中。
+
+
+## Stage 1 追加バッチ38: Tauri startup/about/alarm/log/export/window/launch support（2027-01-02）
+
+### 対象と取得範囲
+
+以下14ファイルを全範囲取得して静的確認した。
+
+- apps/desktop/src-tauri/build.rs
+- apps/desktop/src-tauri/src/about.rs（196行）
+- apps/desktop/src-tauri/src/alarm.rs（91行）
+- apps/desktop/src-tauri/src/applog.rs（241行）
+- apps/desktop/src-tauri/src/export_file.rs（357行）
+- apps/desktop/src-tauri/src/hung_page.rs（282行）
+- apps/desktop/src-tauri/src/launch_files.rs（137行）
+- apps/desktop/src-tauri/src/linux_render.rs（56行）
+- apps/desktop/src-tauri/src/main.rs
+- apps/desktop/src-tauri/src/startup.rs（117行）
+- apps/desktop/src-tauri/src/window_ui.rs（528行）
+- apps/desktop/src-tauri/capabilities/default.json
+- apps/desktop/src-tauri/tauri.conf.json
+- apps/desktop/src-tauri/tauri.asr.conf.json
+
+関連するapp-core shutdown/recording state, ExportGrants invocation and frontend file dialog, About UI/notice handling, LaunchFiles, CloseGuard, CoreState and command registration (別バッチlib.rs)と照合。実機OS/WebView/通知/ファイルダイアログは未使用。testsは静的確認のみ。
+
+### 1回目: IPC/path trust・permissions・window and startup behavior
+
+- AboutState stores app/asr notice roots; read only enumerates direct regular files, returns group/file-name IDs, rejects path traversal/unknown IDs, and caps file size at 4MiB. ASR license roots are switched only after engine load result.
+- Alarm keeps a monotonically changing generation in AtomicU64; set/cancel replaces previous reservation. Worker checks generation at 500ms interval and emits only to main window. Documents directory falls back from OS documents dir to home.
+- AppLog deliberately excludes raw panic String payload, strips user-supplied text in Japanese brackets/double quotes/backticks, records only warning/error notices and reject code/message, and rotates one 1MiB log generation.
+- ExportGrants only accepts absolute file paths, binds each one-use grant to a canonical parent, removes grant on take, rejects symlink/directory target and rechecks canonical parent before atomic rename. Temp file uses create_new and sync_all; failures delete only that temp. Export IPC can only consume previously granted dialog paths (test path writer is cfg(test)).
+- LaunchFiles only takes .vdoc args (case-insensitive extension), resolves relative paths against provided cwd, deduplicates by exact string and caps queue to latest 16. Second-instance forward emits open-files to main.
+- Linux render workaround only re-execs with WEBKIT_SKIA_ENABLE_CPU_RENDERING when NVIDIA driver path exists and user has not set the variable; exec failure leaves app running. Linux web process termination is isolated to hung page recovery.
+- Startup splash/page handshake has 20s reveal timeout, 5s wait-for-page timeout, once-only reveal flag and engine-ready timestamp.
+- Window capabilities include only main/recorder and core:default. CSP restricts default source self, images to self/data, and connect to IPC endpoints; no arbitrary remote hosts. Tauri bundle uses local resources/licenses and separate ASR resource merge config.
+- Window close guard is active only while page is loaded and actively handling close requests; hung page fallback waits 5s for acknowledgement, asks via OS dialog, stops recording through Core on accept and recreates window after destroy timeout. Recorder mini-window is pinned while recording and destroyed with main window. Taskbar status clamps percentages and uses fixed recording indication.
+- このpassで新規P0/P1 IPC path/permission/window close data-loss issueは確定しなかった。
+
+### 2回目: concurrency/lifecycle・resource bounds・filesystem race
+
+- HungPage close watcher is single-flight (watching), sequence counts close requests and acknowledgement catches up to latest ask. Ping watcher only starts after page_alive and enables OS decorations after 3 missed pings; response hides them again. Reopen sets state before destroying main webview, waits up to 5s, resets close guard/frame state and reopens main.
+- RecorderWindow open/keep commands serialize through a mutex. opened_by_recording distinguishes manually opened from auto-opened windows; close is prevented while pinned, main destroy closes recorder. Physical monitor work-area calculation uses i64 intermediates and clamps negative/outside coordinates.
+- ExportGrants removes permission before write, uses canonical parent rather than untrusted original symlink path, and uses unique same-directory temporary file. Final parent canonicalization is checked again before rename. A symlink inserted at target path is replaced as a link rather than followed; target symlink existing before write is rejected.
+- **RES-P3-056**: alarm.rs::set_alarm adds an unchecked u64 millisecond duration directly to UNIX_EPOCH with +. Extreme IPC value (e.g. u64::MAX or a JavaScript Date-range timestamp) can exceed platform SystemTime representability and panic before worker creation, especially on Windows where FILETIME range is narrower than Unix timespec. Use checked_add and reject values beyond supported date/future window. No repro run.
+- **RES-P3-016 scope extension**: about.rs::read checks metadata.len() <= 4MiB and then calls std::fs::read without bounding the actual read. A replaced/growing license file between check and read can bypass the cap and allocate unbounded memory. Use File::take(MAX_NOTICE_BYTES+1) and reject over-limit content. Same TOCTOU pattern as settings_file.rs::read_versioned.
+- **RES-P3-034 scope extension**: export_file.rs::write_atomically_in_parent syncs temp contents, then renames but does not sync canonical parent directory. Exported entry durability after sudden power loss depends on filesystem; add parent directory sync where supported or document best-effort export durability.
+- launch_files::vdoc_paths resolves relative paths lexically against cwd but does not canonicalize. It is a file-open request queue, not a write authority; downstream project open validates project identity and file stamp. No new issue.
+- applog log rotation checks size before writing a line, so file can exceed 1MiB by one line; next event rotates. This is bounded by a line, not an unbounded growth issue. The panic hook defaults unknown/non-static payload to a fixed placeholder and does not format arbitrary panic String.
+- watch_frame thread is process-lifetime and polls every 4s, one thread per App. Close watcher is spawned only for one outstanding close sequence. These are fixed bounded worker counts.
+- about license read size TOCTOU and export parent sync are retained under existing related IDs; no extra IDs.
+- このpassで新規production P1/P2なし。
+
+### 3回目: stale close/reopen・symlink/counterexample・failure path
+
+- Repeated close requests increment asked while sharing a single watcher. An acknowledgement snapshots the latest asked value, so acknowledgement after a second request can also satisfy both queued close notices; page UI coalesces them into one dialog. If an additional request lands while a modal OS dialog is open and user cancels, the current watcher ends and clears watching; the later request is not independently prompted until another close action. This is a rare UX retry edge, not a recording/data-loss boundary, so no new finding.
+- Hung page accept path sends StopRecording through Core and logs rejection but continues to reopen UI. Core remains alive with recording/journal state, so recreating the renderer does not discard the project/audio. If replace_window fails, app exits with code 1 through normal shutdown.
+- Export target symlink race is safe against following target link because rename(temp,target) replaces the directory entry rather than writing through the symlink. Parent is canonicalized at grant/take/start/final-check; there remains an adversarial concurrent rename of canonical directory between final check and rename, but this requires local write access to same parent and final operation still targets resolved path. No confirmed outside-target write in reviewed code path.
+- AboutState::list uses DirEntry::file_type (does not follow symlink) to enumerate direct regular files, but a path can be swapped after listing before read; files are from bundled license/resource folders. The material risk is the size TOCTOU already grouped under RES-P3-016, not path traversal.
+- set_alarm does not clamp at/validate date before SystemTime addition; the Tauri invoke boundary is the input source, no checked arithmetic exists. RES-P3-056 maintained.
+- linux_render::prepare uses CommandExt::exec, replacing process only if the environment variable is absent and NVIDIA driver path exists. Once replaced, the environment variable prevents loop. If exec fails, it logs and continues; test covers user-specified value not overwritten.
+- CloseGuard is reset before replacement main window is opened, so startup renderer is temporarily not guarded until JS has subscribed. This is deliberate to avoid trapping the user behind a nonresponsive startup page; hung page monitoring remains active.
+- RecorderWindow turn lock is held through Tauri window builder/show/close calls but command async path does not await inside the critical section; no .await while holding std MutexGuard.
+- Window notifications accept title/body from frontend and display them through OS plugin; no shell execution/file operation. App code uses localized notices; arbitrary backend text is possible but the command is an internal first-party IPC surface.
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-056を登録し、RES-P3-016/034の対象へTauri about/export pathを追加。
+
+### 追加指摘
+
+- **RES-P3-056**: apps/desktop/src-tauri/src/alarm.rs::set_alarm。UNIX_EPOCH + Duration::from_millis(at) is unchecked for u64 IPC input. Extreme/out-of-platform-range values may panic. Validate range and use checked_add before spawning worker.
+- **RES-P3-016**: Add apps/desktop/src-tauri/src/about.rs::read to the existing size-check/read TOCTOU item. Metadata is capped at 4MiB but std::fs::read itself is not length-bounded.
+- **RES-P3-034**: Add apps/desktop/src-tauri/src/export_file.rs::write_atomically_in_parent to parent-directory sync durability candidate after temp sync + rename.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| About/licenses | direct-file enumeration/ID lookup/4MiB check/UTF-8 replacementを確認 | actual read bound (RES-P3-016) |
+| Alarm | generation supersession/500ms poll/cancel eventを確認 | SystemTime range validation (RES-P3-056) |
+| App log | user text masking/panic privacy/rotation/time formatを確認 | Windows file rotation and concurrent stress |
+| Export grant | one-use path grant/canonical parent/target symlink/temp sync/renameを確認 | parent fsync and adversarial FS race (RES-P3-034) |
+| Launch files | .vdoc extension/cwd/dedupe/queue cap/single-instance forwardingを確認 | Windows/macOS file association run |
+| Hung page/startup | ping/ack/deadline/OS dialog/StopRecording/reopen/splash fallbackを確認 | actual WebView hang recovery on three OS |
+| Window UI | close guard/mini recorder pinning/taskbar/monitor work area/notifyを確認 | multi-monitor and OS event real device |
+| Security/config | two-window capability/CSP/local resource bundling/Linux render overrideを確認 | built artifact CSP/permissions verification |
+
+**結論:** Tauri peripheral runtime/window/filesystem supportの14ファイルを3passで静的Deep Review。新規P0/P1/P2なし。RES-P3-056を登録し、RES-P3-016/034の適用範囲をTauri about/exportへ拡大。テスト/実機検証なし。コード修正・mainへのマージなし。Tauri lib.rs/IPC registrationとfrontendは次段階でレビュー継続。
