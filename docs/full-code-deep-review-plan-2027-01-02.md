@@ -1235,3 +1235,59 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | ASR stats | shared recognizer lock短時間取得を確認 | concurrent stats/engine replacement stress |
 
 **結論:** Core Actor mailbox・dispatch・shutdownの全1484行について、ordering/command contract、worker lifecycle/backpressure、failure/stale message/反証の3passを実施。新規P0/P1/P2なし。RES-P3-022/023を登録。テスト実行なし、コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ13: ASR restart recovery・Engine replacement/journal routing（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下2ファイルを全範囲取得して確認した。engine.rsは861行を行範囲で分割取得し、journal tests/terminal failure testsまで静的確認した。
+
+- crates/app-core/src/actor/asr_recovery.rs
+- crates/app-core/src/actor/engine.rs
+
+関連するActor Message dispatch、recognition start/terminal、ASR lane、settings dictionary/hotword version、asr_adapter DurableEventJournalを照合。テスト/benchmark/native engine実行は未実施。
+
+### 1回目: journal identity・replay contract・engine generation
+- recover_asr_journalはcurrent project path/held lock、dirty/saving/recording/recognition/pending state/audio tailを検証し、project bindingとowned journal candidateのproject/session/job/generation/content epoch/replay policy/lifecycleを照合。applied sequence cursorからreaderを開き、journal/session/snapshot cursorの一致とlast sequenceを確認。
+- Active lifecycleはboundary saveを先に行い、Interrupted/Completedは保存済みplanを開く。PendingJournalRecovery token/project IDで非同期save completionを結び、boundary/final saveのdurabilityを検証してから次へ進む。
+- Replayは1 turn最大128 recordsに制限し、ContinueRecovery messageでActor mailboxへ戻す。recordごとにCore.apply_recovered_journal_record、最後にRecoveryFinal save。失敗時はsource journal/owner sidecarを保持する。
+- ActiveJournalはJournalOwner、project/job/generation、session ID、journal IDを保持。semantic Eventをmailboxへ送る前にdurable appendし、JournalReceipt(sequence)を付ける。Partialはjournalに書かない。terminal append前にcallback acceptanceを止め、journal write failureはfail-closedでstop/finalize signalを立てる。
+- Engine generationをsink closureにcaptureし、active journalのengine_generationと一致しないsemantic eventをdrop。non-journal pathはreceiptなしで通す。Ready/Failed/other deliveryの扱いを確認。
+- Engine config changeはrecording/feeding/pending_startがidleの時だけ。EngineFactory.createはnew generation sinkで作り、old recognizerは別threadでdrop。Ready後にlast_good更新。create失敗時はlast_good、なければenglish=false fallbackを試し、failed configを再試行しない。
+- Hotwordsは別threadでset_hotwords、versionで古い設定変更結果を捨てる。辞書deltaは新engine作成までpending hotwordsへ足す。
+- このpassで新規P0/P1 journal ordering/owner mismatchは確定しなかった。
+
+### 2回目: resource/lifecycle・engine fallback・dictionary file
+- Journal replayはbounded 128 records/turnでActorを長時間占有しない。reader/plan保持中はproject lockとpending_recovery gateで他commandを拒否。save boundary/finalのID tokenとproject IDを確認しstale completionを拒否。
+- EngineSlotはshared recognizerをMutex<Option<Arc<dyn Recognizer>>>でvoiceprint workerと共有。set_recognizerはold Arc dropを別threadへ移し、Actorをmodel teardownで塞がない。EngineTurn側がold model releaseとnew model loadを直列化する前提。
+- Dictionary JSONはcontent hash由来のfilenameで同一内容を再利用。write後に古いdictionary-*ファイルを削除するため、ASR data directory内の辞書ファイル数を抑える。surface_termsは旧辞書を読みpending termsを抽出。
+- **RES-P2-005**: write_dictionaryは新dictionary JSONを書いた直後に旧dictionary-*を削除する。その後replace_engineで新設定のfactory.createが失敗すると、engine_failedはlast_good EngineConfig（旧dictionary path）でfallback createを試すが、その旧dictionary fileは既に削除済み。fallback recognizerが辞書を読めず再度失敗し、以前動いていた設定へ戻れない可能性。設定変更時の新モデルload失敗で発生し、辞書があった環境のrecognition availabilityを落とし得る。旧辞書fileをlast_good/active engineが不要になるまで保持し、fallback成功後にpruneする必要。コード経路から成立するためP2登録。
+- write_dictionaryの新規ファイル作成はfixed temp name + write + rename。single Actorがdictionary_version変更時にだけ呼ぶためin-process concurrent writeは想定しにくい。process crashでtemp residueが残るが、次回同じnameのwriteでtruncateされる。symlink/外部process攻撃は別。
+- Engine hotwords worker resultはversionのみをMessageに持ち、engine generationを含まない。engine replacementが起きてもuser hotword versionが同じなら旧engineの遅延結果が新engineのapply stateを上書きする可能性。**RES-P3-024** としてgeneration guard確認候補に登録。
+- surface_termsはdictionary JSONをread_to_stringして全Vec<Value>へparseするため、dictionaryサイズに比例するpeak memoryを使う。Store側のterm limitsがあるが複数辞書合成JSONのサイズ測定は未実施。P2へは昇格しない。
+- performance/large dictionary/engine load failover/native cancellationは未計測。
+
+### 3回目: failure injection・stale callbacks・replay rollback
+- Journal testsはstart barrier中のsemantic rejection、stale engine generation rejection、no-journal nonjournal path、append前sync/receipt、terminal barrier、journal write failure fail-closed、Partial除外、terminal append failureを確認するtest codeを持つ。未実行。
+- Recoveryのrecord apply failure時はpending_recoveryをNoneにしwarningを返す。recordsの途中までCoreへ適用された場合に、保存前の部分replay状態をどのように戻すかはCore.apply_recovered_journal_record / open_journal_recovery_planのtransaction semanticsに依存。ここでは全体rollbackの証拠が見えないため、partial replay failure後のin-memory stateとretry semanticsをCore側で追加照合する課題として残す。P2には昇格しない。
+- Engine replacementはgenerationをincrementしてold callbacksをdrop。ActiveJournal.engine_generationも更新し、new engine callbacksだけをcurrent journalへappend。old generationのnonsemantic Ready/Failedはsend_asr側のgeneration guardでdropされる想定で、Actor engine_deliveryもgeneration check。
+- engine_failed fallbackでlast_good configを使うが、dictionary file pruningが先行するためRES-P2-005を反証できず維持。
+- Hotwords Messageはversionだけでengine generationを照合しない。Core.hotwords_appliedもversionだけを確認するため、同じhotword versionのold engine failure/rejected resultが後着すればstatus/rejected listが古くなる。新engine側のapply結果が先に届く順序は保証されない。RES-P3-024を維持。
+- Recovery tokenはwrapping_add(1).max(1)で0を避ける。pending recoveryは同時に1件だけなので通常collisionなし。Actor mailbox送信失敗時はpendingをclearしfailure notice。save completionのtoken/project/boundaryを検証。
+- 3回目の反証で新規P0/P1なし。RES-P2-005、RES-P3-024を登録。
+
+### 追加指摘
+- **RES-P2-005**: crates/app-core/src/actor/engine.rs::write_dictionary / replace_engine / engine_failed。new dictionary publish時に旧dictionary fileを削除した後、new engine creation failureでlast_good configへfallbackするが旧pathが消えている。旧dictionaryをfallback engineが再利用できずengine復帰に失敗し得る。旧ファイルのretentionとpost-success pruneが必要。確度: code-path confirmed / factory failure reproduction required.
+- **RES-P3-024**: crates/app-core/src/actor/engine.rs::apply_hotwords / hotwords_report。Hotwords messageにengine generationがなく、同一settings versionのold engine resultがnew engine apply statusを上書きし得る。Messageにgenerationを含める必要。
+- Replay apply failure後のpartial in-memory state rollback/retry semanticsは追加確認候補（番号未付与）。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| ASR recovery identity | project/session/job/generation/epoch/cursor/lifecycleを照合 | partial replay failure rollback test |
+| Journal durability | semantic append/receipt/terminal/fail-closedを確認 | fault injection tests実行 |
+| Engine replacement | generation/last_good/fallback/old dropを確認 | factory failover test、old dictionary retention |
+| Dictionary lifecycle | version/hash/temp/prune/surface termsを確認 | fallback old path lifetime、large JSON RSS |
+| Hotwords | settings version・pending dictionary deltaを確認 | engine generation stale result guard |
+| callback routing | stale generation rejection・journal barrierを確認 | native callback race/teardown実機 |
+
+**結論:** ASR recovery・Engine replacement/journal routingの2ファイルについて、recovery identity/engine generation、resource/fallback/dictionary lifecycle、failure/stale callback/反証の3passを実施。新規P2はRES-P2-005、P3はRES-P3-024。partial replay failure semanticsを追加確認候補として残す。テスト/benchmark未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
