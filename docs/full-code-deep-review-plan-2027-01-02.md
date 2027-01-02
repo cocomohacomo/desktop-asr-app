@@ -3260,3 +3260,73 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Tests | 9 focused Vitest files statically inspected | Vitest/Playwright execution not performed |
 
 **結論:** Frontend本文編集・跨Segment選択・検索/置換・辞書UIロジックの主要10実装モジュールと9関連test modulesを3passで静的Deep Review。P2としてRES-P2-021（custom Shift+Arrow cross-selectionがgrapheme途中へ移動し、選択編集が拒否される）を登録。P3としてRES-P3-065（検索がgrapheme途中の一致を返し、置換側で黙ってskip）を登録。新規P0/P1なし。テスト未実行。コード修正なし。mainへのマージなし。次段階はuseDocumentSession等のHooksを独立batchで残余確認し、AppShell/MainEditor/Transcript/SegmentText、各component、CSS、Tauri command/type/build/release scriptsへ継続する。
+
+
+## Batch 46: React document/editing/playback hooks and draft-commit lifecycle (2027-01-02)
+
+### 対象と範囲
+
+基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の実装を全行取得してレビューした。
+
+- `apps/desktop/src/app/useDocumentSession.ts` (427 lines)
+- `useDocumentUpdates.ts` (51)
+- `useDrafts.ts` (94)
+- `useFindReplace.ts` (約300 lines)
+- `useBodySelection.ts`
+- `useCaretKeeper.ts`
+- `useCaretOperation.ts`
+- `useFollowPlayback.ts`
+- `useFollowTail.ts`
+- `useRangeQueue.ts`
+- `useSelectionLoop.ts`
+- `usePlaybackCommands.ts`
+- 補助実装: `partialDisplay.ts`, `resyncGate.ts`, `textDiff.ts`, `carriedCaret.ts`, `heldOperation.ts`
+- 関連callsite cross-check: `MainEditor.tsx`, `Transcript.tsx`, `Timeline.tsx`, `SegmentText.tsx`, `TranscriptParagraph.tsx`, `useNameEditing.ts`
+- 関連test: `useSelectionLoop.test.ts`。ほかのhook群には専用testが見当たらず、該当componentや既存テストの静的確認に留めた。
+- このbatchは上記hooksの完全レビュー。MainEditor/Transcript/Timeline/SegmentText全体のcomponent reviewは別batchで実施する。
+
+### 1回目: 契約・状態遷移・機能正当性
+
+- `useDocumentSession` のDocumentSnapshot/DocumentPatch適用、resync gate、patch failure時のsnapshot再取得、event switch、partial RAF batching、notice dedupe、FinalCommitted follow、command invoke rejection変換、backend subscription cleanupを追跡。
+- `useDocumentUpdates` のrender-time docRef更新、layout effectによるwaiter通知、segment object identityによるwaitChanged、1.5秒timeout fallbackを確認。
+- `useDrafts` と `SegmentText` のdirty ID、draft callback registry、差分TextOp生成、CommitSegmentEdit、revision指定、waitChanged、focus離脱時commit、readOnly解除後commitを追跡。
+- `useFindReplace` のparagraph match、segment order、origin selection、F3方向移動、match reveal、replace locked filter、empty segment filter、辞書登録、revision guard、replace-one/all index更新を確認。
+- `useBodySelection` / `useCaretKeeper` / `useCaretOperation` のselection保存・差替え追従、focus restoration、readOnly transition、IME proxy、composition completion、holding、name editへの入力受渡し、unmount cleanupを確認。
+- `useRangeQueue` は時刻範囲の順次dispatch、busy/blocked、accepted/started、結果待ち、total変化時reset、takeBackの状態遷移を確認。Timeline側のonRecutがrunOnText経由でdraft commit後にReCutChunkを送ることをcross-check。
+- `useSelectionLoop` / `usePlaybackCommands` / `useFollowPlayback` / `useFollowTail` はselection-to-A/B、text-to-time、manual loop、play/pause/seek/rate/volume、scroll follow/away、resize、observer/listener cleanupを確認。
+- `PartialDisplayBuffer` はgeneration順、job clear、rAF scheduled flagの状態を確認。`ResyncGate` は重複snapshot要求抑止とaccepted/rejected応答後のpending状態を確認。
+
+### 2回目: 競合・障害・長時間稼働・性能
+
+- **RES-P2-022候補**: `SegmentText.tsx::sendDraft` は最大5 roundのcommitを行うが、5 roundを使い切った場合に最後のDOM本文が文書と一致するか再確認せず unconditional `return true` する。各roundのCommitSegmentEditを待つ間にも利用者が入力を続けると、5回目のcommit後にもhost本文が変わり得る。呼出元の`useDrafts.flushDrafts`はtrueを返し、MainEditorの`commitDrafts`→`runOnText` / `runAfterDrafts` は保存・再認識・構造変更などの後続処理へ進む。最後の入力はDOM上に残るだけでCoreへ未commitとなり、readOnly化やcomponent unmountで失われる可能性がある。
+- この上限は無限commit loopを避ける意図として妥当だが、上限到達を成功扱いするのは契約違反。5 round後に`sameBody(host, segmentRef.current)`を再確認し、未一致ならfalse/保留エラーとして破壊的後続操作を止めるか、明示的な継続commit設計にする必要がある。
+- `useDocumentUpdates.waitChanged` の1.5秒timeoutは待機を永久化しないが、documentが変わらなくても現在値でresolveする仕様。呼出側がtimeoutと実更新を区別しないため、遅延event環境ではUI上の成功/完了を誤認する余地がある。現状は明示されたfallback仕様であり、新規P2にはせず、実機event latencyと呼出側期待を追加検証項目にする。
+- `useDocumentSession` のcontractVersion promiseはbackend差替え/unmount後のsetStateを抑止するdisposed guardがない。React外部副作用/データ破損の根拠はなくP3未満。partial RAF cleanupはcancelするがbufferのscheduled flagをresetしないため、同一hook instanceでbackend propが差し替わる場合は次のpartial scheduleが抑止され得る。通常のbackend lifetimeで差替えが起きるか未確認。
+- `useRangeQueue` はtotal変化時にwaiting/sentをresetする一方、既に開始したonSend command自体はcancelしない。遅れて返るpromiseはsent IDでstate更新を抑止するが、backend処理やproblem通知は止まらない。total変化が別音声への切替で発生する場合のstale recut到達可否を追加のintegration test対象とする。現時点でtotal変更とaudio identityの実際の対応が未証明のため新規P2にはしない。
+- `useFindReplace.commitReplace` は辞書登録をawaitした後、古いdoc revisionをbaseDocRevisionとして送信する。間にdocument revisionが変わればCoreのrevision guardで拒否されるため、ずれたoffsetへの適用には至らない。replaceAllの表示件数はskip件数を含むが、skip warningも出るため、データ整合性欠陥とは判定しない。
+- Playback/selection loopの複数commandは一部後続commandのrejectionを確認しない。主に競合時のUI表示/操作成功判定の問題で、Core側のloop point validationと現行状態からデータ破損へつながる根拠は確認できず、P2にはしない。
+- `useBodySelection` のmodule-level saved selection、replacement chain limit 16、observer/timer/RAF cleanup、`useCaretKeeper` のMutationObserver/listener cleanup、`useFollowPlayback` のglide cancel/ResizeObserver cleanup、`useSelectionLoop` のtimer/listener cleanupを確認。長時間稼働で増え続けるlistener/timer/arrayは確認しなかった。
+- 大規模文書に対するselection/replacement/findの全件処理はあるが、今回のhook群だけで実測可能なhot pathまたは現実的な入力規模での性能劣化は立証できず、推測で優先度を上げない。
+
+### 3回目: 反証・境界counterexample・test gap
+
+- **RES-P2-022を確定**。根拠行: `apps/desktop/src/components/SegmentText.tsx:186-202`。round 0..4で本文差分をcommitし、5回すべてを使い切るとline 202の`return true`に到達する。最後のround後のDOM/Core一致確認がない。MainEditorの`commitDrafts`はこのbooleanを後続のrunOnText/runAfterDraftsへ伝えるため、commit完了の誤報が実際のsave/re-recognition/structure operationの前提を破る。確度: confirmed（コード経路から成立。実ブラウザでの連続入力再現は未実施）。
+- 修正方針: 5 round上限は維持しても、上限到達時に本文が未同期なら成功を返さない。dirty stateを維持し、呼出元に再試行/キャンセルを返す。成功条件はDOM本文と最新Segment本文が一致したこと。回帰テストは遅延commit promiseを使い、各roundのawait中に入力を差し替えて6回目相当の未同期状態を作り、flushDraftsがfalseになり後続save/re-recognition commandが送信されないことを確認する。
+- 既存の`useSelectionLoop.test.ts`はspanTimes/isWholeTextの単体ケースを持つが、hookのasync command rejection race、selection change中のstale document、timer cleanupのintegration testはない。
+- useDocumentSession / useDocumentUpdates / useDrafts / useFindReplace / useRangeQueue / useBodySelection / useCaretKeeper / useCaretOperation / playback hooksについて専用hook testが見当たらない。特に遅延IPC、unmount中promise、backend差替え、partial event job順序、連続入力5-round上限、queue total切替、selection-to-loopの競合をtest不足として残す。
+- False-positive review: waitChanged timeout、range queue total reset、loop commandのrejection未確認、partial clear job mismatchは設計/呼出条件の証拠が不足しておりP2登録しない。Performance concernも計測なしで登録しない。
+- 新規P0/P1なし。新規P2はRES-P2-022のみ。新規P3は確定なし。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Document event/session | snapshot/patch/resync/event dispatch/notice/partial/follow/undo stateを確認 | backend差替えと遅延・順序逆転eventのintegration test |
+| Draft/IME lifecycle | diff commit、dirty registry、flush、focus離脱、composition/held operationを確認 | RES-P2-022: 5-round上限到達後の未同期本文を成功扱いしない |
+| Find/replace | match navigation、locked/empty filter、revision guard、dictionary pre-registrationを確認 | grapheme-interior matchはRES-P3-065で既登録。skip countとreplaceAll表示件数のUX整合 |
+| Body selection/focus | selection carry、readOnly、popup/focus restore、observer cleanupを確認 | browser/IME/focus-remount integration |
+| Range queue | FIFO dispatch、busy/blocked、accepted/started、takeBack、total resetを確認 | audio identity切替中のin-flight recut cancel/ignore integration |
+| Playback/follow | loop A/B、seek、playback scroll follow、tail follow、cleanupを確認 | async command rejection raceと実機スクロール/再生検証 |
+| Tests | useSelectionLoop.test.tsと関連callsite/testを静的確認 | hook単位の遅延IPC・unmount・連続入力・queue切替テスト。テスト未実行 |
+
+**結論:** Document/session、draft/IME、find/replace、body selection/focus、range queue、playback/followの12 hookと5 helperを3 passで静的Deep Reviewし、MainEditor/Transcript/Timeline/SegmentTextの呼出契約をcross-check。RES-P2-022（SegmentTextのdraft commitが5 round上限後も未同期状態でtrueを返し、save/再認識等の後続操作を通す）を追加。新規P0/P1なし。hook integration testsおよびVitest/Playwrightは未実行。コード修正なし。mainへのマージなし。次段階は残りのapp hooksとMainEditor/Transcript/Timeline/SegmentTextのUI component全域、続いてcomponents配下の各dialog/panel/controls、CSS、backend adapters、Tauri command/type/build/release scriptsを継続する。
