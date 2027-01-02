@@ -2610,3 +2610,84 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test reliability | fixed lock sleep/temp journal/temp fixture cleanupを確認 | RES-P3-052〜054の修正候補 |
 
 **結論:** ASR Adapter native integration・Voiceprint native integration・Audio device integration testの3ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test reliability候補RES-P3-052〜054を登録。ネイティブモデル/デバイス/テスト未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ37: Batch publish/recovery・Contract wire・Domain/Editing/Event/Store/VDoc tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下13ファイルを全範囲取得し、test fixtures、state contracts、randomized differential assertions、crash/fault cases、DB/file cleanup、ignored benchmark scopeを確認した。
+
+- crates/batch/tests/publish_recover.rs（596行、15 tests）
+- crates/contract/tests/contract.rs（174行、5 tests）
+- crates/contract/tests/wire_integers.rs（93行、3 tests）
+- crates/domain/tests/document.rs（434行、17 tests、うち2 ignored measurements）
+- crates/domain/tests/recognition.rs（110行、3 tests）
+- crates/domain/tests/structure.rs（953行、38 tests）
+- crates/domain/tests/text.rs（69行、5 tests）
+- crates/domain/tests/values.rs（128行、9 tests）
+- crates/editing/tests/text_edit.rs（410行、19 tests）
+- crates/editing/tests/undo_session.rs（284行、14 tests）
+- crates/events/tests/threading.rs（100行、4 tests）
+- crates/store/tests/store.rs（329行、8 tests）
+- crates/vdoc/tests/vdoc.rs（1,787行、37 tests、うち1 ignored 4GB+ test）
+
+合計5,467行・177 tests（うちignored 3件）。Batch publish/recover/staging/identity/DB, Contract serde/export-ts, Domain structure/recognition/values, Editing DocumentChange/UndoHistory/EditSession, EventPump/GenerationTracker, Store SQLite transactions/backup, VDoc save/open/backup/history/recovery/limits/FLAC/AAC/audio exportと照合。3passは静的レビューのみで、tests/benchmarksは実行していない。
+
+### 1回目: State contracts・serialization/range invariants・data integrity
+
+- Batch tests cover output collision/no overwrite, invalid VDoc staging rejection, four publish fault points (AfterRecord/AfterLink/AfterSync/AfterUnstage), sync Unconfirmed, staging inode replacement (same bytes/different bytes), unavailable output directory, resume publish without re-running recognition, preserve third-party output, Running crash recovery, Completed missing output -> Failed, input file identity changes, job ordering/FIFO and old 0.2.0 DB schema compatibility.
+- Contract tests assert tagged enum/camelCase wire shape, command result/reject/Progress, recovery lifecycle closed enum values, StreamEvent shape and generated TypeScript exact file/content match. wire_integers tests assert MAX_SAFE_INTEGER (2^53-1) round-trip and reject >safe, float/negative inbound values and optional u64 null/Some handling.
+- Domain Document tests validate unique IDs, overlapping chunks, Segment/Chunk relation, half-open intersection, simultaneous overlapping speech, representative speaker, lineage IDs and chunk summaries. Recognition tests validate neighboring context window expansion and audio-edge null slots. Values tests cover Id16, nonzero sample rate, half-open ranges, elapsed/sample conversion and extreme duration.
+- Structure tests cover split/merge/extract/join chunk, split time estimation, time alignment with nonmonotonic/repeated positions, boundary movement, chunk edge movement, speaker spans, paragraph marks, text/speaker/note preservation, lineage and mark propagation.
+- Editing tests cover grapheme-safe insertion/deletion/replacement across segments, speaker spans/alignment preservation, paragraph marks and 500 deterministic randomized batched replacements compared with one-by-one execution. Undo tests cover stale revision conflict, redo branch discard, uncommitted session scope/cancel/commit, ASR Final arrival during edit, session scope differential, amend_segment and Undo chain.
+- Event tests verify JobGenerationTracker invalidation and multi-producer EventPump delivery through one handler thread, per-producer ordering, no dropped queued events after close/drop, handler panic isolation.
+- Store tests cover WAL-backed settings persistence, dictionary CRUD/input validation, engine dictionary priority/merge, malformed DB preservation, all-or-nothing imports, copy/verify of live DB and merge_terms behavior.
+- VDoc tests cover full document/audio original roundtrip, old file handles across atomic replacement, FLAC/WAV audio save/readback/trim bounds, expected-stamp conflict detection (including same-size/mtime byte edits and same-mtime replacement inode), ZIP path traversal/duplicate/stray entry rejection, size/depth/entry count limits, malformed references/schema/hash, version compatibility, unknown field/entry preservation, revision DAG/blob reuse/pruning/branch restore, backup generation/shared audio/repair/rollback/compaction, interrupted temp recovery, ASR settings/applied cursor/change log, cancellation during open and extreme JSON numeric values.
+- このpassで新規production P0/P1のstate/data integrity defectは確定しなかった。
+
+### 2回目: Concurrency・performance/resource・crash consistency・test hygiene
+
+- Batch publish/recover fixtures explicitly remove each test root on normal completion. Fault tests preserve file identity/owner stamp so recovery does not remove replacement files; Unconfirmed jobs remain non-runnable until explicit queue_publish/resume.
+- Domain Document includes deterministic 200-round chunk-summary differential test against prior per-chunk lookup; two ignored benchmarks measure summary scan at 10k/100k/500k segments and 64 retained document revisions at 10k/100k/500k. Benchmarks report array memory estimate via size_of_val rather than allocator/total heap RSS; this is an estimate, not complete peak memory.
+- Editing's 500 seeded random batch replacements validate accepted/rejected equivalence. Undo scope tests recompute DocumentChange and compare the incremental scope after every edit, refusal, no-op and commit.
+- EventPump test producers are scoped/joined before close, then pump.close drains queued events; handler panic is caught and error callback counted once. It verifies per-producer order, not a total order across concurrent producers, which is the correct contract because concurrent enqueue operations have no externally serialized global order.
+- Store DB backup test takes a consistent SQLite snapshot while Store remains open, mutates original afterward and confirms backup still contains prior generation; backup_file refuses existing destination. Tests that create filesystem directories generally remove them at end.
+- VDoc save tests explicitly exercise atomic replace while an old file handle remains open; conflict tests ensure expected FileStamp captures identity/hash, not just length/mtime. Backup tests cover shared audio retention, corrupt shared blob repair from source, old backup compatibility compaction and preserve target/original.
+- **RES-P3-055**: crates/vdoc/tests/vdoc.rs test helper dir(name) removes only a same-name directory on the next run with the same process-specific path, and tampered(name, ...) creates a directory/VDoc/audio fixture but returns without deleting it. Multiple tests destructure saved(...) as (_dir, target), so their roots are not removed; many tampered cases also leave original wav, source VDoc and tampered VDoc. These artifacts remain in OS temp after successful tests and across later processes because PID changes. A number of other vdoc tests explicitly delete roots, confirming the omission is selective. Use TempDir/RAII cleanup or cleanup in tampered caller teardown.
+- **RES-P3-046 scope extension**: vdoc/tests/vdoc.rs::音声が4gbを超えても保存履歴を引き継いで続けて保存できる allocates a sparse file larger than 4GiB and removes its directory only at the successful end. A panic/failure before the last line can leave the large sparse VDoc/WAV test fixture under OS temp. Add a cleanup guard; no new ID because this duplicates the large-test failure cleanup category already recorded for app-core long_recording.rs.
+- VDoc 4GB+ test is ignored and demands about 13GB free space; its performance/large-file assertion was not executed. Other two Domain ignored measurements were not executed.
+- Contract generated-TypeScript test removes its fresh export directory before content assertions; a mismatch therefore doesn't leak the generation folder.
+- No new production P1/P2 resource or concurrency issue was confirmed in this pass.
+
+### 3回目: Counterexamples・malformed file/DB・partial failure・false-positive review
+
+- Batch tests compare original output bytes before/after third-party target races, output SHA/size in Job DB, staging identity and Completed re-recovery idempotency. A same-content replacement with different identity is treated cautiously; a job that has already hard-linked/committed the original expected staging is not reprocessed. No test-code contradiction found.
+- Contract wire integer tests cover the upper bound both directions and reject fractional and negative JSON numbers. TypeScript freshness test compares sorted filenames and CRLF-normalized full file contents, not just type count.
+- Document randomized chunk summary test uses a deterministic xorshift-like local PRNG and generates non-overlapping chunk timelines with random overlap/edge-touching segments, then compares every summary with prior methods. It validates equivalence but is not a statistical benchmark.
+- Structure split/extract tests explicitly feed nonmonotonic/equal character alignment times, confirm chunk/segment boundaries remain valid and every resulting alignment start is inside its chunk. UndoSession tests confirm edits outside the recorded DocumentChange range survive undo and invalidated same-segment replacement yields StaleRevision without dropping history.
+- Store import test intentionally verifies invalid term makes setting and all dictionary contents unchanged. Corrupt DB open does not recreate or overwrite the damaged file. This reinforces existing RES-P3-014 (malformed aliases JSON is silently defaulted when read through terms), which remains a production read-path issue not covered by the integration fixture.
+- VDoc adversarial tests rewrite manifest size/hash to test semantic cross-reference validation, not merely checksum mismatch. Speaker spans include zero/max/overflow arithmetic, unsafe ZIP entry names and unknown major versions; open must leave original file bytes unchanged. open_with_limits tests max entry count/depth boundary and decompression bomb prevention.
+- VDoc history tests validate parent references/current revision/blob hashes, old 1.0 history-less files, 10 revision retention, restoring a pruned branch base, and shared content blobs. Backup restore validates SHA/manifest and preserves previous target as a sibling named 復元前; corrupted backup is not restored.
+- tampered() and saved() test artifacts are local fixture files, not destructive production cleanup targets. Cleanup leak is limited to OS temp storage and remains P3.
+- 3回目の反証で新規production P0/P1/P2なし。RES-P3-055を登録し、RES-P3-046にVDoc 4GB+ ignored testを追加。
+
+### 追加指摘
+
+- **RES-P3-055**: crates/vdoc/tests/vdoc.rs::dir/saved/tampered. Many successful tests and tampered fixtures leave process-named temp roots, WAV originals, source VDoc and tampered VDoc after completion. PID changes between runs, so next run won't clean old roots. RAII TempDir or guaranteed cleanup is needed.
+- **RES-P3-046**: Add VDoc 4GB+ ignored history test to the existing large-fixture cleanup issue; failure before final remove_dir_all can leave a >4GiB sparse fixture.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Batch publish/recovery | fault point/replacement identity/Unconfirmed/resume/output collision/legacy DBを確認 | fault tests実行・OS filesystem matrix |
+| Contract wire | tagged commands/events/JS safe u64/generated TS freshnessを確認 | TS generated artifact CI run |
+| Domain | document/recognition/structure/text/value boundaries・random differentialを確認 | ignored performance measurements実行 |
+| Editing | grapheme edit/batch random equivalence/undo/scope/stale revisionsを確認 | tests実行・large text benchmark |
+| EventPump | single handler thread/order/drain/panic isolationを確認 | stress test実行・close/post concurrent boundary |
+| Store | SQLite CRUD/import/backup/corrupt preservationを確認 | malformed alias JSON regression fixture |
+| VDoc | ZIP schema/limits/roundtrip/history/backup/audio/restore/recovery/cancelを確認 | 4GB+ sparse stress・tests未実行 |
+| Test hygiene | temp root cleanup across batch/store/vdoc fixturesを確認 | RES-P3-055 and RES-P3-046 guard |
+
+**結論:** Batch/Contract/Domain/Editing/Events/Store/VDocの13 test files、計177 tests・5,467行を3passで静的Deep Review。新規production P0/P1/P2なし。test cleanup候補RES-P3-055を登録し、RES-P3-046にVDoc 4GB+ testを追記。テスト/benchmark/CIは実行していない。コード修正・mainへのマージなし。Rust crate testsのこの範囲は静的レビュー完了、Tauri/frontend/build/package/docs領域のレビューは継続中。
