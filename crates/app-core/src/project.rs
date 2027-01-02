@@ -1368,6 +1368,9 @@ impl Core {
             read_only: None,
             pending_note: None,
         };
+        // 変更回数は 0 から数え直す。同じ文書（開き直し・ファイルの写し）では前に記録した鍵と
+        // 同じになりうるので、忘れて、最初の編集から記録する。
+        self.recovery.journaled = None;
         self.project_settings_changed();
         // `reset` で作った射影は前の音声のものなので作り直す。
         events.push(self.refresh_view());
