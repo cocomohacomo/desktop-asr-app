@@ -1893,3 +1893,56 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Resource limits | memory thresholds/next engine rebuild policyを確認 | hardware telemetry and threshold tuning |
 
 **結論:** Speaker relabel/CRUD・trim・unheard retention・atomic replaceの7ファイルについて、identity/trim/text contract、complexity/undo/filesystem durability、malformed counter/speaker/filesystem反証の3passを実施。新規P2はRES-P2-010/011、P3はRES-P3-033/034。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ26: Core recognition/audio timeline・playback/projection（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下4ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/recognition.rs（1396行）
+- crates/app-core/src/playback.rs（712行）
+- crates/app-core/src/projection.rs（401行）
+- crates/app-core/src/rename.rs（120行）
+
+関連するaudio::AudioSource/AudioTrack, domain TranscriptDocument/Chunk/Segment, Projector, Actor recognition/player dispatch, TextStage, Speaker mapping, playback audio playerと照合。test moduleは静的確認、実行なし。
+
+### 1回目: ASR final/timeline・audio bounds・projection contract
+- AudioTrack::open/open_sourceはAudioSource metadata/sample rate/frame countを保持。open_recordedはrecorded framesがsource実測と一致する場合だけaccept。input_range/with_context/rest_of_audioはaudio bounds内でrangeを作り、recognized segmentsをmuteしてresume。
+- to_sampleはNaN/Inf/nonpositiveを0、finite positiveをsample rate乗算+round+u64 saturating cast、totalへclamp。final_rangesはsame-channel lane_endをstart lower boundにし、t0/t1/speech t0/t1からpadded/speech rangeを作る。完全overlap/zero lengthはreject。
+- final_charsはraw_text/char_timesの同数時だけalignmentを付け、display textのgraphemeへunchanged mapping。normalizationで変わった文字はtime None、同じ文字は長いrewrite後も時刻を維持。
+- apply_finalはcurrent non-cancelling job、rerecognition/text stage buffering、timeline、speaker label/status、chunk ahead、new_chunks/outside、Segment::new、final_position、Document.with_partsを順に適用。FinalCommitted後にlost_head warningを出す。
+- restore_applied_finalはsaved document上でFinalが作ったsegment/chunkをrangeとchannel spoken mappingで探し、TextStage/SpokenFinalsを復元。restore_speaker_labelsはsegment char speakerからlabel→IDを戻し、決められないlabelを返す。
+- Playback supports Off/Segment/Range loops. Text position uses grapheme offset→sample range interpolation; play_from_text/set_loop_segment validate segment exists, loop range, current span, playback rate/volume. Document edits retarget current playback to a valid span or preserve old span if deleted.
+- Projection converts Segment/Chunk/lineage/marks/paragraph/speaker/status/trim/locks/suggestions into UI view. apply_patch requires base revision match, applies blocks by ID/anchor, then updates revision. If mismatch returns false and caller sends snapshot. Chunk summaries use range intersection.
+- このpassで新規P0/P1 audio timeline/projection mismatchは確定しなかった。
+
+### 2回目: memory/performance・playback lifecycle・event ordering
+- AudioTrack::input_range/with_context uses bounded range and shared AudioSource, no whole-file PCM copy unless preloaded asr_samples. from_16k_mono stores Arc<[f32]>. rest_of_audio constructs Continued input with previously recognized segments muted.
+- ASR start validates engine, no active job/recording, trim state, audio availability, resume position. whole-file job is true only for empty doc or valid interrupted/cancelled continuation. new_job increments Generation, clears whole_file flag, starts per-channel lanes at recognized_until.
+- Partial is only shown when live_partials enabled, current job non-cancelling, no rerecognition/text selection. Empty partial clears one channel. Final clears only its channel partial, other channel partial remains.
+- apply_final orders cross-channel overlapping finals by start time but does not reorder same-channel events or user-created chunk order. new_chunks subtracts future user chunks before adding, TranscriptDocument::new sorts chunks by start. Chunk IDs are collision-checked against document and prior new chunks.
+- Playback rate finite and within [0.5,2], volume finite and within [0,1], range loop requires a<b and b<=audio.frames. Player events are routed through Actor mailbox and late playback positions after stop are ignored by Core.
+- Projection caches Segment/Chunk views and derives summaries from document. Projector differential test compares random changed ranges against full projection; revision mismatch is fail closed.
+- Projection segment/chunk arrays and playback state are bounded by document size; no new P2. Large doc projection/time-to-view benchmark not run.
+
+### 3回目: stale jobs・malformed times・counterexample
+- current_job excludes cancelling job for ordinary UI delivery; current_job_for_journal includes it so already accepted durable callbacks can be drained and replayed before terminal boundary. Actor drain_asr_lane runs before JobFinished. Cancel success suppresses native callbacks, cancel failure finalizes on stop.
+- final_ranges clamps times to total and lane_end; empty/overlap final does not create Segment. final_chars alignment uses unchanged mapping and raw/time count equality. Segment/Document constructors validate range/ID/order/overlap.
+- restore_applied_final uses get(*from..) and chunk? guard before index, so out-of-range cursor returns no chunk rather than panic. Cursor advances only when matching chunk found.
+- AudioTrack::open_recorded mismatch rejects estimated/corrupt measured lengths; tests include VBR MP3 without known length and measured-length mismatch. Alignment tests cover long rewrite and no-times all-none.
+- Playback loop range/segment deletion handling preserves old span if segment deleted while playing; invalid loop target when playing stops playback. Stopped mode may retain Segment loop mode until play attempts and rejects missing target, which is intentional UI state.
+- Projection apply_patch validates base revision and block identity/anchors; stale patch returns false. No stale patch can be partially accepted because changes are applied to cloned view then swapped on success.
+- No new P0/P1/P2/P3 in this batch. Numeric overflow in time conversion is bounded by audio frames in production; sample offset passed to final_chars is 0 in current apply_final path. No issue registered.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Audio timeline | open/recorded/import/continued/mute/context boundsを確認 | long VBR/seek/read integration |
+| Final application | per-channel lane/chunk/speaker/alignment/overlap orderingを確認 | multi-channel concurrent final stress |
+| Recovery rebind | saved Final segment/chunk/speaker label restorationを確認 | full crash replay integration |
+| Playback | rate/volume/loop/text seek/retarget/late position guardを確認 | real device callback timing |
+| Projection | revision patch/anchor/summary/full projection counterproofを確認 | large transcript UI benchmark |
+| Memory | AudioSource Arc/streaming range/no full copy pathを確認 | multi-hour transcript RSS |
+| Rename wrapper | Core ProjectState::rename_project validation is reused | rename race covered in RES-P3-021 |
+
+**結論:** Core recognition/audio timeline・playback/projectionの4ファイルについて、ASR/timeline/projection contract、memory/playback lifecycle, stale/malformed/counterexampleの3passを実施。新規指摘なし。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
