@@ -16,6 +16,7 @@ foreach ($s in $Steps.Split(',')) {
     'inst2' { Ps1 install.ps1 -Run inst2 -Old (Get-ChildItem "$dt\release-v30" -Recurse -Filter '*setup.exe')[0].FullName -New (Get-ChildItem dist -Recurse -Filter '*setup.exe')[0].FullName }
     'c3' { Ps1 rc.ps1 -Run c3 -Tests HOUR -From c1 }
     'c3b' { $env:HOUR_DOC = "$rc\c3\hour.vdoc"; Ps1 rc.ps1 -Run c3b -Tests HOURDOC -From c1 }
+    'c4b' { Ps1 rc.ps1 -Run c4b -Tests BIG4G }
     'c4' { Ps1 rc.ps1 -Run c4 -Tests BIG4G }
     'c5' { Ps1 rc.ps1 -Run c5 -Tests LONGREC }
   }
