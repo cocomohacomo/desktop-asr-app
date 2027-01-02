@@ -3750,3 +3750,65 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | MainEditor dispatch | global vs timeline vs boundary routing traced | browser end-to-end keyboard tests |
 
 **結論:** Keyboard shortcut定義/設定/衝突検出、editKeyPolicy、SpaceKey/IME、useSpaceKey、segmentCommands、CommandMenu/EditorCommandMenu、関連テストを3 passで静的レビュー。新規P0/P1/P2なし。Batch 50のRES-P2-026〜028を重複登録せず維持。コード修正なし。テスト未実行。mainへのマージなし。次はexport audioのCore/actor/backend経路とMainEditorの残りcommand dispatch、speaker/voiceprint actionsを分けてレビューする。
+## Batch 52: Audio export actor・VDoc encoder・Tauri export file boundary
+
+### 対象ファイル・範囲
+
+- crates/app-core/src/actor/audio_export.rs (216 lines)
+- crates/app-core/src/replacing.rs (321 lines)
+- crates/vdoc/src/encode.rs (371 lines)
+- apps/desktop/src-tauri/src/export_file.rs (357 lines)
+- apps/desktop/src/backend/tauriBackend.ts (250 lines)
+- apps/desktop/src/backend/tauriBackend.test.ts (68 lines)
+- crates/app-core/src/actor.rs (1,484 lines): ExportAudio dispatch, AudioExported message, actor lifecycle and worker ownership selected ranges
+- crates/app-core/src/actor/shutdown.rs (779 lines): shutdown drain/join and unfinished worker tracking selected ranges
+- apps/desktop/src-tauri/src/lib.rs (1,130 lines): choose_paths/export grant/write_export_file/handler registration selected ranges
+- apps/desktop/src/app/exportCommands.ts (159 lines), StatusBar.tsx (268 lines), MainEditor.tsx (audio export dialog wiring) cross-check
+- Related vdoc audio source and format tests inside encode.rs/audio_export.rs.
+
+### 1回目: command flow・data ownership・file write contract
+
+- ExportDialog→exportCommands.exportTranscript→askExportPath→Backend.writeFile/ExportAudio→Tauri invoke/Core actor→VDoc encoder→atomic replacement→CoreEvent Notice/StatusBar resultの経路を追跡。
+- Actor::export_audioのsingle-flight flag、recording/trim rejection、audio source clone、format feature gate、worker spawn、AudioExported mailbox、success/failure Noticeを確認。
+- Tauri choose_pathsはexportFile dialogで選ばれたpathをExportGrantsへ追加。write_export_fileはraw IPC bodyとencoded path headerを検査し、grantを一度だけ消費してwrite_atomically_in_parentへ渡す。
+- ExportGrantsはabsolute path/file name/parent canonicalizeを要求し、exact path + canonical parentを保存。write_atomically_in_parentはparent canonicalize、selected parent一致、target symlink/directory拒否、unique create_new temp、write_all/sync_all、parent再canonicalize、rename、failure cleanupを確認。
+- app-core replacing::Tempはcreate_newのunique temp、opened file identity (same_file::Handle)、sync前のfile identity、replace後のcleanup ownershipを確認。Windows AAC writerがtemp pathを再openするケースのidentity確認も追跡。
+- VDoc export_audioはsame_formatならcopy_original、WAV/FLAC/MP3/AAC encoder、AAC native path、sample rate/channel conversion、BufWriter flushを確認。既存Batch 27のsame_format extension-only findingをcross-check。
+- MainEditor audioAvailable/recording/AAC platform gating、session.run rejectionがlastResultへ反映されStatusBarで表示されることを確認。AudioExported success/failure NoticeもCore event streamで表示される。
+
+### 2回目: failure・concurrency・durability・security
+
+- Actor single-flight: actor message処理は直列で、thread spawn成功後にaudio_exporting=trueをセットし、AudioExported messageはexecute return後に処理されるため、極短時間worker完了でもflag false raceは成立しない。2本目はLockedで拒否。
+- Audio export workerはaudio source cloneを保持し、actor mailboxへ完了を送る。shutdown時のworker JoinHandleは保持されず、shutdown drainはsave_workers/journal/recording等を待つがaudio_exporting workerはjoin対象でない。これは既存RES-P3-004（Audio Export worker shutdown lifecycle）の根拠を再確認。
+- replace_withは書き込み前にunique tempをcreate_newし、途中失敗時は元targetを維持し、自分のtempだけをidentity確認後に削除。並行書き込みはtempが分離し、rename結果は1つの完全ファイルになる。replace targetのsymlink/parent path behaviorを確認。
+- Tauri ExportGrantsはone-shot exact path authorization。parent symlink retarget before take/after takeのテストがあり、canonical parent mismatchで拒否。target symlinkはsymlink_metadataで拒否し、renameはtemp→canonical targetの置換。raw IPC body以外は拒否。
+- ExportGrants::takeはcanonical parentのpath stringを比較するため、親ディレクトリ自体が同じcanonical pathで別inodeへ置換される極端なraceはidentityで検出しない。ただし攻撃者が選択済み親directory自体をrename/recreateできる権限を持つ場合であり、通常のsymlink retargetとは異なる。P2へ昇格する根拠は不足、directory-handle/openatによる強化候補として記録。
+- ExportGrants::takeはwrite前にgrantを消費する。write失敗後は同じpathを再利用するためにdialog再選択が必要だが、再選択で復旧できるため安全性/データ整合性のP2ではない。
+- Tauri export_fileのrename後に親directory fsyncはない。プロセス異常終了後のrename durabilityは保証されないが、export outputは再生成可能で、既存targetの途中破壊は避ける設計。P3 durability candidateに留める。
+- Actor::audio_exportedはaudio_exporting=falseを先に戻し、bytes/path successまたはerror Noticeを出す。thread spawn failureはCommandResult rejectedを返し、useDocumentSession.runがlastResultへ設定、StatusBarはrejected messageをrole=alert表示する。
+- VDoc same_formatはAudioSource.extension()を形式判定に使う。拡張子と実codec/containerが一致しない場合に誤ったbyte copyを行う既存RES-P2-012を再確認。Batch 52で別IDを追加しない。
+- Audio export tests statically inspected: WAV/FLAC/MP3/AAC output sizes, temp replacement, mid-write failure preserving old target; replacing tests cover concurrent writes, identity swap, stale temp, target folder; Tauri export_file tests cover percent decode, grant one-shot, symlink target/parent, replacement cleanup. Tests were not run.
+
+### 3回目: counterexample・false positive・test gap
+
+- 新規P0/P1/P2なし。RES-P2-012（same_format extension-only detection）を再確認。source extensionだけではactual container/codecを証明できず、same extension but wrong bytesのcounterexampleは成立する。format probe/verified source metadataを使う修正方向を維持。
+- RES-P3-004を再確認・根拠補強: AudioExport worker is spawned with detached thread and only sends Message::AudioExported; Actor does not retain JoinHandle. shutdown worker join/drain does not include audio_exporting. If process exits while long export is in flight, export may be interrupted and its temp file may remain; actor won't deliver completion Notice. Target file is replaced only after completed write+sync, so this is a cleanup/notification/lifecycle P3, not target corruption.
+- False-positive review: actor rejection from a second export or recording/trim transition is not silent: session.run stores rejected CommandResult in lastResult and StatusBar renders message/role alert. Do not add a duplicate rejection-notification issue.
+- write_atomically_in_parent parent symlink retarget tests cover both before grant consumption and after take. Path string canonicalization does not prove inode identity under a directory replacement race, but local process requires write/rename rights to selected parent; no P2 exploit demonstrated.
+- replace_with may not fsync parent directory after rename. Since exported file is user-regenerable and temp sync is performed, retain as P3 durability follow-up, not a confirmed data-loss P2.
+- Tauri export path grant one-shot behavior and failure retry requiring reselect are deliberate least-privilege behavior. No bypass path identified outside explicit test-only DESKTOP_ASR_PATH_PROMPT mode.
+- No dedicated Tauri IPC integration test validates raw body, percent-encoded path header and grant together. Current unit tests cover underlying helpers only. Windows Media Foundation AAC, real file dialog, same-file overwrite, large-file memory, app shutdown during active export, and cross-platform rename semantics require CI/device testing.
+- Static inspection only; cargo test/clippy, VDoc codec integration, Windows AAC, Tauri IPC, filesystem fault injection and shutdown integration were not executed.
+
+### Batch 52 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| ExportAudio actor lifecycle | single-flight and completion event traced | RES-P3-004: retain/join or safely drain worker at shutdown |
+| Audio format/codec | WAV/FLAC/MP3/AAC path traced | RES-P2-012: actual codec/container probe |
+| Atomic replace | temp identity, sync, failure cleanup reviewed | parent directory sync durability follow-up |
+| Tauri path grant | one-shot exact path and symlink checks reviewed | directory identity race hardening and IPC integration |
+| Rejected command feedback | lastResult/StatusBar shows rejection | none beyond UI tests |
+| Native AAC | Windows-only path and file handle semantics traced | Windows device test and shutdown interruption test |
+
+**結論:** Audio export actor/worker、VDoc encode path、atomic replace helper、Tauri export grant/file writer、backend IPC、StatusBar rejection feedbackを3 passで静的レビュー。新規P0/P1/P2なし。既存RES-P2-012を再確認し、RES-P3-004のshutdown lifecycle根拠を補強。コード修正なし。テスト未実行。mainへのマージなし。次はspeaker/voiceprint actions、recognition command dispatch、app-core actor command guardの残りをレビューする。
