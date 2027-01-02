@@ -4475,3 +4475,61 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Transcript/file export | path grant、atomic temp write、format/export command wiringを確認 | picker rejection、directory durability test |
 
 **結論:** Batch processing UI / progress / cancel / retry / output publish、関連Actor/DB/Mock/contract/tests、transcript/file export bridgeを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-029**（CancelBatchが実行中Jobをstop flag前にDB Cancelledへ遷移させ、save/publishへ進んだworkerと競合して成果物公開・state再遷移・staging recovery metadata消失を起こし得る）1件。新規P3正式登録なし。picker rejection/command連打/file progress timer/出力dir durabilityは候補として記録。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはBatch processing command routing / startup restore / app shell state bridgeの残余と、その他未レビュー範囲を重複排除して継続する。
+
+
+## Batch 63: Startup / app state bridge / event generation and delivery（2027-01-02）
+
+### 対象とレビュー境界
+- Tauri startup: apps/desktop/src-tauri/src/startup.rs、lib.rs::run/start_core/prepare_core/open_main_window、hung-page監視、page-loaded/splash/engine-ready同期。
+- Core actor startup: CoreHandle::prepare、Prepare/Attach/Subscribe/Unsubscribe、Core::snapshot_events、startup recoveryの初期状態配送、crates/app-core/tests/startup.rs。
+- Frontend bridge: useDocumentSession.ts、AppShell.tsx、startupPhase.ts、resyncGate.ts、partialDisplay.ts、Tauri Backend、channelSubscription/sharedSubscriptionと関連tests。
+- Event transport: crates/events/src/generation.rs、pump.rs、threading tests、およびASR adapter/Actor mailboxとの呼び出し関係。
+- Batch58でレビュー済みのwindow lifecycle/close/hung-page/subscribe retryの全体を重複再登録しない。Batch63はstartup sequencing、state snapshot、Frontend buffer lifecycle、EventPump public barrier APIに限定。Batch54/58で確認したASR mailbox/terminal orderingは呼び出し契約の確認に留める。
+
+### 1回目: startup state / contract / dataflow
+- Tauri runはstartup::begin→setup→splash→CoreHandle::spawn(empty_core)→CoreHandle::prepare→open_main_window。Core準備はActorのPrepare messageで実行し、UI側setup/main threadをASR library/device initializationで塞がない。
+- PrepareはActor message loopの先頭に投入され、Prepare closureが完了するまで後続Execute/Subscribeは処理されない。準備完了後、ActorはPrepared.coreを置換してAttach処理を同期実行し、その後にキュー済みSubscribeを処理する。起動途中のempty_core snapshotをUIへ漏らさない設計で、startup testが100ms内にsnapshotを受けないこと、prepare完了後にprepared document/statusが届くことを確認している。
+- subscribe_postedは登録を待たずidを返す。Subscribe処理はCore.snapshot_events + RecentProjectsChanged + 必要ならInputDevicesChangedを先にdeliverし、sinkが全イベントを受け取れた場合だけActor.sinksへ格納する。Tauri Channelの失敗時は非JSONエラーでsinkを外す。unsubscribeはActor messageで登録を除去し、CoreHandle::unsubscribeはActorの処理完了を待つ。
+- snapshot_eventsはDocumentSnapshot、UndoStateChanged、StatusChanged、PlaybackStateChanged、Voiceprint、Project、Backups、Leftovers、Recoveries、ASR settings、Dictionaries、KeyBindings、Features、AppDbBackups、Batchの現在値を送る。Attach後に変化するrecent/recovery/device等はActorが追加イベントをbroadcast。UIは初回snapshotを受けて状態を初期化する。
+- useDocumentSessionはbackend.subscribeをEffect内で開始し、DocumentPatch適用失敗時はcreateResyncGateでGetDocumentSnapshotを同時1回に制限。accepted時はDocumentSnapshot到着でsettled、rejected/invoke failureではpending解除。backend切替/Unmount時はsubscription解除とpending rAF cancelを行う。
+- PartialDisplayBufferは最新Partialを保持し、generationが古い同一jobイベントを捨て、rAF単位でpaint。PartialClearedは対象jobのpendingを落とし、clear markerを次回paintで消費。これは高頻度PartialをReact state更新から間引く役割。
+- channelSubscriptionはgenerationで古いchannelを無効化、遅延open成功時はclose、失敗時に指数backoff retry、exhaustion時failed通知。sharedSubscriptionはCoreEventを1本のchannelで共有し、first snapshotを後から購読するcomponentが取りこぼさないようjoinAfterFirst=falseを設定。Streamはsnapshot不要なのでtrue。
+- EventPumpはsingle workerで受理順にdispatch。max_pending/max_pending_bytesでbackpressure、shutdown時は有限待機後もFinalを捨てずに受理、handler/on_panic panicを隔離し、queued_at/pending metricsをhandler完了後に整合させる。JobGenerationTrackerはjobごとのlatest generationとactive setでcancel/restart後のstale eventを拒否。
+- startupPhaseはstatus nullならcore、live engine preparingならengine、それ以外はnull。ASR unavailable/errorでもcore UIは操作可能で、準備表示が永久に残らない。
+
+### 2回目: async race / failure / resource / persistence
+- Prepare closureがpanicした場合はActor threadのmessage loop外側にcatch_unwindがなく、Actorが停止し得る。ただしproduction prepare pathはload_asr/engine initializationをResultで扱い、player join panicはunwrap_or_default、voiceprint/store setupの失敗はUnavailableへ縮退する。通常のOS/モデル不備でpanicする証拠は見当たらず、panic injection未実施のため新規P2にはしない。panicが起きた場合にUI側のsubscription retryだけではCore Actorを再起動できない点はP3 fault-injection候補。
+- CoreHandle::prepareは送信失敗を無視し、voidを返す。ただしstart_coreが直後に作るActorを保持して呼び、通常はshutdown前の起動経路のみ。Actor spawn自体はthread::Builder spawn結果をexpectでpanicする。thread resource exhaustion時の起動回復UIはなく、環境故障時のhardening候補に留める。
+- subscribe_postedはSubscribe message enqueue成功だけでSome(id)を返し、Actor側の初回deliver結果は返却しない。Tauri invoke側はIDを受け取りready扱いするため、subscribe commandがaccepted後に初回snapshot deliveryが失敗した場合はActor sinkが登録されない一方Frontendはreadyのままになる可能性。ただしChannel送信がcommand応答より先に失敗する実際の再現条件は未検証。channel close/failed retryと重複するためP3 observability/test candidateとして記録。
+- channelSubscriptionはopen promiseのreject時のみretryする。open promiseがresolve/rejectどちらにもsettleしない場合、状態はpendingのままretryしない。Tauri invokeの永久hangは通常のIPC失敗とは別で、hung-page監視もUI main page aliveを監視する別経路。subscribe invokeのtimeout/retryは未実装候補だが、現在のTauri invokeがsettleしない故障の実証がないため正式指摘にしない。
+- resyncGateはacceptedのGetDocumentSnapshotに対してsnapshot eventが来るまでpendingを維持する。ActorのGetDocumentSnapshotはacceptedとsnapshot_eventsを同じActor command経路で返し、command resultよりevent deliveryが遅れてもsnapshotでsettledする。rejected/IPC failureではpending解除する。受理済みsnapshot eventがchannelで失われた場合はsubscription retryが新しいsnapshotを再送するため、通常のchannel recoveryで復旧可能。
+- PartialDisplayBufferの_flushScheduledはtakeForPaintでのみfalseへ戻る。useDocumentSession cleanupはpending rAFをcancelAnimationFrameするが、bufferのscheduled flag/pending/cleared markerをresetしない。backend prop切替またはEffect teardownがrAF callback実行前に発生すると、callbackはcancelされる一方_flushScheduledはtrueのまま残る。新BackendからPartialUpdated/PartialClearedを受けてもmarkScheduled()がfalseを返し、以後rAFが再予約されずPartial表示が永久に更新されない。さらに古いbackendのpending Partialがbuffer/stateに残り、新backendの初回Partialが届くまで古い一時本文を表示し得る。RES-P3-072として正式登録。
+- EventPump::drainはsender lock下でposted targetを取得し、completedがtargetへ到達するまでCondvar待機する。worker handler自身がdrainを呼ぶと、現在処理中のsequenceがtargetに含まれる一方、completedはhandler return後にしか進まないためself-deadlockする。EventPoster::postはworker_threadを検出してreentrant capacity waitを避けるが、drainはworker thread判定を行わない。public APIとしてcallbackから誤用できる。RES-P3-073として正式登録（callback context禁止の明記またはworker threadでno-op/errorにする防御が必要）。
+- EventPump close/close_withinはsender sealとpending drain/join、timeout時detachを行う。handler panicとpanic callback panicを隔離し、accepted eventsは順序維持で処理する。drainは呼出元がworker外である前提ならsequence barrierとして整合。既存stress testsは複数producer/close race/handler panicを扱うが、handler内drainを扱うテストはない。
+- JobGenerationTracker::invalidateはactive setからjobを外し、latest generationを保持する。startはlatest.next()で世代を進めるため旧generationを再有効化しない。generation overflowの扱いはdomain::Generation実装側の境界であり今回の主対象外、既存のJobId/Generation validation範囲と重複する新規所見なし。
+- Core actor startup snapshotはsingle writer message orderによりAttach前のSubscribeが準備待ちとなり、Attach後にsnapshotを生成する。subscription delivery順序はActor内で直列化される。Initial snapshotと後続broadcastの間にイベントを取りこぼす窓は確認しなかった。
+- useDocumentSession effectはpartial RAFだけをcancelし、backend.contractVersion().then(setCoreVersion)にはcatch/cancellationがない。IPC rejection時にunhandled promise rejectionとなる可能性があるが、状態同期や音声データに影響せずP3の小規模hardening候補。session stateをbackend変更時に初期化する設計ではないため、同一componentでbackend instanceを差し替えるケースではsnapshot到着まで前backendの状態が一時表示され得る。通常起動ではBackendはstable instance。
+- AppShell close/status waiterのtimeout後cleanup不足はRES-P3-067既存。Batch63で再確認したが重複登録しない。Tauri window reload/close/hung page/channel retriesの既存課題はBatch58でレビュー済み、今回の新規課題と混同しない。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P3-072 counterexample: Backend A emits PartialUpdated → schedulePartial sets _flushScheduled=true and stores RAF id → backend prop changes before RAF callback → effect cleanup cancels RAF but leaves buffer scheduled flag true → Backend B emits PartialUpdated → markScheduled returns false → no paint callback is queued. The bug is independent of event generation; it is buffer scheduler lifecycle mismatch. If old callback already ran before cleanup, takeForPaint resets flag and this specific failure does not occur.
+- RES-P3-072 tests: use fake requestAnimationFrame/cancelAnimationFrame. Emit partial on A, hold callback, rerender hook with B, assert A callback cancelled, emit B partial, flush frame, expect B text visible and no stale A text. Also test PartialCleared during backend swap and StrictMode effect cleanup/restart.
+- RES-P3-073 counterexample: EventPump handler is invoked for sequence N; inside handler call pump.drain(); drain reads posted >= N and waits while completed < N; current handler cannot return to worker loop to publish completed=N until drain returns. Deadlock is deterministic. Existing asr_adapter::LiveEngine uses drain from an external engine thread after native cancel/reset, not inside pump handler; therefore current production caller avoids the issue. This is public API robustness issue, P3 rather than current production P2.
+- RES-P3-073 tests: create pump with handler that attempts drain via shared holder; assert callback-context call is rejected/no-op or add compile-time/documented contract plus debug guard. Keep external drain barrier test verifying all accepted events complete.
+- false positive exclusions: actor Prepare is queued before Subscribe in start_core, and actor processes Attach before subsequent Subscribe, so empty-core snapshot is not leaked. subscribe snapshot and subsequent broadcasts share single Actor thread. Resync gate resets on rejected/error and accepted snapshot delivery; subscription retry replays initial snapshot. EventPump close seal wakes blocked posters, handler panic is isolated, pending counters are settled before completed sequence publication. JobGenerationTracker retains latest generation after invalidate. Batch58 RES-P3-067 remains existing.
+- Coverage gaps: no useDocumentSession backend-swap/RAF-cancel integration test; PartialDisplayBuffer unit tests cover generation ordering but not schedule cancellation. EventPump tests cover concurrent post/close and handler panic but not reentrant drain. Startup tests cover Prepare-vs-Subscribe and shutdown registration but not Prepare closure panic or worker spawn failure. Tauri channel tests cover delayed open completion/retry/close but not indefinitely pending open or initial snapshot send failure. No startup fault-injection/real WebView multi-window reconnect test in this pass.
+- P3 candidates not formally numbered: contractVersion invoke rejection is unhandled; channel open promise hang has no timeout; Actor Prepare panic is not contained and actor cannot restart; Tauri first snapshot delivery failure isn't surfaced to frontend.
+- Static review only. No Vitest, cargo test, clippy, TypeScript, lint, Tauri build, real WebView restart, OS startup, or fault-injection tests executed.
+
+### Batch 63 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Startup sequencing | Prepare→Attach→SubscribeのActor順序を確認 | Prepare panic/spawn fault injection |
+| Initial snapshot / state sync | 初期snapshotと後続broadcastはActor内で直列化 | 初回Channel delivery failure observability |
+| Frontend resync | rejected/errorでgate解除、accepted後snapshotでsettle | channel invoke hang timeout candidate |
+| Partial buffer lifecycle | rAF cleanupとbuffer flag lifecycleが不一致 | RES-P3-072 backend swap後にPartial表示停止 |
+| EventPump | ordering/backpressure/panic/close barrierを確認 | RES-P3-073 handler内drain self-deadlock |
+| Generation tracking | cancel/restartで旧世代を無効化 | overflow/fault boundary tests |
+
+**結論:** Tauri startup/Prepare/Attach、Actor initial snapshot、Frontend Backend subscription/state bridge、resync/Partial buffer、EventPump/JobGenerationTrackerを3 passで静的Deep Review。新規P0/P1/P2なし。新規P3は RES-P3-072（useDocumentSessionのbackend切替時にrAF cancel後もPartialDisplayBufferのscheduled flagが残り、以後のPartial表示が停止）と RES-P3-073（EventPump handler内からdrainを呼ぶと現在イベントの完了を自分で待つself-deadlock）の2件。その他、startup panic containment、channel open timeout、初回snapshot delivery failure、contractVersion rejectionは候補記録。コード修正なし。テスト/CI未実行。mainへのマージなし。次Batchは残る画面/OS bridge/全体統合境界を依存グラフで分割し、既レビュー領域との重複を除いて継続する。
