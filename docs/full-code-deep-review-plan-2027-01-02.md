@@ -4647,3 +4647,59 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Dictionary CSV workflows | decoding and command boundaries clear; async unmount/switch candidates | deferred command lifecycle tests |
 
 **結論:** Settings UI remainder、generic dialogs、FilePicker、ChangeHistory/About/Dictionary dialog、settings searchを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-030**（SettingsPanel以外のaria-modal dialogでTab focusが背景へ逃げ、Escape handlerも届かなくなるmodal focus isolation欠落）と **RES-P2-031**（FilePickerDialogがlistbox/option roleを公開しながらcontainer/optionsがfocusableでなくkeyboard navigation/activationを提供しない）2件。新規P3は **RES-P3-076**（generic modal close後にopenerへfocusを戻さない）と **RES-P3-077**（FilePickerDialog go()のdirectory requestsがout-of-order完了すると古い結果で新しいfolder stateを上書き）2件。既存P3-069 path delimiter limitationは重複登録しない。コード修正なし。テスト/CI/axe/実機スクリーンリーダー未実行。mainへのマージなし。次Batchは残りのmenus/context menus/side panels/notification stack、OS permission/error presentationと未レビューUI/CSSを依存グラフで分割して継続する。
+
+
+## Batch 66: Context menus / popovers / side panel / notice stack / status presentation（2027-01-02）
+
+### 対象と境界
+- Context / command menu: `CaretMenu.tsx` / CSS、`EditorCommandMenu.tsx`からの接続、`PopoverButton.tsx` / CSS、`MenuItems`、PlayerBar / QuickMenu / AddCommand / RecordingSourcePicker / Timelineの呼び出し境界。
+- Side panel: `useSidePanel.ts`、`SideMenu.tsx` / CSS、WidthHandle、ProjectInfoPanelとそのメタデータ保存経路、HistoryPanel。
+- Notices and status: `NoticeStack.tsx`、`noticeQueue.ts`、`noticeIpc.test.tsx`、NoticeBadge、StatusBar、StartupStatus、RecordingSourcePicker / SignalIndicator。
+- Batch64のQuickMenu/keyboard shortcut設定、Batch65のgeneric modal/FilePickerは再レビュー対象外。Batch58/63のTauri通知・window lifecycleは通知の表示境界だけを確認。
+
+### 1回目: component contract / state / dataflow
+- CaretMenuはbody直下のportal。表示位置はmenuPlaceでviewport内にclampし、ResizeObserverとwindow resizeで再配置。初期focusはdata-autofocus、次にinput/button/select/tabIndex=0。Escapeはwindow keydown、outside mousedown captureで閉じる。子のメニュー項目はbuttonを基本とし、role=dialogでlabelを付ける。
+- PopoverButtonはtriggerのIconButtonとbody直下portalのpanelを持つ。open時にchecked buttonまたは最初のenabled button/inputへfocus。Escapeはclose()経由でtriggerへfocus復帰、outside pointerdownとresizeで閉じる。Tab keydownではpanelを閉じる。MenuItemsはrole=menu、button role=menuitem/menuitemradio、ArrowUp/Downでenabled button間を循環。利用箇所はPlayerBar、QuickMenu、AddCommand、RecordingSourcePicker、Timeline。
+- useSidePanelはUI prefsのopen/pinned/width/tabに加え、ephemeral peeking/beside stateを持つ。900px以下は常時overlayでpin無効。wideではpinned/besideで本文横、unpinnedはoverlay。resizeでpeekingをreset。useAutoHideはoverlay時のみpointerenter/leave、focusout、outside pointerdownを監視し、350ms後にmouse/focusが外れた場合close。data-popover/aria-modalはパネルの一部として扱う。
+- SideMenuはaside/section/rail構造。panel tab triggerにaria-expanded/aria-controls、railはrole=group。WidthHandleはvertical separator、pointer captureによるdrag、ArrowLeft/Right、double-click reset。HistoryPanelはrevision/historyBusy変化後300ms debounceしてGetChangeHistory。SegmentPanelはactiveSegmentIdで対象を引き、speaker usage/talk timeをmemoize。
+- ProjectInfoPanelはdraft/latest/sent/echoes refsで入力とCore echoを分離。入力停止800msまたはblurでtidyMetadataしてSetProjectMetadata。unmount cleanupでもcommit。拒否時はerror表示、sentを条件付きrollback。metadata受信時は自己echoを除外し、録音時刻だけの更新は編集中の他フィールドを保持。custom field reorder/add/remove、saved key suggestions、readOnly分岐を持つ。
+- NoticeStackはfloatingNotices上限5件。普通のnoticeは5秒、attention noticeは12秒でfade transition 400ms後にonFade。hover中はheldでtimer停止。attention noticeはfadedでqueueに残りNoticeBadgeへ。NoticeQueueは同code/message重複除去、MAX_NOTICES=5、MAX_ATTENTION=50、resolution codeで旧noticeを除去。NoticeCardはerror=alert、その他=status。NoticeBadgeはattention一覧をrole=dialogで表示しEscape/outside mousedownで閉じる。
+- StatusBarは録音/ASR/batch/engine/issue/lastResult/memory limitをまとめてrole=status表示。lastResult rejected時はrole=alertとrejectGuide/action。録音停止8秒超でstall文へ切替。StartupStatusはphase開始から60秒でslow文へ切替。RecordingSourcePickerは一覧を初回取得し、表示中はSetInputLevelTestをon/off、SignalIndicatorがinputLevelsを購読して状態を表示。
+
+### 2回目: keyboard / focus / async race / failure / resource
+- PopoverButtonのTab処理はevent.preventDefaultせずsetOpen(false)だけを実行する。Tab keydown時点でfocus中のportal内button/inputをunmountするため、ブラウザ既定のTab移動が実行される時点でactive elementがDOMから消えている。triggerへfocusを戻す処理もTab経路にはない。次のTab先がtrigger直後の自然な順序になる保証がなく、document先頭側へ飛ぶ/ bodyへ落ちる可能性がある。PopoverButtonは複数の画面で共用されるためkeyboard focus orderへの影響が横断的。RES-P2-032として登録。
+- PopoverButtonのEscape/item selection closeはclose()でtrigger focusを戻すが、Tab closeだけはsetOpen(false)。close semanticsが経路によって異なる。MenuItemsはArrowUp/Down循環のみでHome/Endを実装せず、role=menuの一般的なkeyboard contractと差がある。主問題はTab unmount/focus orderであり、Home/End不足はP3未満の改善候補。
+- CaretMenuはfocusを最初の項目へ移すが、Escape/outside click後に元のeditor caret/triggerへfocusを戻さない。呼び出し元はCtrl+Spaceのcaret menuで通常のボタンtriggerを持たないため、保存すべきactiveElement/selection復帰先を別途設計する必要がある。メニュー項目unmount後にfocusがbodyへ落ちる可能性。RES-P3-078として登録。
+- NoticeBadgeはtrigger clickでpanelを開くが、panel内へfocusを移さない。panel内のbuttonへTab移動後、EscapeでsetOpen(false)するとfocused descendantがunmountし、triggerへのfocus復帰がない。outside mousedown closeでも同様に、閉じる操作の前にpanel itemへfocusがあればfocus contextを失う。role=dialogだがaria-modalは指定せず非modal popoverとして扱われる。RES-P3-079として登録。
+- useAutoHideのhideIfLeftはholdsFocus(root)とglobal querySelector('[data-popover], [aria-modal]')でcloseを抑止。別の場所に存在するpopover/modalでもquerySelectorがtrueになり、現在のSideMenuと無関係なoverlayが開いている間はside panelのauto-hideが抑止される。通常は短時間の共存でありデータ破壊なし。対象popoverの所有関係を識別しない点はP3候補に留める。
+- useAutoHideのoutside handlerはroot.contains(target)またはtarget.closest(PART_OF_PANEL)を判定。PointerEvent targetは通常Elementだが、型上はEventTargetであり、将来Shadow DOM/Text node等の境界でElement前提が崩れるとclosest呼出しが安全でない。現行のpointerdown target実装ではElementが通常であり、実害未確認のため指摘にしない。
+- SideMenu WidthHandleはpointer captureとpointercancel/upで終了し、releasePointerCaptureを実行。pointercancel後にも同じend処理を呼ぶため、captureが既に失われた場合の例外可能性を検討したが、Pointer Eventsのcapture release後のreleasePointerCaptureはDOMExceptionとなり得る。pointercancelがcaptureを暗黙解除した後にendがreleasePointerCaptureを呼ぶため、pointercancel時に例外が発生し得る。end内のdrag.current=nullとonDrag(null)がreleasePointerCaptureより後なので、例外ならdrag stateとpreview widthが残る可能性。RES-P3-080として登録。
+- ProjectInfoPanel commitはsentを先行更新し、echoesに値を追加。reject時はecho除去し、sentが同じ場合のみbeforeへ戻す。連続commitのreject/resolve順が逆転した場合、古いrejectが後続成功後にもsetError(result.message)を行い、現行値が保存済みでも古いエラー表示が残る可能性。Core command処理順と応答順の保証がこのUIコードからは分からないためP3候補として記録し、command response order testが必要。
+- ProjectInfoPanelのunmount cleanupはcommitRef.current()を呼ぶ。commitはtimerをclearし、readOnly/invalid/sent equalityを確認。readOnlyでは送信しない。送信中の値はechoesで保持する。unmount後のpromiseはsetErrorを試みるがReact側で無視される。明確な未保存消失経路は静的には確定せず、既存P2-001等との重複なし。
+- NoticeStack held effectはheld切替時にtimerをclear/restart。notice object identityが変わるとtimerも再始動するが、notice itemが同じならqueueは既存item参照を維持する。MAX_ATTENTIONで古いattentionを落とす仕様は明示されており上限を超えた無制限保持ではない。
+- NoticeBadge countが0になるとclose effectでpanelを閉じる。items dismiss-allは同期的に複数onDismissを呼ぶが、React state batchにより最終countでcloseする。NoticeStack error role=alertと親aria-live=politeの組合せは二重通知の可能性を検討したが、ブラウザ/AT依存で断定できずP3未満。
+- RecordingSourcePickerのmetering effectはselected/kind/metering変更で旧active=false、新active=trueを送る。command promiseをawaitせず、rapid toggleではactive=true/falseの完了順序が逆転し得る。Backend actor command順序が送信順を保持するなら問題なし。既存Actor command serializationの境界であり、UI単体からraceを確定できないため重複登録しない。
+- SignalIndicatorは250ms intervalでnowを更新し、levelsを読むたびlastSoundAtを更新。音声レベルの購読がある間だけmountされる。interval cleanupあり。レベル値は最大値を0..1へ表示用clamp。状態テキストはwaiting/sound/silentの離散状態であり、数値ごとにaria-live更新する構造ではない。
+- StatusBarのstatus wrapper内にrejected role=alertを置く。parent statusのpolite live regionとchild alertのassertive live regionが重なるため、ATによって重複読み上げとなる可能性はあるが、現行のnotice/accessibility integration testがなく再現未確認。P3候補に留める。
+
+### 3回目: counterexamples / false positives / test gaps
+- RES-P2-032 counterexample: PopoverButtonをキーボードで開き、panel内の最初のbuttonへfocusした状態でTabを押す。onKeyDownがsetOpen(false)を実行し、focused buttonがportalごとunmountする。Tab既定動作はpreventDefaultされていないため、削除済みactiveElementからのfocus navigation結果が環境依存となり、trigger直後の次のcontrolへ進む保証がない。Escape closeはtriggerへ戻すためTab経路だけ挙動が不統一。PopoverButtonを使うPlayerBar/QuickMenu/AddCommand/RecordingSourcePicker/Timelineの各コンテキストで、Tab/Shift+Tabの遷移先を実DOMで検証し、close前に次のfocus targetへ移すか、close後に明示的にfocusを移す必要がある。
+- RES-P3-078 counterexample: Ctrl+SpaceでCaretMenuを開くと最初のmenu itemへfocus。Escapeまたはoutside clickでportalをunmountすると、CaretMenu自身は元のeditor/caretへfocusを戻さない。editor caret selectionが保持されることとDOM focusが戻ることは別であり、次の文字入力/shortcutの受け先が失われる可能性。open前のactiveElement/selection ownerを保存し、close reason別に安全な復帰を行う統合テストが必要。
+- RES-P3-079 counterexample: NoticeBadgeを開いてTabで一覧内のdismiss/action buttonへ移動し、Escapeで閉じる。focused childがunmountしtrigger focus復帰がない。focusはbody等へ落ち得る。triggerから開いた直後にfocusがtriggerに残る経路はfalse positiveであり、panel内へ移動した後のcloseをテスト対象にする。
+- RES-P3-080 counterexample: SideMenu WidthHandleでdrag中にpointercancelを受ける。end()はdrag.currentをnullにする前にreleasePointerCapture(pointerId)を呼ぶ。UAがpointercancel時にcaptureを解除済みならreleasePointerCaptureがNotFoundErrorをthrowし、onDrag(null)が実行されずpreview widthが残る可能性。実際のPointerEvent capture lifecycleを用いたcancel testと、capture状態を確認した安全なcleanupが必要。
+- false-positive exclusions: PopoverButtonのEscape/item closeはtrigger focus復帰あり。CaretMenuはwindow-level Escape listenerでfocusがpanel外でもEscapeを受ける。SideMenu pinned/wideではoverlay auto-hide effectを登録しない。ProjectInfoPanelはtimerをcommit時/unmount時にclearし、readOnly時の保存を抑止。NoticeQueueはattention上限50を設け、duplicate/resolutionを処理。SignalIndicator intervalはunmount cleanupあり。RecordingSourcePicker initial device requestはonCommand refでeffect loopを回避。
+- Test gaps: PopoverButtonのTab/Shift+Tab、Escape、outside click、resize、portal内外focus orderを実DOMで検証するテストが見当たらない。MenuItemsのHome/End/disabled-only/role semanticsテストなし。CaretMenu Escape/outside close後のeditor focus復帰、ResizeObserver/unmount raceテストなし。useSidePanelの900px breakpoint、pin/beside/peeking遷移、pointercancel、focus-visible/auto-hide、popover共存の統合テスト不足。ProjectInfoPanelの連続commit/resolve順序逆転、reject rollback、unmount commit、Core echo欠落のdeferred promise tests不足。NoticeBadgeのEscape/outside close focus restoration、NoticeStack hover/timeout/attention retention integration tests不足。StatusBar/NoticeStack/SignalIndicatorのaria-live重複/読み上げ頻度をaxe・NVDA/VoiceOver等で検証していない。OS notification permission denied/disabledの実機確認はBatch64/58のOS bridge acceptanceに残し、本BatchではUI通知表示のみ確認。テスト・CI・axe・実機スクリーンリーダーは未実行。
+
+### Batch 66 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Popover keyboard lifecycle | Escape closeはtrigger復帰、Tab closeはportal unmountと既定Tab移動が競合 | RES-P2-032 |
+| Caret command menu | viewport placement/resize/escape/outsideは実装、close後focus復帰なし | RES-P3-078 |
+| NoticeBadge | attention保持/一覧表示/escape/outsideは実装、panel childから閉じた際のfocus復帰なし | RES-P3-079 |
+| SideMenu auto-hide / resize | pin/overlay/besideとpointer/focus制御は整理、pointercancel cleanupにcapture race | RES-P3-080 |
+| Project metadata autosave | debounce/echo/reject/unmount経路あり、連続保存応答順の競合テスト不足 | deferred promise tests |
+| Notice/status accessibility | notice queue bounded、alert/status semanticsあり | nested live-region and screen-reader acceptance |
+| Recording source signal | metering lifecycle cleanup、signal state discrete | rapid command ordering / device hotplug acceptance |
+
+**結論:** CaretMenu/PopoverButton、SideMenu/useSidePanel/ProjectInfoPanel、NoticeStack/NoticeBadge/noticeQueue、StatusBar/StartupStatus/RecordingSourcePickerを3 passで静的Deep Review。新規P0/P1なし。新規P2は **RES-P2-032**（PopoverButtonがTab keydownでfocus中のportal panelをunmountし、既定Tab移動先が不定となるkeyboard focus-order欠陥）1件。新規P3は **RES-P3-078**（CaretMenu close後のeditor focus復帰なし）、**RES-P3-079**（NoticeBadge panel内からEscape/outside closeした際にtriggerへfocus復帰なし）、**RES-P3-080**（WidthHandle pointercancel後に既に失われたpointer captureをreleaseし例外、drag preview cleanupが飛ぶ可能性）3件。ProjectInfoPanel連続保存応答順、global popover ownership、nested live-regionの読み上げは候補/テスト不足として留める。コード修正なし。テスト/CI/axe/実機スクリーンリーダー未実行。mainへのマージなし。次Batchは残存UI components / overlays / OS error and permission presentation、未レビューのCSSとcomponent integrationを依存グラフで棚卸しして継続する。
