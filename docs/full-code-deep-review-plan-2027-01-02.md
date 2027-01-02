@@ -479,3 +479,55 @@
 5. 既存指摘RES-P1-001〜RES-P3-002はFrontend/Tauriとの横断指摘として保持し、重複計上しない。
 
 **結論:** Rustの高リスク25ファイルに対する3観点レビューを追加した。新規の確定指摘はなし。ただしRust 225件全域の精読・全unsafe台帳・実行試験は未完了であり、Stage 1は「重点レビュー済み、全域レビュー継続中」とする。コード修正・テスト実行・mainへのマージは行っていない。
+
+
+## Stage 1 追加バッチ: audio出力・OS/Windows・Tauri起動（2027-01-02）
+
+### 対象
+
+基点は引き続き `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`。前回の重点25件と重複しない領域を中心に、次の20ファイルを直接取得して確認した。
+
+- Tauri: `build.rs`、`about.rs`、`applog.rs`、`hung_page.rs`、`launch_files.rs`、`linux_render.rs`、`main.rs`、`startup.rs`、`window_ui.rs`
+- Audio: `device_worker.rs`、`output.rs`、`player.rs`、`resample.rs`、`rf64.rs`
+- OS/encoder/splash: `aac-encoder/{lib,media_foundation}.rs`、`os-process/{lib,win}.rs`、`startup-splash/{lib,win}.rs`
+
+### 1回目: 入出力契約・境界値
+
+- RF64 parserはチャンク数4096上限、fmt長40 byte上限、ds64 entry上限、checked offset計算、短いファイルのread errorを確認。read_atは要求フレーム範囲だけ読み、長時間音声全体を保持しない。
+- AAC writerは44.1/48kHz、1/2chに制限し、入力のチャンネル整列を検査。最大65,536 frames単位で変換し、途中失敗後の継続/Finalizeを拒否する。
+- resamplerは0 rate/channel/targetを拒否し、streaming pending/outputを持つ。finishは期待フレーム数へtrimする。
+- Win32 process wrapperはOpenProcess後にGetProcessIdでPID一致を再確認し、OwnedHandleでclose ownershipを明確化。開始時刻のepoch加算はchecked。
+- このpassで新規の確定データ破損指摘なし。
+
+### 2回目: スレッド・メモリ・ライフサイクル
+
+- DeviceWorkersはCAS予約枠で同時worker数を制限し、timeout後もorphanを上限に数え、終了後にjoin/回収する。
+- DeviceOutputはopen 10秒、close 3秒、flush 200msの上限を持つ。出力callbackはring buffer、volume、played counterに限定され、allocation/Mutexを行わない。
+- Player mailboxはpending controlsを5件に制限し、同種のseek/range/speed/volumeをcoalesce。productionのPlaybackSinkはCore actorへのchannel sendであり、callback自体は重いUI処理を実行しない。
+- RF64はseek+要求長takeでデータを読む。AAC変換はブロック単位のPCM16 bufferを生成し、長さの上限を持つ。
+- startup splashは専用threadでwindowを生成/破棄し、Tauri側のSHOW_ANYWAY/PAGE_WAITにも待機上限がある。
+- 新規の確定P1/P2メモリ/速度問題なし。Player Dropのjoinは上限を持たないが、production sinkのcallbackは非ブロッキングchannel send、DeviceOutputのflushは200ms上限であるため、現時点でユーザー影響のある欠陥とは確定しない。filesystem readやOS APIの異常停止を含む故障注入は未実施。
+
+### 3回目: unsafe/FFI・panic/error・OS資源
+
+- Media FoundationはCoInitializeEx/MFStartupの成功時だけSessionを保持し、DropでMFShutdown/CoUninitialize。SessionはPhantomDataでthread affinityを維持。COM interfaceはSessionより先にdropされるフィールド順を確認。
+- Media Foundation bufferはLock後にbytesをcopyしUnlockする。#Safetyコメントと入力block上限を照合。Lock成功時のpointer/length保証はOS API contractに依存し、実機Windowsでの故障注入は未実施。
+- startup-splash Win32実装のunsafe blockを追跡。window procedureは専用threadのmessage loopから呼ばれ、paint内のDC/bitmap/font/brush/iconは通常経路で選択解除・解放される。
+- GDI CreateCompatibleDC/CreateCompatibleBitmap/CreateFont/CreateSolidBrush等の失敗戻り値を一貫して検査していない。通常時のメモリ安全性問題とは見ないが、資源枯渇時にNULL handleを後続APIへ渡す可能性があるため、**P3確認候補**として記録する。現時点で再現・クラッシュは確認していない。
+- OS process unsafeはOpenProcess/OwnedHandle/FILETIME output pointerに限定。pointerはstack上の書込可能値、handle lifetimeはOwnedHandleで担保される。
+- Tauri hung-page/startup threadはAppHandle cloneを保持するが、用途は監視/遅延reveal。現コードに終了フラグのない永続threadがあるため、アプリ終了時のprocess lifetimeに委ねる設計を確認。thread増殖は起動時/管理時に一回であり、イベントごとに増殖する形ではない。
+- 3回目でも新規P0/P1/P2確定指摘なし。GDI failure handlingのみP3候補。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| RF64/AAC/Resampler境界 | 対象ファイル確認 | fuzz/property test、極端な長さの実機試験 |
+| Audio worker/callback | 対象ファイル確認 | OS driver hang、device hot-unplug故障注入 |
+| Windows unsafe/FFI | 対象ファイル確認 | GDI failure injection、Media Foundation故障注入 |
+| Tauri lifecycle | 対象ファイル確認 | close/reopen/exit競合の実機再現 |
+| panic/error | 対象ファイルのproduction/test分離を確認 | Rust全225件の全panic台帳 |
+
+**新規指摘候補:** `RES-P3-003` Windows startup splashのGDI作成API失敗時のNULL handle検査不足。P3候補/未再現/修正禁止のため計画書だけに記録。既存P1/P2指摘への昇格根拠はない。
+
+**結論:** 追加20ファイルについて、データ契約・並行性/メモリ・unsafe/errorの3passを実施。新規P0〜P2確定指摘なし。GDI資源生成失敗時の処理をP3候補として登録。Rust 225件全域の精読は引き続き未完了。コード修正・テスト実行・mainへのマージは行っていない。
