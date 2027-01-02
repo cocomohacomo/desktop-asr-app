@@ -4360,3 +4360,59 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Transcript integration | selection、active segment、loop、draft commit boundaryを確認 | UI統合テストと長文性能検証 |
 
 **結論:** Editor / Timeline / Transcript統合を3 passで静的Deep Review。新規P0/P1なし。新規P2はRES-P2-024（文書順Segment配列を時間順と仮定するTimeline検索・仮想化・再生追従の不整合）1件。新規P3はRES-P3-070（Timeline boundary commitの遅延完了が後発gripを解除するrace）1件。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはRecording/RecorderWidgetを予定。
+
+## Batch 61: Recording / RecorderWidget / Source Picker統合レビュー（2027-01-02）
+
+### 対象と境界
+- apps/desktop/src/components/RecorderWidget.tsx / CSS、RecordingSourcePicker.tsx / CSS / tests、StopRecordingDialog.tsx。
+- apps/desktop/src/app/recordingStatus.ts / tests、windowStatus.ts、useDocumentSession.ts、useTextReveal.ts。
+- crates/app-core/src/actor/recording.rs、crates/app-core/src/recording.rs、actor.rsの録音イベント・コマンド境界。
+- 音声Recorder内部の永続化/SourceSlot/再開実装はBatch55/56のレビュー対象と重複するため、今回の主対象はActor接続・状態遷移・UI反映。既存P3候補を再確認した場合は重複新規計上しない。
+
+### 1回目: UI・状態契約・データフロー
+- Actor::start_recordingはmicrophone availabilityとCore::check_recording_startを確認し、input level testを終了してから選択デバイスをopen/format conform。recording config、active marker、Recorder::startの成功後にCore::begin_recordingし、Recorderとactive markerをActorに保持する。失敗時はmarkerを除去する経路を確認。
+- Core::begin_recordingはsample rateを検証し、audio/project/documentを新しい時間軸に初期化し、必要なら録音中ASR Jobを生成。recording sessionにはpath/rate/channels/device/captured/persisted/phase/auto_resume等を保存し、開始時刻・AudioSnapshot・StatusChanged/ProjectChangedを発行。
+- StopRecordingはCore側をStoppingにし、Actor側finish_recordingがreopenをcancel、Recorderへrequest_stopを送って別workerでstop/joinとRecognizer::finishを行う。StoppedイベントでRecordedAudioをCoreへ反映し、音声snapshot/status/project、gap notice、unsaved tail noticeを発行する。
+- Pause/ResumeはCore phaseとRecorder操作をactor command経路で同期。DeviceLostはPaused + WaitingForDevice、SourceRestoredはWaitingForSound、AutoResumedでRecordingへ戻す。手動pause/resume時はauto_resumeを解除し、WaitingForDevice中の手動resumeは拒否。
+- 永続化失敗は録音を継続したままPersistenceState::Failedとnoticeを発行。PersistRecoveredで復帰。UnsavedLimitではStoppingに遷移してfinish_recording。末尾未永続化はCore::audio_tailに保持し、保存拒否、retry worker、成功時audio_tail_writtenで保存可能にする。
+- RecordingSourcePickerはInputDevicesChangedをuseDocumentSessionが保持し、selected/selectedMissing/loopbackSupportedをUIに射影。選択はSetInputDevice、meterはSetInputLevelTest true/false。meeting IDはmic/outputを別フィールドとして保持。
+- RecorderWidgetはuseDocumentSessionでStatusChanged/DocumentSnapshotを購読し、recording state・autoResume・capturedUntil・audio sampleRateを表示。停止確認中も録音継続、stop確認でStopRecording。空でない文書からの開始はNewProject→StartRecordingの順。
+- confirmedLinesはtrim済みの確定発話のみ、end順で最新200件を表示。useTextRevealはactive期間に追加された発話だけを流し、rate=0/cleanupでfinish。windowStatusのtaskbarStatus/closeBlockersもrecording stateを参照する。
+
+### 2回目: race・failure・resource・保存境界
+- Recorder::start前にactive markerを作成し、Recorder::start失敗時にmarkerを削除。Core.begin_recording拒否時もRecorder dropとmarker削除を行う。成功時はmarkerを保持し、保存/終了のrecovery cleanupへ委譲する。
+- finish_recordingはRecorder所有権をArc<Mutex<Option<Recorder>>>に保持したままspawnを試す。spawn成功後だけworkerへ所有権を渡し、spawn失敗時はactor thread上でRecorder::drop/joinを起こさずrequest_stop_and_detachし、unfinished.recordingとactive markerで回復可能性を維持する。
+- workerはRecorder.stopを先に実行し、StoppedイベントがActor queueへ送られた後にRecognizer.finishを実行。Recognizer::finishのdelivery barrier後にJobFinishedを送る順序で、最終ASR callbackとJobFinishedの逆転を抑止。
+- SourceLostではCoreをPaused/WaitingForDeviceへ遷移させ、既存reopen workerをcancelしてから新workerをspawn。workerは設定デバイス→既定デバイスの順で再openし、SourceSlot.offer。SourceRestoredでreopen cancel。spawn failure時はログだけで、CoreはWaitingForDeviceのまま再試行workerが存在しない経路を再確認（Batch55でP3候補として認識済み）。
+- recording tail retryはtail cloneをworkerに渡し、Message::TailRetriedで同じtailか確認してからCore audio_tailを解除。文書切替後の古いretry結果はtail identity比較で無視。thread spawn失敗時はtailを保持し、次のretry機会に再試行できる。
+- RecordingSourcePickerのonCommandはrefで最新callbackを保持し、RequestInputDevices effectはmount時のみ。metering effectはmetering/selected/kindを依存としてtrueを開始しcleanupでfalse。command promiseはCommandResultへresolveするuseDocumentSession.runがbackend rejectionをrejected resultへ変換するため、UI側のthen(report)は通常例外を外へ漏らさない。
+- useDocumentSessionはInputDevicesChanged/StatusChangedを購読し、unsubscribeとpartial RAF cancelをcleanup。runはbackend.invoke rejectionをCommandResult rejectedへ変換し、RecorderWidget/Pickerがresult rejectionをUI表示へ反映する。
+- RecorderWidgetのstop/pause/startはsession.runを通りbackend transport rejectionを吸収。recording active時はclose buttonを非表示、busy(starting/stopping)時はrecord/pause操作をdisable。StopRecordingDialogのconfirm/cancel/secondaryの各操作は親commandへ分離される。
+- confirmedLinesのsortはfilterで作った新規配列に対して行われるためDocumentView.segments自体を変更しない。200件上限で小窓のDOM量を抑制。SignalIndicator interval、useTextReveal、session event subscriptionのcleanupを確認。
+- 新規P0/P1/P2は確定しなかった。既知P3の再確認以外に、データ損失へ直結するUI raceは静的コード上で確認できず。
+
+### 3回目: 反証・false positive・テストギャップ
+- SourceLost→spawn_reopen→SourceRestored/AutoResumedの順序を検討。SourceRestoredはreopen cancel後にWaitingForSoundへ、AutoResumedはPausedかつauto_resumeがSomeの場合だけRecordingへ遷移する。手動pauseでauto_resumeを解除した後に遅延AutoResumedが届いても無視されるため、Core phaseだけが勝手にRecordingへ戻る経路はない。
+- SourceFailed/UnsavedLimitはCoreをStoppingにしてからfinish_recordingへ進む。Stopped eventはCore::recording_stoppedでsession.takeし、録音音声をdocumentへ設定。Stoppedが遅れて届いた場合に二重takeで重複反映する経路はない。
+- Stop worker spawn失敗時はRecorderをdetachしunfinished.recordingを保持する。actor threadでnative worker joinを行わない設計は妥当。ただし回復markerを保持し、workerがjournalを非同期完了する可能性があるため、クラッシュ/終了直前の実機検証は必要。
+- recording_progressはcaptured/persistedをStatusViewへ反映し、full status通知は1秒間隔に抑制。高頻度のRecordingHeadはStreamEventで別送。UI timerに依存せずsample rateに従って時間表示する。
+- UI startのNewProject→StartRecordingはsession.runをawaitするためcommand orderingを保持。二重クリック等の重複startはCore.check_recording_startでrecording存在/recognition busy/非空documentを拒否する。NewProject自体の保存確認は既存command契約に委ねられる。
+- RecordingSourcePickerのselected/kind変更でmetering effectのcleanup false→setup trueが順序付きcommandで送られる。Actorが単一writerで処理するため、通常の連続切替で最後の選択状態とmeter test状態が逆転する証拠はない。
+- windowStatus.confirmedLinesはendで並べ替えるため、録音中の確定文表示は文書順に依存しない。表示上限200件は全documentをfilter/sortするので、長時間録音時の計算量はO(N log N)で残るが、DOMは200件に制限。性能測定がないためP3候補として残す（新規IDは付けない）。
+- useTextRevealはcreateRevealを初回renderで作り、hostOfはRecorderWidgetでmodule-level lineHost固定。onTipはlatestTip ref経由なのでstale callback問題なし。finishはrate<=0とunmountで呼ばれる。
+- RecordingSourcePicker.test.tsxはactiveSource、meetingId/meetingParts、default fallback、meeting/mic/loopback表示、unsupported環境、loading、compact missing deviceを確認。recordingStatus.test.tsはidle/recording/paused/stoppingのnote遷移を確認。Core recording testsは48kHz/2chのAudioSnapshot、unsaved tail save block、1秒ごとのstatus通知を確認。Actor stop worker fault testはspawn failure時にclosureが実行されないことを確認。
+- 追加テスト不足: spawn_reopen failure後の再試行/明示的回復、source loss連続発生・restoreとcancel競合、stop worker spawn failure後のjournal recovery marker/unfinished flag、tail retry thread spawn failureと再試行、録音中のdevice hotplugと選択デバイスfallback、UI double-click/Start拒否/Stop拒否の実イベント順、長時間録音でconfirmedLines sort性能、録音中ウィンドウ終了/クラッシュ境界。
+- false positive除外: RecorderWidgetのNewProject→StartRecordingはawait順。useDocumentSession.runはtransport rejectionをcatch。confirmedLines.sortは新規配列。recording_auto_resumedはphase/auto_resume guard。active markerはRecorder::start前に作り失敗時に削除。録音stop workerはRecognizer delivery barrierを守る。
+
+### Batch 61 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Recording start/stop | marker・Recorder・Core sessionの順序、worker ownershipを確認 | spawn fault後の実機journal recovery |
+| Pause/resume/device loss | WaitingForDevice/WaitingForSound/AutoResumed契約を確認 | reopen spawn failure回復（RES-P3-071） |
+| Audio persistence | persisted/captured、failure/recovered、tail retry/save blockを確認 | disk full・権限・再接続の故障注入 |
+| ASR integration | live feed/lost range/catchup/final barrierを確認 | multi-channel/overrunの実機検証 |
+| Source picker/meter | device selection・meter lifecycle・missing deviceを確認 | hotplugと選択切替のUI統合test |
+| RecorderWidget/status | status/stream/confirmed lines/taskbar/close blockerを確認 | long recording performance・multiwindow test |
+
+**結論:** Recording / RecorderWidget / Source PickerのUI・Actor・Core統合を3 passで静的Deep Review。新規P0/P1/P2なし。Batch55でP3候補としていたrecording reopen thread spawn failureを再確認し、RES-P3-071として正式登録（spawn failure後にWaitingForDeviceから自動回復しない）。その他の新規P3確定なし。confirmedLinesの全件sort性能、worker spawn fault後の実機recovery、hotplug競合は追加検証候補。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはBatch processing UI / job progress / cancel / output integrationを予定。
