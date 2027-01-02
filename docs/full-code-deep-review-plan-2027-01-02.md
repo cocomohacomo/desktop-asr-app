@@ -5306,3 +5306,51 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次BatchではADR-0009以降を継続し、ソース/テスト/設定のパス単位coverage mappingも進める。
 
 **結論:** ADR-0005〜0008の4文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。既存指摘RES-P3-089/075、RES-P2-029/034との整合を確認し、重複起票を避けた。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 78: ADR-0009〜0011 編集復旧・耐久境界・Web会議録音の3-passレビュー（2027-01-02）
+
+### 対象と方法
+- baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の `docs/adr/0009-edit-recovery-journal.md`（37行）、`0010-durability-boundaries.md`（46行）、`0011-meeting-recording.md`（49行）を全文確認。
+- 既存の録音ジャーナル/復旧、shutdown lifecycle、MeetingSource、PulseAudio monitor、EchoRemover、Core shutdown、app DB/lockのレビュー結果と照合。過去Batchで記録済みの関連P2/P3は重複起票しない。
+- Pass 1: journal snapshot、終了deadline、起動復旧順、recording marker、二系統録音/時刻同期/話者割当/echo removalの不変条件。
+- Pass 2: ADR間の依存・実装との対応・受入台帳の未検証条件を照合。
+- Pass 3: 強制終了・遅延worker・デバイス消失・時計ずれ・echo変動・データ保全境界を反証確認。
+
+### Pass 1: 編集復旧と耐久境界
+- ADR-0009はops再生ではなく最大5秒ごとのProjectSnapshotを保存し、.vdocを先に原子的に置換してからJSON metadataを置換する。metadataが古い/無いときは問題あり・削除のみとし、自動削除しない。復旧は元project ID/baseRevision一致時に元文書へ適用し、不一致時は新しい未保存プロジェクトにする。
+- ADR-0010は.vdoc、編集journal、録音journal、active marker、app.db、exportの正本と確定点を一覧化。shutdownの20秒単一deadline、CoreHandle側の追加30秒、録音停止遅延時にactive markerを残す条件、復旧前のjournal length再照合を確認。
+- ADR-0011はマイク/PC loopbackの2ch 16kHz録音、別時計の差0.6秒閾値、片系障害時の無音継続と再接続、固定マイク話者/PC側diarization、EchoRemoverの学習・遅延推定・認識へのみ適用する境界を確認。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 2: 実装・ADR間の整合
+- ADR-0009のsnapshot方式はADR-0003のProjectSnapshot保存/検証経路と整合。録音中はrecording journalとediting journalを起動時にまとめるためのmetadataを持つ設計で、録音データ自体を編集journalへ複製しない。
+- ADR-0010の終了処理はADR-0003/0008/0009およびBatchの停止を横断する契約。個別workerのdetach/late completion、期限超過時に状態を上書きしないこと、active markerを残すことが重要な安全境界である。shutdownの全ケースを今回再実行したとは扱わない。
+- ADR-0011のWeb会議は2chの入力を保持し、ASRへ渡す音だけにEchoRemoverを適用し、保存音声は加工しないという設計。過去のaudio source/echo reviewで確認済みのsource adapters、clock drift、pulse monitor、resampler、echo arithmetic関連指摘と照合した。既存P3-037〜041等の関連指摘は重複起票しない。
+- ADR-0011の合成音声52場面/実音声5本の結果は文書に記録された過去の測定として扱う。実際のWeb会議・Windows/macOS/Linux各実機での動作は未確認と明記されているため、今回のレビューで実機PASSに読み替えない。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 3: 失敗経路・反証
+- 編集journalの.vdocとJSON metadataは別々の原子的置換であり、両者を単一トランザクションと誤認しない。metadataが不一致なら自動適用しない設計であり、最後のsnapshotが必ず復旧できるという保証までは置かない。
+- Shutdownは全体deadlineを超えたworkerを待ち続けない設計。編集journal writerが未完了ならpath/stateとlockを残し、録音停止workerが起動できない場合もactive markerを残す。期限超過でデータが完全に確定したと推測しない。
+- ADR-0011の2デバイス時計は長期のdrift補正をしない仕様で、0.6秒閾値で片側を埋める設計上のトレードオフ。3時間超の同期ずれ、device hotplug、Bluetooth遅延、PulseAudio/PipeWire monitor挙動、echo pathの途中変化は実機検証が必要。
+- ADR-0011は会議アプリ単位loopbackを採用せず出力全体を録るため、通知音/動画等も含むという副作用を明示。録音音声とASR inputを混同しない。
+- false-positive除外: EventPump/AudioExport/shutdown lifecycle/recording sourceの既存P2/P3群を新規指摘に転用しない。文書が実機未確認と記載すること自体を欠陥扱いしない。
+- 新規P0/P1/P2/P3は確認しなかった。
+
+### Batch 78 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| ADR-0009 Edit recovery | 全37行を3-pass静的確認 | journal writer遅延/異常終了は既存shutdown・recovery課題と実機試験 |
+| ADR-0010 Durability | 全46行を3-pass静的確認 | 物理電源断・FS障害・deadline超過の実機検証 |
+| ADR-0011 Meeting recording | 全49行を3-pass静的確認 | 実会議/実デバイス/長時間clock drift/echo変動 |
+| Priority review | 新規P0/P1/P2/P3なし | 既存audio/shutdown/recovery指摘を継続 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch78でADR-0009〜0011の3文書をファイル単位で3-pass確認。Batch77までの34件と合わせ、**docs確認済み37/97、残り60文書**。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残りのアーキテクチャ/実装計画文書を継続し、コード・テスト・設定のpath coverage mappingを進める。
+
+**結論:** ADR-0009〜0011の3文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。実機会議/実デバイス/電源断は今回実施していない。コード修正なし。mainへのマージなし。
