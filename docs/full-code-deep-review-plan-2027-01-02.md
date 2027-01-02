@@ -2478,3 +2478,74 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test reliability/resources | temp directories and wait deadlinesを確認 | RES-P3-044/049 cleanup |
 
 **結論:** Settings/Shutdown/Speaker integration testの5ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test resource cleanup候補RES-P3-049を登録し、RES-P3-044の適用範囲を拡大。全テスト未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ35: Startup・TextRecognition/TextStage・Trim・Voiceprint/backup integration tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下6ファイルを全範囲取得し、test fixture、actor gates、undo/result timing、audio ranges, filesystem cleanup、voiceprint backup fake cryptographyを確認した。
+
+- crates/app-core/tests/startup.rs（69行、2 tests）
+- crates/app-core/tests/text_recognition.rs（999行、27 tests）
+- crates/app-core/tests/text_stage.rs（233行、4 tests）
+- crates/app-core/tests/trim.rs（410行、5 tests）
+- crates/app-core/tests/voiceprint.rs（550行、9 tests）
+- crates/app-core/tests/voiceprint_backup.rs（579行、4 tests）
+
+合計2,840行・51 tests。Core startup/recognition/text recognition/TextStage/trim/project save/recovery/voiceprint worker and backup implementation, domain structure/recognition, UndoHistory, ASR adapter voiceprint APIと照合した。3passは静的レビューのみで、テスト・native ASR・Windows実機は未実行。
+
+### 1回目: Behavior coverage・state/result contracts・fixture correctness
+
+- Startup testsはPrepareが完了するまでempty Core snapshotを購読者へ公開しないこと、準備中に届いたcommandをqueueしてPrepared Coreで処理すること、shutdown後のposted/stream subscriptionを拒否することを検査。
+- Text recognition testsはsplit paragraph後のchunk単位background re-recognition、manual/reviewed text skip、stale result rejection、edited-then-undo/re-split supersession、selection-only multi-segment atomic commit、overlapping phrase/character timing, chunk boundary move/join/merge/extract、speaker/paragraph/channel handling, playback continuity、undo/redo chain、background/user recognition priorityを確認。
+- TextStage testsはNormalized/Correction/Choosable homophonesのauto replace vs suggestion policy、reference textからの現在文字列上の提案位置再解決、suggestion group dismiss/apply、Undoと本文保護を検証。
+- Trim testsはsave前は本文/audioを保持してUndo可能、save failure時はtrim未確定、成功時だけAudioTrack/Segment/metadata time/historyをtrim後へadopt、SaveAsなら旧project/audio backupを保護、same target saveなら旧audio cache/backupを削除、crash recoveryでtrim planを再開することを検査。
+- Voiceprint testsはstore unavailable/access denied/busy/other model、enrollment range 3..120s、mono phase mixing、quality gate、profile rename/active/delete、one operation at a time、engine reloadをFakeStore/Recognizerで検査。
+- Voiceprint backup testsはdevice sealed store generation、same-PC restore、other-PC key mismatch rejection、passphrase pack export/import、wrong passphrase、engine unavailableの拒否を確認。XOR+1byte key/8bit passphrase derivation is explicitly a test fake; it does not claim to test production cryptographic strength.
+- このpassで新規production P0/P1/P2は確定しなかった。
+
+### 2回目: Concurrency・worker lifecycle・memory/cleanup・integration boundaries
+
+- Background text recognition Gate uses Condvar and cancellation generation so a cancelled session does not emit its blocked Final; actor tests check user-requested re-recognition cancels/yields background work first, then resumes split jobs. Multi-target tests apply only after every selected target finishes, preserving selection atomicity.
+- TextStage tests correlate events using Unix times/Final key and exercise a late/unknown Normalized/Correction event; suggestion apply uses current base revision and normal CommitSegmentEdit validation.
+- Trim integration tests wait for backup/cache state using poll with a 10s absolute condition deadline, but CoreEvent wait_for uses a fresh 10s recv_timeout per nonmatching event.
+- Voiceprint operations use FakeStore mutex/gate to model external process Busy and serialize single worker operation. Test Setup owns a CoreHandle and audio fixture directory. Setup has a custom Drop that calls remove_dir_all before Rust drops its fields; CoreHandle is the first field and therefore remains alive during the Drop body. An imported audio file may still be open by Core/AudioTrack at that time. On Windows, open file handles can prevent directory removal; the error is ignored. This can leave test temp folders. **RES-P3-050** recorded as cleanup-order issue; shutdown/drop CoreHandle before removing the test directory or use a guard that runs cleanup after handle shutdown.
+- Voiceprint backup Pc tests explicitly drop each CoreHandle before remove_dir_all(root), avoiding that ordering issue in those tests. Most roots are removed only on successful completion; panic paths may leave OS temp data, common test fixture behavior not raised separately.
+- Voiceprint backup Fake FileStore/PackEngine writes and reads data through std::fs::write and intentionally makes passphrase authentication fail before store replacement for wrong-key test. It does not simulate partial native import or rollback write failure, so it does not refute production RES-P2-008.
+- voiceprint.rs::wait_for and voiceprint_backup.rs::wait_for reset timeout for every nonmatching event. text_recognition actor wait loops use per-event 5s recv_timeout; trim.rs::wait_for uses 10s per event. Extend common RES-P3-044 to these helpers.
+- Startup's 100ms absence check is a negative assertion while Prepare is blocked by an explicit channel gate; it is not a general timing benchmark. no new P3 from this.
+- Test support buffers imported WAV fixture data or AudioTrack in memory only where stated; it does not benchmark production long-recording memory behavior.
+- このpassで新規production P1/P2なし。
+
+### 3回目: Counterexample・undo chain・partial restore gaps・cross-platform cleanup
+
+- TextRecognition tests repeatedly re-recognize a range with shifted character times and assert edge characters/neighbor segments remain. Recut/extract/join/merge tests assert half-open timeline boundaries, sample ranges, chunk starts, no empty selected range, and one-step undo returning both document and chunk topology.
+- Actor background split test waits for both a user re-recognition completion notice and FinalCommitted from the later background split. Gate cancellation increments a session counter while holding the same mutex used by finish's wait predicate, preventing a lost wakeup between check and sleep.
+- Trim failure test constructs a VDoc error and confirms the pending trim remains; second save commits trim, updates recorded_at/recorded_end_at by cut duration, rebases audio to zero and resets history. recovery test reopens interrupted trim and checks exact keep range.
+- Voiceprint fake store's Busy/OtherModel/AccessDenied cases assert profile list and engine reload counter remain unchanged on failure. This validates app-core mapping/notification but does not validate native DLL cross-process locking or partial file import.
+- Voiceprint backup test intentionally uses deterministic XOR fake and file headers, so passing tests would only establish workflow data movement; this review does not interpret it as security/cryptographic certification. Existing RES-P2-008 (passphrase import failure lacks rollback, put_back errors ignored) remains open because test fake does not inject partial store mutation or rollback failure.
+- Voiceprint Setup Drop ordering is reproducible from field declaration and custom Drop: cleanup is performed in Drop body before fields are destroyed. FileAudio imported via ImportAudio can retain an open source handle; failed remove_dir_all is ignored, particularly relevant on Windows. RES-P3-050 maintained.
+- The text_recognition test that opens another project while a background job is blocked uses a fixed 200ms sleep to release the gate and only asserts CommandResult::Accepted before dropping the handle. It does not wait for ProjectChanged or verify final opened project path. The test proves command acceptance and actor shutdown, but is weaker than a fully synchronized project-switch completion assertion. **RES-P3-051** recorded as test coverage/synchronization gap. Use event predicate for ProjectChanged path and assert no background result is applied to the new project.
+- Wait timeout reset pattern is consolidated under RES-P3-044 and extended to text recognition, trim, voiceprint and voiceprint backup helpers.
+- 3回目の反証で新規production P0/P1/P2なし。RES-P3-050/051を登録。
+
+### 追加指摘
+
+- **RES-P3-050**: crates/app-core/tests/voiceprint.rs::Setup::drop。Custom Drop removes the test directory before the Setup fields are dropped; CoreHandle is still alive and AudioTrack may still hold a source file handle. remove_dir_all errors are ignored, so Windows can retain the test directory/artifacts. Shutdown CoreHandle before cleanup or move cleanup to a post-shutdown guard.
+- **RES-P3-051**: crates/app-core/tests/text_recognition.rs::裏の再認識が残っていて別の文書を開ける。A fixed 200ms sleep releases a gated recognizer and the test does not wait for/assert the final ProjectChanged path; acceptance is asserted but project switch completion/result isolation is not. Synchronize on the final project event and verify new document state.
+- **RES-P3-044**: Extend absolute-deadline wait pattern to text_recognition.rs, trim.rs, voiceprint.rs and voiceprint_backup.rs wait helpers.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Startup preparation | prepare gate/queued command/initial snapshot/subscription shutdownを確認 | test run・startup stress |
+| Text re-recognition | background queue/selection/chunk topology/undo/stale job/meeting sideを確認 | long text/property tests |
+| TextStage | normalized/correction/homophone suggestion/apply/dismiss/undoを確認 | malformed correction fuzz (RES-P3-031) |
+| Trim | save-before-adopt/failed save/metadata/audio/history/backup/cache/recoveryを確認 | disk-full/Windows filesystem test |
+| Voiceprint app integration | enroll range/quality/phase mix/CRUD/busy/engine reloadを確認 | real native store contention/quality corpus |
+| Voiceprint backups | device/passphrase workflow/other key/wrong passphrase/engine readinessを確認 | partial import & rollback fault injection (RES-P2-008) |
+| Test reliability | waits/Drop ordering/fixed sleep/project-switch assertionを確認 | RES-P3-044/050/051 |
+
+**結論:** Startup/TextRecognition/TextStage/Trim/Voiceprint/Voiceprint backup integration testの6ファイル、合計51 testsを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness候補RES-P3-050/051を登録し、RES-P3-044の適用範囲を拡大。テスト/native実機検証なし。コード修正・mainへのマージなし。全コードレビュー継続中。
