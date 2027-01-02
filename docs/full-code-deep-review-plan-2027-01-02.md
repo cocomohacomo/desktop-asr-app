@@ -1679,3 +1679,48 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Secrets | Passphrase Debug redaction/min/control validationを確認 | max length & secure zeroization |
 
 **結論:** Voiceprint enrollment・store restore・encrypted backupの2ファイルについて、store/backup contract、memory/concurrency/rollback、partial failure/counterexampleの3passを実施。新規P2はRES-P2-008。cross-process backup race/large enrollment RSSは測定待ち。テスト/native fault injectionなし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ22: Re-recognition range planning・result merge・speaker carry（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/rerecognition.rs 全1022行を4分割で取得して確認した。domain::recognition plan/recut/insert/settle/without_repeats、Core edit/lock/projector, TextStage normalization, Unheard retention, speaker mapping, Actor recognition start/finish flowと照合した。test codeは静的確認、実行なし。
+
+### 1回目: range/lock/recognition plan・result semantics
+- rerecognize_chunksはID parse/document lookup、重複除去、range sort、隣接chunk連続性を検証してhull rangeへ。rerecognize_rangeはhalf-open SampleRangeを生成し、plan_recognitionで前後contextを決める。
+- check_rerecognitionはengine availability/job/recording/trim/audioを検証。plan_recognitionはdocument chunks/segmentsとaudio frame boundsを照合し、window input rangeを作る。
+- create_chunk/recut_chunkはbase revision、audio frame bounds、min 500ms、empty segment overlapを検証。Createは空白範囲のみ、Recutは既存文字を切り出す。
+- ReRecognitionはplan/range/input/kind/label/finals/textsを保持。途中Partial/Finalをdocumentへ反映せず、正常終了時にsettled normalization/correctionを反映。cancel/error時は本文/Chunk/speaker/timeを保持してlock解除。
+- finish_heardはFinalからchannel speakerを対応付け、recognized→settle_head→place_by_text→within→without_repeatsの順で対象range内へclamp。Createはinsert_chunk、Replace/Recutはrecut pathで一括DocumentChangeへ。前後contextは聞かせるだけで本文を置き換えない。
+- speaker carryは旧range内の文字/話者/時刻を保持し、new resultへsame text alignment/near rangeで引継ぎ。channel speakerは新しいセッションのchannel labelから決め、voice speaker IDを別sessionへ直接流用しない。
+- このpassで新規P0/P1のrange/lock/data overwrite欠陥は確定しなかった。
+
+### 2回目: memory/performance・alignment・error path
+- recognize_onlyはrange前後contextをwith_contextで拡張し、発話途中で切れた場合はsegment end + 0.5sまで、最大10s tailを追加。input framesをaudio.framesへclamp。
+- create_chunk_with_textはnewlineをspaceへ置換し、grapheme化、insert_chunk、mark_edited(true)で再認識による上書きを防止。成功時engine usableならspeaker checkをqueue。
+- finish_heardはresults emptyなら本文を変更せずnotice。insert/recut failureでも本文を変えず、noticeとrefreshを返す。成功時はspeaker mapping, text suggestions, view/lock/status eventを更新。
+- withinはcharacter alignmentがある場合、range内文字だけを保持し、前の発話の句読点をskip。alignmentが無い場合はsegment midpointがrange内の結果のみ。音声rangeをclampし、空文字/invalid rangeを除外。
+- fill_unheardは既存本文からASR結果に抜けた文字をcontext wordsと比較して保持し、結果segmentのrangeを広げる。move_paragraphsはunchanged text mappingで段落開始位置を移す。
+- carry_speakersは同じ文字run長>=2を優先し、無い場合はrange middleに最も近い旧spoken charを採用。1文字一致だけで話者を変えない。channel speakerの結果は上書きしない。
+- results/finals/textsは認識範囲に比例したVecで、context expansionは最大10s tail。大量Finals/長文のLCS/unchanged mappingは計測していない。
+- project_locksはplan.chunksをString Vecへ変換し、view.chunksごとにcontainsするO(chunks×plan chunks)。巨大な一括再認識で計算量が増える可能性はあるが、selection上限/実測がなくP2へは昇格しない。
+
+### 3回目: overflow・speaker mapping・transaction/counterexample
+- new_chunk_rangeはfrom/to, audio.frames, 500ms minimum, base revisionを確認。sample rate u32×500msはu64範囲内。
+- recognizedはFinal timeをto_sampleでinput lengthへclampし、offset + bounded offsetでoriginal timelineへ戻す。range start/end/speech t0/t1を整合させる。
+- within/fill_unheardにはtime + least、at + 1、range.end + tailの通常加算があるが、timeはAudioTrack framesにboundedであり、現実のframe上限からu64 overflowは到達しにくい。malformed extreme timeline fixtureは未実施で、P3にも昇格しない。
+- finish_rerecognitionはrerecognition/jobをtakeしてからfailure noticeかfinish_heardを実行。failure時に元documentは触らず、success時もDocumentChange/insert_chunk/recutがimmutable Documentを返すため部分適用はない。
+- recognition_lockのlocked rangeはinput range、locked segment IDsはplan segments、locked chunksはplan chunks。touches_lockはbefore/after segment IDとbefore/after chunk rangeを照合し、overlap edit/undo/redoを拒否。range外のeditは許可する。
+- test coverageはdomain recognition plan/recut/randomized structure tests、Core text/speaker carry testsを別moduleに持つ。rerecognition専用testは少ない。未実行。
+- 3回目の反証で新規P0/P1/P2/P3なし。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Range planning | chunk adjacency/context/audio boundsを確認 | edge-of-file context integration |
+| Recognition lifecycle | partial buffering/normalization/cancel/finishを確認 | native engine end-to-end |
+| Result merge | within/settle/place/dedupe/recut/insertを確認 | large result property tests |
+| Speaker carry | channel speaker/same text/near-time fallbackを確認 | multilingual repeated phrase evaluation |
+| Edit lock | input range/segment/chunk before-after lockを確認 | concurrent edit/re-recognition stress |
+| Performance | bounded context/Vec/LCS/lock projectionを静的確認 | long audio/large chunk benchmark |
+
+**結論:** Re-recognition range planning・result merge・speaker carryの1022行について、range/lock/recognition contract、memory/alignment/error path、overflow/speaker/transaction反証の3passを実施。新規指摘なし。長文/大規模chunkの性能計測待ち。テスト/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
