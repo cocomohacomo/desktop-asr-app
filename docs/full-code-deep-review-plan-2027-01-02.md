@@ -3612,3 +3612,72 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Core persistence | trim snapshot、history reset、save lock/read-only gateを確認 | native save failure/restore integration test |
 
 **結論:** MainEditor/AppShellのtrim command wiring、TrimSaveDialog、trimSave/saveFlow/closeFlow、関連テスト、Core save/read-only gateを3 passでcross-review。新規P0/P1/P2なし。RES-P2-024/025を再確認し重複追加なし。コード修正なし。テスト未実行。mainへのマージなし。次はMainEditorのTimeline/Transcript/Playback/keyboard command integrationの残りと、export/save/audio command境界を次バッチに分けてレビューする。
+## Batch 50: Export・Playback・SelectionLoop・CaretTime・keyboard edge commands
+
+### 対象ファイル
+
+- apps/desktop/src/app/exportCommands.ts (159 lines)
+- apps/desktop/src/app/usePlaybackCommands.ts (233 lines)
+- apps/desktop/src/app/useChunkEdgeKeys.ts (56 lines)
+- apps/desktop/src/app/playbackMode.ts (48 lines)
+- apps/desktop/src/app/useSelectionLoop.ts (189 lines)
+- apps/desktop/src/app/caretTime.ts (98 lines)
+- apps/desktop/src/app/useSelectionLoop.test.ts (35 lines)
+- apps/desktop/src/app/playbackMode.test.ts (41 lines)
+- apps/desktop/src/app/transcriptExport.test.ts (278 lines)
+- apps/desktop/src/app/download.ts (13 lines)
+- apps/desktop/src/components/ExportDialog.tsx (133 lines)
+- Integration cross-check: MainEditor exportCommands wiring, openExport/settleTrim, playback command callbacks; prior batch's Timeline/overlap contract.
+
+### 1回目: 契約・データフロー・状態管理
+
+- exportCommands.writeOutのnative backend writeFile/OS pickerとbrowser download fallback、error notification、history CSV、transcript formats、audio export commandを追跡。
+- exportTranscript/currentDocument/copyAll/copyWithSpeakers/copySegmentsのdoc source、speaker map、sample rate、metadata、subtitle preference、selection filteringを確認。
+- ExportDialogのformat list、AAC availability、audioAvailable/asksPath、segmentCount、paragraph-like optionsとconfirm callbackを確認。
+- usePlaybackCommandsのplayFromSegment/resumePlayback/playFromCaret/toggleLoopFromCaret/playOn/seekTo/seekBy/setLoopPoint/rate/volume/loop cyclingを追跡。loop modeとplayback modeの分離、Core command sequenceとrejection handlingを確認。
+- useSelectionLoopのselectionchange debounce、activeElement scope、grapheme-safe TextSpan、spanTimes/locateText、applied/placed/pressed refs、A-B release/placement、playing中の選択更新を追跡。
+- caretTime storeのuseSyncExternalStore、selectionchange RAF、LocateText event matching、document refresh、dirty input suppression、listener/frame cleanupを確認。
+- useChunkEdgeKeysのmodifier release/escape/window blur、latest actions ref、moving guard、event capture/bubblingとcleanupを確認。
+
+### 2回目: 失敗・非同期・境界・性能
+
+- **RES-P2-026候補**: exportCommands.currentDocumentはcommitDrafts()をawaitするが戻り値を検査しない。MainEditorのcommitDraftsはPromise<boolean>で、falseは「入力を文書へ確定できなかった」を意味する。falseでもlatestDocument.currentを返すため、copyAll/copyWithSpeakers/copySegments/exportTranscriptは未確定入力を含まない古いDocumentViewから出力を続行する。commitDraftsがPromise<unknown>型で契約を隠している。
+- **RES-P2-027候補**: useSelectionLoop.evaluateはspanTimesのawait後にapplied.current===keyを検査するが、その後のSetLoopPointsをawaitした後はkey/generationを再検査せずplaced.currentを設定しSetLoop(range)/Seekを実行する。AのSetLoopPointsがpending中にBへ選択変更されBのevaluateが進んでも、Aの遅延応答がBのloop selectionを上書きする可能性。
+- **RES-P2-028候補**: playbackMode.segmentAtも二分探索でsegments[mid].endとpositionを比較する。start順だけではend単調性が保証されず、nested overlap [0,100],[10,20],[30,40]のposition=50ではmid=1のend20から右へ進み、index0の包含区間を見落としてnullを返す。resumePlayback/seekToでsegment loop対象を誤る可能性。
+- usePlaybackCommands.resumePlaybackはbefore=session.playbackをawait前に捕捉し、SetLoopSegment等の後にbefore.cueを参照する。途中で再生位置/モードが変化した場合に古いcueをseekする競合候補だが、backend commandの直列化とユーザー操作のタイミングを確認できず、新規P2にしない。
+- useSelectionLoop.placeもSetLoopPoints/SetLoop/Seekを順にawaitする。複数placeが重なった場合の順序制御はないが、RES-P2-027のstale async loop placementに含める。
+- locateTextはTextLocated eventまたはinvoke rejectionでresolveする。invoke accepted後に対応eventが届かない異常系ではPromiseがpendingのままになるが、backend event contract違反時の症状であり、今回の静的根拠だけではP2に昇格しない。
+- downloadBytesはBlob dataをsliceしてURLを作り、anchor click後1秒でrevokeする。large exportsのcopy cost/URL lifecycleは確認したが、ブラウザ実行/メモリ計測なしに性能findingへ昇格しない。
+- useChunkEdgeKeysはmodifier release時のWebKit event差異を考慮し、key itselfを除外してmodifier判定。window blurはcommitを行う仕様。listener cleanupとlatest action refを確認し、新規findingなし。
+
+### 3回目: counterexample・反証・test gap
+
+- **RES-P2-026を確定**。根拠: MainEditor.commitDraftsの明示契約はPromise<boolean>でfalseが失敗。exportCommands.currentDocumentはawaitだけで結果を捨てる。
+  - Counterexample: ユーザーがTranscriptに未確定入力を持つ。commitDraftsRef.current()がfalseを返す（validation/revision conflict/確定拒否）。exportCommands.currentDocumentは最新DocumentViewを返し、copyAllやexportTranscriptは成功通知/出力を行うが、入力中の文字は含まれない。
+  - 影響: コピー/テキスト書き出しが欠落内容で成功する。プロジェクト原本を破壊しないが、出力内容の欠落をユーザーが気付きにくいためP2。
+  - 修正方向: commitDraftsの型をPromise<boolean>へ狭め、falseならnull/失敗結果を返してcopy/exportを中断し、ユーザーに入力確定失敗を通知する。commitDraftsが拒否/throwした場合も出力へ進まない。false/throwの各テストを追加。
+- **RES-P2-027を確定**。根拠: evaluateはLocateText後にkeyを検査するが、SetLoopPoints後の非同期境界で同じ検査がない。
+  - Counterexample: selection Aでevaluateを開始しspanTimesが終わる。AのSetLoopPointsがpendingの間にselection Bが発生し、Bのevaluateがapplied.currentをB keyへ更新してSetLoopPointsを送る。Aのpromiseが後からresolveすると、A側はB keyへの変更を検査せずplaced=A、SetLoop(range)、Seek(A.a)を実行し、Bの選択を上書きする。
+  - 影響: 選択した範囲と実際のA-B再生範囲が一致しなくなり、再生開始位置も古い範囲へ戻る。複数placeの競合も同一クラス。
+  - 修正方向: evaluation generation/request tokenを増分し、各await後に現行tokenを確認。stale resultではplaced/loop mode/seekを更新しない。deferred SetLoopPointsを使うhook integration testを追加。
+- **RES-P2-028を確定**。根拠: segmentAtはstart順の配列を受け取るがend単調性の前提を検証しない。Timelineでoverlap bandsを扱うことはBatch 48で確認済み。
+  - Counterexample: segments=[{start:0,end:100},{start:10,end:20},{start:30,end:40}]、position=50。binary search mid=1/end20で右へ、mid=2/end40で右へ進みnull。index0の区間はpositionを含む。
+  - 影響: playbackMode=segmentの再生中にseekしたとき、包含する発話のloop segment更新が行われない。resumePlaybackでもcueが含まれる発話を特定できない。
+  - 修正方向: overlapを許すならprefix-max-end等の検索へ変更し、同時発話時の優先規則を定義。非重複/端点半開区間の契約が本当に保証されるなら型/validation/testで明示する。
+- Existing tests: playbackMode.testはend単調・非重複の3 segmentsだけを使用。useSelectionLoop.testはpure spanTimes/isWholeTextだけで、hook async raceを検証しない。exportCommands/currentDocument/commitDrafts falseのテストは対象ディレクトリに見当たらず、transcriptExport.testは純粋なformatting tests中心。useChunkEdgeKeysにもbrowser keyup/blur integration testは見当たらない。
+- False-positive review: currentDocumentが最新DocumentViewを参照するだけでは、failed draft commitを補えない。SetLoopPoints accepted後のselection changeはapplied key guardがあるものの、SetLoopPoints完了後に古い結果が状態を更新するため競合は残る。segmentAtのnested overlap counterexampleはTimelineで重複発話を扱うデータモデルと整合する。
+- 新規P0/P1なし。Vitest/React hook/browser playback/clipboard/native file writeは未実行。
+
+### Batch 50 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| Export/copy draft consistency | commitDrafts falseを無視 | RES-P2-026: abort export/copy and notify |
+| SelectionLoop async consistency | stale A-B response can overwrite newer selection | RES-P2-027: generation guard and deferred hook tests |
+| Playback segment lookup | nested overlap can be missed | RES-P2-028: overlap-safe lookup or enforce invariant |
+| Playback command sequence | awaits and captured state traced | stale cue interleaving tests/serialization review |
+| CaretTime/LocateText | request matching and cleanup traced | missing event/timeout integration test |
+| Chunk edge keyboard | keyup/escape/blur cleanup traced | browser keyup/blur test |
+| Export format/download | format pipeline and fallback traced | large export memory/browser download tests |
+
+**結論:** Export/copy、Playback command、selection loop、caret time、chunk edge keyboard、ExportDialog、関連testsを3 passで静的レビュー。RES-P2-026（draft commit失敗を無視して古い内容を出力）、RES-P2-027（非同期A-B選択のstale response競合）、RES-P2-028（nested overlapでsegmentAtが対象発話を見失う）を追加。新規P0/P1なし。コード修正なし。テスト未実行。mainへのマージなし。次はMainEditorのkeyboard shortcuts/command dispatch、segmentCommands、export audio/core boundaryを分割してレビューする。
