@@ -5203,3 +5203,55 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りdocsのレビューを継続し、.penの構造/画面一覧/状態見本/トークンの確認を分割実施。並行して全ソース・テスト・設定・fixtureのcoverage mappingを進める。
 
 **結論:** 故障注入・受入台帳・Windows実機手順・IME受入計画・デザイン引継ぎを3-passで静的レビュー。新規P0/P1なし。新規P2は **RES-P2-036**（arm_crashはcatch_unwind可能なpanic/unwindでDropが実行されるため、OS kill相当と説明するのは誤り。panic試験と実プロセスkill試験の保証範囲を明確化すべき）。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 76: ADR-0001〜0004 技術選定・ドメインモデル・VDoc・波形設計の3-passレビュー（2027-01-02）
+
+### 対象と方法
+- baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の `docs/adr/0001-tech-stack.md`（45行）、`0002-domain-model.md`（94行）、`0003-vdoc-format.md`（138行）、`0004-waveform-peaks.md`（34行）を全文確認。
+- 現行実装との照合対象: `crates/events/src/pump.rs`、`crates/domain/src/transcript/document.rs`、VDocの仕様・保存/検査記述、波形の契約と関連する実装領域。ソース全域の3-pass完了を意味しない。
+- Pass 1: 採用技術・型/不変条件・データ形式・容量上限・保存/復旧/キャッシュの設計整合性。
+- Pass 2: ADR記載の実装状況、現行ソースの挙動、既存のレビュー指摘・後続決定との照合。
+- Pass 3: 失敗経路・境界値・スレッド/永続化/互換性・古い決定の現行仕様への影響を反証確認。
+
+### Pass 1: 技術選定・ドメイン不変条件
+- ADR-0001のTauri 2 / React+TypeScript / Rust workspace / C ABI / ts-rs / OS対象決定を読み、ADR-0002/0003/0004の依存と整合することを確認。本文エディターのCodeMirror 6記載は現行Segment DOM editorと不一致で、既存RES-P3-090の対象。重複起票しない。
+- ADR-0002のSamplePosition/SampleRange、書記素列、話者span導出、Segment不変条件、Chunk開始順/非重複、Segment文書順、ID系譜、差分Undo/Redo、EditSessionの各不変条件を確認。現行 `TranscriptDocument::new` もChunkを開始位置順へ整列し、Chunk重複を拒否し、Segment文書順を保持する。時刻順と文書順を混同しない前提は既存RES-P2-024とも整合。
+- ADR-0003のVDoc 1.8、ZIP/Manifest/CRC/SHA検査、上限、atomic save、Revision、backup、pending save、audio cache、recording recovery、trim、動画音声抽出、互換性を確認。V-9の10世代と旧7世代の扱い、V-10のsize/mtimeは作成抑止だけで整合性判定には使わない点など、仕様上の区別を保持している。
+- ADR-0004のピーク量子化、包絡を細らせないfloor/ceil、粗い段の集約、キャッシュ識別情報/CRC/上限、録音中波形を未提供とする制約を確認。未実装項目は後続として明記されており、現行機能として誤認しない。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 2: 現行コード・後続決定との照合
+- `crates/events/src/pump.rs` は `EventPumpLimits::default` で未完了イベント4096件・概算payload 32MiBの上限を設け、満杯時は空きが出るまで投入側をCondvarで待たせる。停止時はshutdown_waitの範囲で待ち、その後はFinal等を捨てずに超過受理する。配送スレッド自身からの再投入は待たせない。
+- **RES-P3-095**: ADR-0002 §1.6はEventPumpについて「任意スレッドからEventPosterで待たずに投入でき」と一般化しているが、現行 `EventPoster::post` は通常時にキュー上限へ達すると空きが出るまでブロックする。実装のdoc commentおよびEventPumpLimitsはこの背圧を明記している。非ブロッキング保証と誤認すると、ASR callbackや終了処理からpostする呼出側がスレッド停止/遅延を見積もれない。ADRの表現を「通常は待たずに戻るが、上限到達時は背圧で待つ。配送スレッドからの再投入は例外」と更新する。証拠: docs/adr/0002-domain-model.md §1.6、crates/events/src/pump.rs の冒頭コメント、EventPumpLimits::default/is_full、EventPoster::post。確度 confirmed。優先度P3。
+- ADR-0002のEventPump shutdown drain / handler panic recoveryの説明は概ね現行実装と整合。ただしhandler内からdrainする場合の自己待ちデッドロックは既存RES-P3-073として記録済みであり、重複起票しない。
+- ADR-0002のSegment文書順とChunk時間順の分離は現行 `TranscriptDocument` と整合。Timeline側のtime-order binary search問題は既存RES-P2-024であり、新規扱いしない。
+- ADR-0003はVDoc 1.8・paragraphStarts追加・互換性・保存履歴/backup設計を明示。ADR内の古い未実装項目・仕様記載と現行機能の差は既存レビュー（特にRES-P3-091および関連ADR指摘）と照合し、同一論点を重複起票しない。V-4aの動画音声抽出・パケット検証は仕様上の要求として扱い、今回のレビューで実機動画コーパスを使った検証を実行したとはみなさない。
+- ADR-0004のキャッシュ識別方式・上限・波形表示制約に、今回の範囲で新規の実装矛盾は確認しなかった。録音中波形等はADR自身が未実装としている。
+- このPassで新規P0/P1/P2は確認しなかった。
+
+### Pass 3: 反証・失敗経路・既存指摘の重複排除
+- EventPumpの「イベントを捨てない」と「投入側が常に非ブロッキング」は別の性質である。上限未到達時は速やかに投入できるが、通常時の上限到達では待機する。shutdown時は待機時間上限後に超過受理するため、メモリ上限は停止中に絶対保証されるものではない。ADRの短い説明がこの例外を落としていることをRES-P3-095に限定した。
+- EventPumpの再入投入、handler panic、drain、shutdownの既知の保証を分けて確認。handler panicを捕捉して後続配送を続けることは現行実装と一致する。handlerから自分の配送完了を待つ問題はRES-P3-073へ統合。
+- VDocの保存・復元は一時ファイル、fsync、読み戻し検証、rename、履歴/backupの独立性を記載している。物理電源断、実共有FSの挙動、実際の動画コンテナ多様性、128GiB級データ等は今回実行していないため、仕様記載を実証済みと扱わない。
+- Domainの差分UndoはArc identityと文書順アンカーを使う設計であり、全体snapshot Undoで後着Finalを消さない意図を確認。実際の並行更新競合の全経路はこのADRレビューだけで網羅したとは扱わない。
+- false-positive除外: CodeMirror 6記載はRES-P3-090、ADR-0003の古い未実装/実装済み説明の整合はRES-P3-091等、EventPump handler内drainはRES-P3-073、Timelineの順序前提はRES-P2-024へ統合。既存指摘の再採番はしない。
+- 新規P0/P1/P2はなし。新規P3はRES-P3-095のみ。
+
+### Batch 76 判定
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| ADR-0001 技術スタック | 全45行を3-pass静的確認 | CodeMirror 6記載はRES-P3-090 |
+| ADR-0002 Domain model | 全94行と関連実装を3-pass静的確認 | EventPump背圧の説明を実装に同期（RES-P3-095） |
+| ADR-0003 VDoc | 全138行を3-pass静的確認 | 実FS/電源断/動画コーパスは実機検証 |
+| ADR-0004 Waveform | 全34行を3-pass静的確認 | 録音中波形等は後続/実機受入 |
+| Priority review | 新規P0/P1/P2なし | RES-P3-095 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、tree truncated=false。docs/97件。
+- Batch76でADR-0001〜0004の4文書をファイル単位で3-pass確認。Batch75までの26件と合わせ、**docs確認済み30/97、残り67文書**。
+- design/6件のうち本文3件を確認済み。Pen 2資産の全画面/全レイヤー検査とassets/.gitkeepの台帳上の扱いは未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去の機能別レビューと各パスを1:1対応させる必要がある。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchも残り文書を種別ごとに3-passレビューし、同時にコード・テスト・設定ファイルのパス単位台帳を進める。
+
+**結論:** ADR-0001〜0004の4文書を3-pass静的レビュー。新規P0/P1/P2なし。新規P3は **RES-P3-095**（ADR-0002 §1.6のEventPump非ブロッキング表現が、現行EventPumpの上限到達時backpressureと不一致）。コード修正なし。自動テスト/CI/実機は今回実行していない。mainへのマージなし。
