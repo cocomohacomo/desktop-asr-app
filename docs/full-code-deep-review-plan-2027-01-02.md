@@ -2343,3 +2343,69 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Test cleanup/timing | ignored/resource/environment/timeout pathsを確認 | RES-P3-044〜047のtest reliability cleanup |
 
 **結論:** History/live ASR/long recording/new chunk/notice IPC testの5ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test robustness/cleanup候補RES-P3-045〜047を登録し、RES-P3-044の適用範囲を拡大。実ASR/4GB stress/tests未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
+
+
+## Stage 1 追加バッチ33: Playback・Project persistence・Recognition/Recording・Re-recognition integration tests（2027-01-02）
+
+### 対象と取得範囲
+
+以下5ファイルを全範囲取得し、test doubles、event ordering、filesystem fixture、range/time assertions、cleanup、timeoutを確認した。
+
+- crates/app-core/tests/playback.rs（709行）
+- crates/app-core/tests/project.rs（2039行）
+- crates/app-core/tests/recognition.rs（801行）
+- crates/app-core/tests/recording.rs（666行）
+- crates/app-core/tests/rerecognition.rs（894行）
+
+合計5,109行。関連するCore playback/recognition/recording/project, Actor player/ASR ordering, VDoc save/recovery, Source/Recorder, Rerecognition/TextStage/SpeakerCheck, ProjectLockと照合。テストは実行していない。
+
+### 1回目: Behavior coverage・event/state contracts・audio/text invariants
+
+- Playback testsは実時間ベースFakeSinkを用い、segment loop/caret追従、文字位置再生、stop中seek、rate/volume validation、再生中Segment削除、pause/resume/end、A-B loop、Segment loopへ復帰を検査。FakeSinkのplayed positionと実際に出したsample値を別に照合。
+- Project testsは未保存/保存/保存中拒否、immutable snapshot境界後のASR Final、open/replace/external FileStamp conflict、shared volume切断後local copy保存、video AAC extraction、active recording recovery/save cleanup、autosave、read-only lock owner、edit journal replay/cursor、audio export/hash、change history、dirty state/undo、metadata normalization、typed storage failure、extreme SamplePos/offset/commands、rename/lock handoffを検査。
+- Recognition testsはengine/audio prerequisites、Partial/Final commit/alignment/Chunk fallback、simultaneous channel time ordering、late earlier Final、Normalized Undo、partial per-channel, enrolled-name late arrival, relabel atomic undo, reviewed/reassigned exclusion, no-time Final rejection, cancel stale delivery, actor feeding/known speakers, wall-clock change independent audio sample position, meeting microphone distinct speakerを検査。
+- Recording testsはearly device request subscription replay、no microphone rejection、48kHz stereo→16kHz stereo capture/persistence/ASR, recorded timeline rate, device loss/reopen auto resume, recognizer backlog and catch-up, channel selection/input level, pause/resume, meeting input split channels and re-recognition to preserve channel modeを確認。
+- Re-recognition testsはchunk context selection/locks, cancellation/error no mutation, out-of-lock edits allowed, adjacency/range validation, boundary chunk splitting, outside text retention, empty/short result, input-mode propagation, actor-specific sample feeding, merge+recognition single undo, normalization/homophone, paragraph/speaker/note retention, repeated phrase and short result recoveryを検査。
+- This pass did not identify a new production P0/P1 data integrity issue.
+
+### 2回目: concurrency・test synchronization・resource/lifecycle
+
+- Playback FakeSink consumes samples from a separate wall-clock thread and exposes played frames. The closure exits once Player and Setup-owned sink are dropped; no JoinHandle is retained, so thread termination is observed indirectly rather than joined. This is acceptable for test output but not a deterministic teardown assertion.
+- Project tests cover multiprocess read-only lock representation and VDoc path handoff, external modification conflict, snapshot/event cursor co-commit and second-save checkpoint. Recovery source files are kept until target VDoc save and deleted afterward. wait_for uses per-event 10s timeout, not one total deadline.
+- Recognition and re-recognition actor tests use recv_timeout(5s) per event. Recording's wait_for uses 30s per event; playback uses 5s. A stream of unrelated but continuous events resets each receive timeout and may extend total test time beyond the expected limit. This is the same wait pattern already registered as RES-P3-044 and should use a single absolute deadline across loops.
+- Recording::progress_where repeatedly creates a new subscription and samples current status while waiting for persisted/captured frame thresholds. The outer patience is 30s, but a status_where receive can itself wait the full 30s; the total bound can exceed the outer deadline. The repeated subscribe/drop churn is bounded by the normal event path but can make a slow CI test less deterministic.
+- **RES-P3-048**: recording.rs::Setup/temp_dir creates deterministic per-process recording directories. Some tests (records_persists_recognizes_and_stops, recognizer_backlog_is_reported_once_and_recording_continues, pause/level paths) leave the Setup directory in place. records_persists... explicitly verifies a .jrn file remains after shutdown, but does not remove the containing directory. This leaves captured PCM/journal test artifacts in the OS temp folder across repeated test runs/processes. Add RAII cleanup or test teardown after assertions.
+- Project tests mostly remove their temp directories, but some early assert panic paths can leave test artifacts. No new production risk.
+- Rerecognition fake recognizers are per-test and hold sink behind Mutex<Option<...>>; no cross-test global mutable state. test event stream wait uses the same per-message timeout pattern.
+- Project extreme position test recreates Core and reopens VDoc for each (value, operation), intentionally isolates mutation from previous cases. It tests serialization of all emitted events. This is a useful command boundary check, not a property/fuzz test.
+- No new production P1/P2 issue confirmed in this pass.
+
+### 3回目: Counterexamples・stale state・cleanup/false-positive review
+
+- Playback test timing uses FakeSink clock derived from Instant rather than accumulated sleeps. Some assertions still rely on 50–700ms scheduling windows and exact sample positions; the source emits a frame-identifiable repeating pattern so wrong seek/loop boundaries are distinguishable. Under heavy scheduler load a small number of time-window assertions may be flaky, but no deterministic false positive was established.
+- Project snapshot tests explicitly verify document and applied journal cursor remain paired across in-flight save/next save. Read-only lock fixture verifies foreign lock bytes are not removed and SaveAs to same target is rejected; SaveAs to another path acquires a new lock. Extreme positions include u64::MAX and JS-safe boundary; operation results are serialized to prevent invalid event DTO escaping.
+- Project rename test uses an existing target and invalid separator path, checks target bytes and old lock remain; successful rename keeps dirty state/audio/speaker and transfers lock. External-process TOCTOU race is already recorded in RES-P3-021; this fixture uses an in-process controlled target.
+- Recognition fixtures set char_times separately from raw_text normalization and test channel ordering without depending on delivery order. Known speaker restriction only assigns allowed profile IDs for identified status; unknown cluster labels remain normal diarization entries.
+- Recording fake Source read produces complete interleaved channel frames and explicit stop/failure states. Device loss test toggles a shared atomic to cause SourceRead::Failed, then back to restore. The same deterministic Source factory is used for reopen, so this validates Actor lifecycle but not real device/driver discovery behavior.
+- Recording Setup temp folder cleanup gap is code-confirmed. Because one test deliberately leaves the .jrn fixture after dropping CoreHandle, the directory contains audio data and not merely empty metadata. RES-P3-048 maintained.
+- Rerecognition tests validate outside text/chunks remain unchanged, empty result no-op, failed/cancelled job creates no undo entry, split/merge and speaker/heading preservation. The recognized_core helper starts from a 10s sample backing but creates four chunks only through 8s; this is intentional fixture layout and tests end-of-audio constraints separately.
+- Wait timeout reset pattern spans the five target files and is consolidated under RES-P3-044. No additional P0/P1/P2 or test-only P2 found.
+- 3回目の反証でも追加のproduction defectは確定しなかった。RES-P3-048を登録。
+
+### 追加指摘
+
+- **RES-P3-048**: crates/app-core/tests/recording.rs::Setup/temp_dir。test recording directory is not removed after multiple successful tests; .jrn contains captured PCM and remains under OS temp after test process. Add Drop-based cleanup or explicit teardown after assertions.
+- **RES-P3-044**: recv_timeout reset per unrelated event applies to playback/project/recognition/recording/re-recognition test wait helpers. Use a single absolute deadline and remaining duration for complete waits.
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Playback integration | seek/loop/segment deletion/rate/volume/pause/resumeを確認 | test run・slow scheduler flake evaluation |
+| Project persistence | snapshot/save conflict/restore/recent/read-only/rename/history/audio exportを確認 | FS crash/multiprocess実機 |
+| Recognition | channel concurrency/partial/final/normalization/known speaker/time semanticsを確認 | real engine end-to-end |
+| Recording | capture/resample/persist/backlog/device loss/meeting/channel selectionを確認 | real hardware hotplug/device driver |
+| Re-recognition | lock/context/result merge/undo/speaker/paragraph/note carryを確認 | randomized long transcript tests |
+| Test reliability | event timeout/temp artifact/fake device cleanupを確認 | RES-P3-044/048 remediation |
+
+**結論:** Playback/Project/Recognition/Recording/Re-recognition integration testの5ファイルを3passで静的Deep Review。新規production P0/P1/P2なし。test cleanup候補RES-P3-048を登録し、RES-P3-044の適用範囲を拡大。全テスト未実行。コード修正・mainへのマージなし。全コードレビュー継続中。
