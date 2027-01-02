@@ -1122,3 +1122,65 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Metadata | ISO-like time trim/title/extra preservationを確認 | calendar date validity tests |
 
 **結論:** App Coreの10ファイルについて、state/filesystem integrity、concurrency/memory/recovery、path/date/error/反証の3passを実施。新規P1なし。RES-P2-004を登録し、RES-P3-015〜018を登録。テスト/benchmark/実機検証は未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ11: Actor app DB・audio export・level test・recent・rename・voiceprint worker（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下6ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/actor/app_db.rs
+- crates/app-core/src/actor/audio_export.rs
+- crates/app-core/src/actor/level_test.rs
+- crates/app-core/src/actor/recent.rs
+- crates/app-core/src/actor/rename.rs
+- crates/app-core/src/actor/voiceprints.rs
+
+関連するdb_backup.rs、lock.rs、settings.rs、replacing.rs、actor shutdown worker join helperと照合した。actor全体のMessage dispatch/teardown順序は別バッチで継続確認する。実機OS・audio device・native voiceprint storeは未使用、テスト未実行。
+
+### 1回目: Actor state・command validation・filesystem/data integrity
+- App DB openはrestore intent recoveryをDB open前に実行し、recovery不能ならDBを開かずunavailableを通知。壊れたDBは有効な最新backupからextract/verify/replaceし、壊れた原本をasideへ保持。restoreはworking guard、backup ID確認、extract後にStoreを閉じ、replaceして再attach、失われる辞書/語を表示。
+- App DB backup workerはDB path/DbBackups cloneを保持し、create結果をMessageでactorへ返す。worker spawn failureはworking flagを戻す。終了時backupはworking中なら待たずskipし、異常終了時のclaim/staging回復はdb_backup側に委譲。
+- Audio exportは録音中/trim中/同時exportを拒否。sourceをcloneし専用threadでexportし、replace_withのtemp write→sync→replaceで既存targetを失敗時に保持。AACはWindowsのみ。written bytesを通知する。
+- Level testはRecorderと排他、選択device/channelを使い20ms read、50ms meter event。停止時source.stop。shutdownは共有deadlineでjoinし、期限超過時はthreadをdetachする。通常stopはjoinする。
+- Recent projectsは最大20件、project searchは各fileにつき最大20hitを返し、開くたび状態/permission/lock ownerを確認。remember/rename/forgetはStoreへpersist。検索は別threadで実行。
+- Renameはtarget filename validation後、同一file判定、target symlink_metadata、new lock acquisition、自動backup yield、playback stop、rename、parent dir sync、held lock/recent/journal更新の順。
+- Voiceprint操作はdedicated worker threadで1つずつ処理し、native store lock/model load中もActorは応答可能。attach時にold senderをdropし、new service threadを起動。backup folder unavailableはwarning付きでvoiceprint store本体の使用を継続。
+- このpassで新規P0/P1確定なし。restore intent path trust issueは前バッチRES-P2-004として継続。
+
+### 2回目: thread lifecycle・blocking・concurrency
+- App DB backup workerはMessage senderとDbBackups cloneを保持。Actor終了中にworkingならexit backupを重ねず、OS process終了時はclaimとstaging cleanupに任せる。job threadは専用のDB lockでbackup/restoreを直列化する。
+- Audio export workerのJoinHandleをActor stateへ保持せず、完了Messageのみでaudio_exportingをfalseに戻す。Actor shutdown時のcancel/join/reaperとの連携はこのファイル内にない。途中終了時はreplace_withのtemp残留可能性があり、**RES-P3-019** としてworker lifecycle確認を記録。
+- LevelTestのshutdown stopはdeadline-aware helperを使うが、通常のstop_level_testはLevelTest::endでworker.join()を無期限に待つ。Source::readは20ms timeout指定のため通常は早く戻る想定だが、driver/native readがhangした場合Actor command/device change/recording startを止め得る。**RES-P3-020** として確認候補に記録。
+- Recent search threadはActorがJoinHandleを保持せず、検索完了Messageで返す。連続検索の古い結果を抑止するgeneration tokenはこのファイルに見えず、Message queryをUI側で照合する必要がある。actor.rs dispatchを追加確認する。
+- Voiceprint workerはchannel receiverを順次処理し、sender drop後も既にqueuedの操作を終えてから終了する。新store attachと旧workerの完了Messageが競合する可能性はあるが、Message dispatchで旧operation結果が現在stateを上書きするかをActor全体で確認するまで指摘へ昇格しない。
+- Rename target existence checkとstd::fs::renameの間に外部processがtargetを作成すると、Unix renameのreplace semanticsでそのtargetを上書きし得る。アプリ内lockは外部processを拘束しない。**RES-P3-021** としてno-replace rename/atomic reservation確認候補に記録。
+- Recent searchの各segmentでlowercase Vecを生成し、needleとのslice scanを行う。MAX_RECENT=20、MAX_HITS=20だがquery length上限はこのファイル内で見えない。UI/Core command validationと照合が必要。性能測定は未実施。
+
+### 3回目: stale messages・failure・path race・反証
+- App DB backup resultはMessage::AppDbBackedUpとしてactorへ返り、app_db_backup_finishedがworking=falseへ戻す。open_app_dbはstartup pathで一度呼ぶ設計のため、別DB attach後の古いbackup result競合は現状想定しにくい。Actor全体のshutdown dispatch確認を残す。
+- Voiceprint attach時はold Senderをdropするが、receiverはqueue済みoperationを処理し続ける。old workerが送るVoiceprint completionはactor senderが生きていればdispatchされる可能性がある。operation結果はeventsを含み、new store stateに対してstale eventを出す可能性があるため、Actor Message handlerのgeneration guard有無を次バッチで確認する。確定P2とはしない。
+- Recent search workerはActor senderへqueryとresultsをまとめて返す。複数検索が並行した際の順序はthread completion順で、呼び出し順ではない。UI側のquery一致確認がなければ古い結果が後着し得る。Actor dispatchとUI consumerの両方を照合する。
+- Renameの同一file判定はcanonicalize成功時だけtrue。case-insensitive volumeではcase-only renameを同一fileとして扱い、lock fileを引き継ぐ。異なるfileならtarget symlink/dangling symlinkを含めsymlink_metadataで拒否し、新lock取得後にrename。TOCTOUの外部競合は残るが、通常のアプリ内競合はlockで防止。
+- App DB restore pathの検証不足はRES-P2-004を維持。open_app_dbはfinish_interrupted_restoreをStore::openより前に呼ぶため、intent path検証をstartup recovery前に行う必要性を確認。
+- Audio export temp cleanupはreplace_withのDrop/error pathに依存。Actor終了中にthreadが残ってもtargetのatomic replaceは完了前に行われないが、process killならtemp residueが残る可能性。data integrityよりresource cleanupの問題としてP3維持。
+- Level test workerはsource.stopをread loop後に必ず呼ぶ。stop flagだけでreadを中断できる保証はSource実装次第。shutdown pathのbounded joinと通常stopのunbounded joinの差を確認。
+- 3回目の反証で新規P0/P1なし。RES-P3-019〜021を登録し、voiceprint/recent stale message確認をActor全体レビューへ残す。
+
+### 追加指摘・候補
+- **RES-P3-019**: crates/app-core/src/actor/audio_export.rs::Actor::export_audio。worker JoinHandleを追跡せず、shutdown cancel/join/reaperを本ファイルから確認できない。process kill時にtemp residueが残り得る。Actor teardownとreplace_with cleanup確認が必要。
+- **RES-P3-020**: crates/app-core/src/actor/level_test.rs::LevelTest::end。通常stopでworker.joinを無期限に待つ。Source::read timeoutがOS driver hangまで保証するか実機検証が必要。
+- **RES-P3-021**: crates/app-core/src/actor/rename.rs::Actor::rename_project。target existence precheck後のstd::fs::renameに外部processとのTOCTOUがあり、Unixでは競合targetをreplaceし得る。no-replace renameまたはreservationが必要。
+- Recent search stale result / voiceprint old worker completionはMessage dispatch/UI consumer照合待ち。現時点では指摘番号を付けず保留。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| App DB actor | open/recover/backup/restore lifecycleを確認 | actor shutdown中worker・intent path validation (RES-P2-004) |
+| Audio export | atomic replace/thread result/errorを確認 | shutdown join/cancel/temp cleanup |
+| Level test | source/meter/stop/shutdownを確認 | device read hang・normal stop deadline |
+| Recent projects | list/lock/search/snippet/persistを確認 | concurrent search stale result・query cap |
+| Rename | same-file/new-lock/backup yield/rename/recentを確認 | atomic no-replace rename |
+| Voiceprints | attach/dedicated worker/operation serializationを確認 | old worker stale completion generation guard |
+| cross-thread | worker completion Message flowを確認 | actor.rs Message dispatch/teardown全体 |
+
+**結論:** Actor app DB・audio export・level test・recent・rename・voiceprintsの6ファイルについて、state/data integrity、thread lifecycle/concurrency、stale message/path race/反証の3passを実施。新規P0/P1なし。RES-P3-019〜021を登録。voiceprint/recent stale messageはActor dispatch/UI consumer確認待ち。テスト/実機検証未実施。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
