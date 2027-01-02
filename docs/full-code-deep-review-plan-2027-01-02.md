@@ -2079,3 +2079,71 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Crash consistency | fault point/OS kill/restart/multiprocess testsを静的確認 | tests実行・Windows/macOS実機 |
 
 **結論:** Batch engine worker・EditJournal durable writer/scan/recoveryの2ファイルについて、worker/generation contract、concurrency/I/O/metadata trust、stale/crash/partial pair反証の3passを実施。新規P2はRES-P2-014/015、P3はRES-P3-036。テスト/kill matrix未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ29: Audio meeting mix・echo cancellation・video AAC extraction・source adapters（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下8ファイルを全範囲取得して確認した。
+
+- crates/audio/src/echo.rs（761行）
+- crates/audio/src/extract.rs（511行）
+- crates/audio/src/meeting.rs（684行）
+- crates/audio/src/host.rs（85行）
+- crates/audio/src/pulse.rs（87行）
+- crates/audio/src/source_adapters.rs（510行）
+- crates/audio/src/device_info.rs（121行）
+- crates/audio/src/lib.rs
+
+関連するRecorder/Source contract、DeviceWorker/CPAL/Pulse loopback、app-core feeding/EchoRemover integration、VDoc audio export、meeting device selection/loopback silence deficitと照合。test codeは静的確認、実行なし。
+
+### 1回目: source contract・meeting timeline・video extraction
+- MeetingSourceはmic/PC audioをmono 16kHzへConformし、2ch interleave。open順/anchor差を無音で補い、2つのqueue length差をSLACK 600msまで待ち、超過は無音fill/late data dropで時間軸を合わせる。
+- 片方のsource lost時はLost notice + Reopening worker、再open後はRestored notice。片方が欠けても他方で続行し、両方lostはSourceRead::Failed。stop時はreopen worker Drop cancelを立て、buffer tailをdrainして終了。
+- dropped_framesは累積counter差分を無音で埋め、録音ごと最初の1回だけnotice。align/discard_lateはfilled silence分だけ遅着データを捨て、2チャンネルの同期を保つ。
+- EchoRemoverは16kHz stereo, 512 FFT/128 hop, 32 taps adaptive filter, 32,768 sample lag search, 4s hold, dual direction cancellation。相互相関でlagが連続一致した時だけ更新し、front/back filterを比較して学習汚染を避ける。非finite inputは0へ置換。process+finishは入力と同じ長さのinterleaved outputを返す。
+- Video extractionはAAC packetをdecodeせずMP4/MKVからm4aへ移し、stts/stsc/stsz/co64/moov/mdatを構成。書いた後に再openし、sample rate/channels/frames/codec/extra_data/packet bytes+pts CRCを確認。MatroskaはAAC LC 1024 frameのみ、1ms timebaseをframe timelineへ丸める。
+- Audio host selectionはdefault input host/loopback host fallback、system-default device watch、meeting ID parser。Pulse monitor uses 16kHz/mono source adaptation.
+- このpassで新規P0/P1 source ownership/meeting time alignment/video extraction corruptionは確定しなかった。
+
+### 2回目: DSP/performance・buffer lifecycle・packet bounds
+- MeetingSource buffers are drained per read; SLACK caps normal wait and late queue discard. Reopen thread has cancel-on-drop; sender failure drops newly opened source. Source stop prevents future reopen and drains tails.
+- EchoRemover fixed history/tap/FFT buffers are bounded, but render/Path::remove allocates many Vecs per 128-frame hop: windowed/time/spectrum-ready plus per-path power/estimate/error/step. process also allocates two channel hop Vecs. At 125 hops/sec and two paths this creates substantial allocator churn in the live ASR feeder. **RES-P3-037** as realtime allocation optimization candidate; no benchmark/RSS to promote to P2.
+- EchoRemover::release clones Frames/history and recent_cleaned once at initial held audio release, temporarily copying ~1MB of fixed spectra. It is a one-time session allocation, not per-hop.
+- SourceAdapters::Conform performs streaming channel mix/resample and drains pending tail on stop. It stores a running amplitude limit to clamp resampler overshoot. limit initializes to 1.0, so inputs whose peak is below 1.0 are not actually constrained to their original peak; overshoot may raise low-level audio slightly. **RES-P3-038** candidate.
+- Conform::dropped_frames rescales inner dropped frames by target/source sample rate with unchecked u64 multiplication; extremely long frame counters can overflow, but real session length/rates make reachability remote. **RES-P3-041** candidate.
+- Pulse monitor computes fragment bytes as (rate/50)*channels*4 in u32. Invalid/extreme Pulse sample rate/channel metadata can overflow before BufferAttr is configured. **RES-P3-040** candidate; normal server formats are far below this.
+- Extract AAC packet loop caps packet size at u32, rejects trim_start/trim_end, checks monotonic packet PTS, writes 64-bit mdat size, limits MP4 atom sizes to u32 and verifies output by reopening.
+- Extract coarse Matroska computes next=at+length with unchecked u64 addition; malicious timestamp near u64::MAX can overflow/panic or wrap. **RES-P3-039** candidate; use checked_add and reject malformed packet timeline.
+- MeetingSource::emit reserves count*2 samples, count is bounded by queue length; no practical overflow. Lane fill_to resize uses queue length and align drains every call.
+- No new P2 without measurement.
+
+### 3回目: device loss/reopen・malformed packet/timestamp・counterexample
+- Reopening Drop sets cancel AtomicBool; MeetingSource.stop drops Reopening and stops live Source. Worker checks cancel before retry, and if receiver is dropped after a successful open, send fails and source is dropped. No detached infinite retry thread.
+- If both meeting sources become unavailable, read returns Failed and leaves recovery to Recorder's source reopen/pause handling. A single source failure with other active emits Lost and keeps other channel. Required user-selected source failure aborts open.
+- Echo process handles odd-sized input by buffering incomplete interleaved samples; finish emits exactly received frame count. NaN/Inf are zeroed before FFT. Short/empty inputs preserve output length. Search lag ranges are fixed and bounded; negative lag hops saturate to zero.
+- SourceAdapters::PickChannels validates nonempty channel list and channel IDs against inner.channels; read chunks_exact(total) relies on Source contract of whole frames. Metered peaks vector is channel-sized. Conform input/output channel count/rate are validated at wrap.
+- SourceAdapters::Conform.limit is initialized 1.0 and updated with max input abs; the existing test uses level 1.0 and 1.5, so it does not detect sub-unity peak overshoot. RES-P3-038 maintained.
+- Pulse sample rate/channel values originate from server-provided Pulse sample spec; normal libpulse validates spec but explicit checked multiplication is missing. RES-P3-040 maintained.
+- Extract AAC packet_frames only accepts AAC-LC 1024 samples, so unsupported 960/other profile returns false and caller can re-encode. next=at+length has no checked addition. RES-P3-039 maintained.
+- Echo DSP correctness tests cover far voice removal, own voice preservation, double-talk learning, returning own voice, silence before first voice, short/nonfinite input. No tests executed.
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-037〜041を登録。
+
+### 追加指摘
+- **RES-P3-037**: crates/audio/src/echo.rs::Path::remove / EchoRemover::render/process. Per-hop/per-path temporary Vec allocations on live feeder DSP path; reuse fixed buffers to reduce allocator churn. Benchmark before severity promotion.
+- **RES-P3-038**: crates/audio/src/source_adapters.rs::Conform. amplitude limit starts at 1.0, so resampler overshoot is not capped to source peak when input peak <1.0. Initialize from observed peak or first chunk; add low-level sine/square regression.
+- **RES-P3-039**: crates/audio/src/extract.rs::copy_audio coarse Matroska branch. unchecked at+length for packet PTS near u64::MAX.
+- **RES-P3-040**: crates/audio/src/pulse.rs::open_monitor. u32 multiplication for fragment bytes can overflow on malformed/extreme server sample spec.
+- **RES-P3-041**: crates/audio/src/source_adapters.rs::Conform::dropped_frames. unchecked u64 multiplication when rescaling dropped frame counters.
+ 
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Meeting sync | open anchors/SLACK/fill/drop/finish/reopenを確認 | dual device hotplug実機 |
+| Echo DSP | lag search/adaptive filter/gate/double talk/nonfinite/lengthを確認 | live CPU/allocation benchmark |
+| AAC extraction | packet copy/MP4 atoms/timebase/CRC/readbackを確認 | malformed PTS/large atom fixture |
+| Source adapters | channel pick/meter/resample/mix/stop tailを確認 | low-level peak clamp test |
+| Host/loopback | host fallback/system default watch/ID parserを確認 | Pulse malformed sample spec |
+| Lifecycle | Reopening cancellation/drop/source stopを確認 | repeated device loss stress |
+| Memory | fixed DSP history/task buffers + temporary allocationsを確認 | 1h meeting RSS/CPU |
+
+**結論:** Audio meeting mix・echo cancellation・video AAC extraction・source adaptersの8ファイルについて、source/meeting/format contract、DSP/performance/buffer bounds、device/malformed/counterexampleの3passを実施。新規P0/P1/P2なし。RES-P3-037〜041を登録。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
