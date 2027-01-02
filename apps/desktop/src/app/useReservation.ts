@@ -18,7 +18,7 @@ const KEY = "desktop-asr.reservation";
 /** 録音の予約（1 件）。時刻は本体の時計が知らせる。予約はこの PC に覚え、画面を作り直しても続ける。 */
 export function useReservation(
   backend: Backend,
-  options: ReservedStart & {
+  options: Omit<ReservedStart, "cancelled"> & {
     recording: boolean;
     /** 録音を始めたので、本文を見せる。 */
     onStarted: () => void;
@@ -64,9 +64,10 @@ export function useReservation(
     }
     busy.current = true;
     try {
-      const result = await startReserved(latest.current);
+      const result = await startReserved({ ...latest.current, cancelled: () => current.current !== r });
       // 始めている間に取り消した・変えた予約は、上書きしない。
       const same = current.current === r;
+      if ("cancelled" in result) return;
       if (!result.ok) {
         if (same) save(null);
         tell(tr("useReservation.checkTell"), `${result.reason}。`, "warning");
@@ -85,6 +86,8 @@ export function useReservation(
       tell(tr("useReservation.checkTell"), tr("useReservation.checkTell8"), "warning");
     } finally {
       busy.current = false;
+      // 始めている間に変えた予約の時刻が、もう来ていることがある。
+      if (current.current && !current.current.started) void checkRef.current();
     }
   };
   const checkRef = useRef(check);

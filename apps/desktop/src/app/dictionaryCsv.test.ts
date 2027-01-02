@@ -92,3 +92,9 @@ describe("Rust/Core と Mock の辞書 CSV 検証契約", () => {
     expect(dictionaryTermProblem(t("語", { category: "あ".repeat(65) }))).toContain("64");
   });
 });
+
+describe("壊れた UTF-16", () => {
+  it("読めない組は置き換えずに断る", () => {
+    expect(() => decodeCsvBytes(new Uint8Array([0xff, 0xfe, 0x00, 0xd8, 0x41, 0x00]))).toThrow();
+  });
+});

@@ -14,6 +14,7 @@ import {
   separated,
   textPointNear,
   type DomPoint, revealCaret } from "./bodyCaret.ts";
+import { nextBoundary, previousBoundary } from "./textOffsets.ts";
 import { caretMove } from "./editKeyPolicy.ts";
 import { moveCaretVertically, verticalTarget, type CaretGoal } from "./verticalCaret.ts";
 
@@ -44,18 +45,15 @@ export function stepPoint(
     offset = offset === 0 ? 0 : nodes[last]!.length;
   }
   const node = nodes[index]!;
-  const next = offset + direction;
-  if (next >= 0 && next <= node.length) {
-    // サロゲートペアの間では止まらない。
-    const code = node.data.charCodeAt(Math.min(next, node.length - 1));
-    const inPair = next > 0 && next < node.length && code >= 0xdc00 && code <= 0xdfff;
-    return { node, offset: inPair ? next + direction : next };
+  // 濁点の付く文字・絵文字の組などの途中では止まらない（途中の位置は文書の範囲に直せない）。
+  if (direction > 0 ? offset < node.length : offset > 0) {
+    return { node, offset: direction > 0 ? nextBoundary(node.data, offset) : previousBoundary(node.data, offset) };
   }
   const neighbor = nodes[index + direction];
   if (!neighbor) return null;
   return direction > 0
-    ? { node: neighbor, offset: Math.min(1, neighbor.length) }
-    : { node: neighbor, offset: Math.max(0, neighbor.length - 1) };
+    ? { node: neighbor, offset: nextBoundary(neighbor.data, 0) }
+    : { node: neighbor, offset: previousBoundary(neighbor.data, neighbor.length) };
 }
 
 /**

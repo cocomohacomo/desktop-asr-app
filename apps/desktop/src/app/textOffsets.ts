@@ -52,6 +52,17 @@ export function graphemeCaretOffset(
   return graphemeOffsetFromCodeUnit(text, selectionStart);
 }
 
+/** `offset` の次の文字（書記素）の境目（UTF-16）。文字の途中なら、その文字の終わり。 */
+export function nextBoundary(text: string, offset: number): number {
+  const part = graphemeSegmenter.segment(text).containing(offset);
+  return part ? part.index + part.segment.length : text.length;
+}
+
+/** `offset` の前の文字（書記素）の境目（UTF-16）。文字の途中なら、その文字の始まり。 */
+export function previousBoundary(text: string, offset: number): number {
+  return offset > 0 ? (graphemeSegmenter.segment(text).containing(offset - 1)?.index ?? 0) : 0;
+}
+
 export function graphemeSlice(
   text: string,
   start: number,

@@ -876,6 +876,7 @@
   },
   "exportCommands": {
     "copySegments": "選んだチャンクの文字をコピーしました。",
+    "draftsPending": "打っている途中の文字を文書に入れられませんでした。少し待ってから、もう一度操作してください。",
     "writeOutNotify": "{what}をエクスポートしました: {path}",
     "writeOutNotify2": "エクスポートできませんでした",
     "writeOutNotify3": "{what}をダウンロードしました: {fileName}",
@@ -1921,6 +1922,7 @@
     "describeReservation": " {length}録音",
     "describeReservation2": "{when} から{value}",
     "startReservedFail": "録音中でした",
+    "startReservedDrafts": "打っている途中の文字を文書に入れられませんでした",
     "startReservedFail2": "開いている文書の変更を保存できませんでした",
     "rescueName": "{name}_予約録音の前_{stamp}.vdoc"
   },

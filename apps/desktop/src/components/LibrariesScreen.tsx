@@ -223,7 +223,8 @@ export function LibrariesScreen({
     const before = new Set(latestDictionaries.current.map((d) => d.id));
     const result = await onCommand({ type: "CreateDictionary", name });
     if (result.status === "rejected") return;
-    for (let i = 0; i < 40; i += 1) {
+    // 忙しいと一覧の更新が遅れる。すぐ諦めると、入力した用語が黙って入らない。
+    for (let i = 0; i < 400; i += 1) {
       const created = latestDictionaries.current.find((d) => !before.has(d.id));
       if (created) {
         setSelectedDict(created.id);

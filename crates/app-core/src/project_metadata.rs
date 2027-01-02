@@ -101,7 +101,8 @@ fn delayed(value: &str, seconds: i64) -> Option<String> {
         && (0..24).contains(&hour)
         && (0..60).contains(&minute)
         && (0..60).contains(&second);
-    if !valid {
+    // 2月30日のような、実在しない日も読み取れない書き方とする。
+    if !valid || civil_from_days(days_from_civil(year, month, day)) != (year, month, day) {
         return None;
     }
     let total =
@@ -226,6 +227,7 @@ mod tests {
             later("2026-03-01T00:00:00", -1).as_deref(),
             Some("2026-02-28T23:59:59")
         );
+        assert_eq!(later("2026-02-30T10:00", 5), None);
         assert_eq!(later("12月の会議", 5), None);
         assert_eq!(later("2026-12-01", 5), None);
     }

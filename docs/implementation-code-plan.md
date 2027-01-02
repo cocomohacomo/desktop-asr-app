@@ -225,7 +225,7 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 ### 4.6 UI側だけが持つ状態
 
 コアへ送らない一時状態（Undo対象外、§16.29.3）:
-- 未確定編集バッファ（Enter前）。Esc破棄・Enterで `CommitSegmentEdit`。
+- 未確定編集バッファ。発話を離れると `CommitSegmentEdit`、Enterは `BreakParagraph`、Escでは破棄しない（2026-12-26 の決定）。
 - スクロール位置、波形ズーム、本文同期/独立モード、自動追従停止状態。
 - 文字送り表示キュー（標準20文字/秒）。データ確定とは独立し、遅延時は縮退。
 - ペイン幅・折りたたみは `UpdateUiPrefs` で永続化（復元のため）するが、Undo対象外。

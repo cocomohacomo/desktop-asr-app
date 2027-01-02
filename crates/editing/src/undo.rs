@@ -134,6 +134,14 @@ impl<X: HeapSize> UndoHistory<X> {
     /// 後の姿は変わらない）。`old` を作った単位が残っていなければ何もせず `false`（呼び出し側は
     /// [`Self::record_result`] で別の単位として記録する）。
     pub fn amend_segment(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) -> bool {
+        let amended = self.amend(old, new);
+        if amended {
+            self.enforce_budget();
+        }
+        amended
+    }
+
+    fn amend(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) -> bool {
         debug_assert_eq!(old.id(), new.id());
         let id = old.id();
         let Some(index) = self
@@ -152,6 +160,21 @@ impl<X: HeapSize> UndoHistory<X> {
         self.rebase_redo(old, new);
         // 文書が変わったので、この単位から後の位置はどれも前と違う位置になる。
         self.renumber(index);
+        true
+    }
+
+    /// [`Self::amend_segment`] を、ぜんぶできるときだけ行う。1つでもできなければ何も変えずに `false`
+    /// （一部だけ差し替えると、呼び出し側が記録する単位と重なって戻せなくなる）。
+    pub fn amend_segments(&mut self, replaced: &[(Arc<Segment>, Arc<Segment>)]) -> bool {
+        for (i, (old, new)) in replaced.iter().enumerate() {
+            if !self.amend(old, new) {
+                for (old, new) in replaced[..i].iter().rev() {
+                    self.amend(new, old);
+                }
+                return false;
+            }
+        }
+        self.enforce_budget();
         true
     }
 
@@ -249,7 +272,7 @@ impl<X: HeapSize> UndoHistory<X> {
         self.undo.is_empty() && self.redo.is_empty()
     }
 
-    /// 記録の直後だけ呼ぶ。最も古い Undo から捨て、最新の1件は残す。まだ超えていれば、いちばん後で
+    /// 記録・差し替えの直後だけ呼ぶ。最も古い Undo から捨て、最新の1件は残す。まだ超えていれば、いちばん後で
     /// やり直す単位から捨てる。
     /// Undo・Redo の移動は合計を変えないので、そこでは呼ばない。
     fn enforce_budget(&mut self) {

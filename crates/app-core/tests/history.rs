@@ -305,6 +305,24 @@ fn アクターでバックアップを作り_変わらなければ作らず_検
         })),
         Some(RejectCode::UnknownItem)
     );
+    // ほかの PC が編集中の文書は置き換えない。
+    let busy = dir.join("busy.vdoc");
+    std::fs::copy(&target, &busy).unwrap();
+    std::fs::write(
+        dir.join("busy.vdoc.lock"),
+        r#"{"host":"ほかの PC","user":"u","pid":1,"instance":"x","acquiredAt":""}"#,
+    )
+    .unwrap();
+    let before = std::fs::read(&busy).unwrap();
+    assert_eq!(
+        reject_code(&handle.execute(Command::RestoreBackup {
+            backup_id: backups.items[0].id.clone(),
+            path: Some(busy.to_str().unwrap().into()),
+            discard_unsaved: None,
+        })),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(std::fs::read(&busy).unwrap(), before);
     let restored = dir.join("restored.vdoc");
     assert_eq!(
         handle.execute(Command::RestoreBackup {

@@ -37,4 +37,14 @@ describe("再生位置の発話", () => {
     expect(segmentAt(segs, 300)).toBe("c");
     expect(segmentAt(segs, 999)).toBeNull();
   });
+  it("重なって話している所は後から始まったほう、それが終われば長いほう", () => {
+    const over = [
+      { id: "long", start: 0, end: 500 },
+      { id: "x", start: 100, end: 200 },
+      { id: "y", start: 250, end: 300 },
+    ];
+    expect([50, 150, 220, 260, 400, 500].map((p) => segmentAt(over, p))).toEqual([
+      "long", "x", "long", "y", "long", null,
+    ]);
+  });
 });

@@ -203,9 +203,10 @@ export function allCategories(
 /** CSV のファイルの中身を文字列にする（UTF-8・BOM 付き UTF-16）。読めなければ例外。 */
 export function decodeCsvBytes(bytes: Uint8Array): string {
   if (bytes.byteLength > MAX_CSV_BYTES) throw new Error(tr("dictionaryCsv.parseCsvTermsError", { max: CSV_MAX_MB }));
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
   try {
+    // 壊れた文字を「\ufffd」に替えて取り込まない（コアの読み取りと同じ）。
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le", { fatal: true }).decode(bytes.subarray(2));
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be", { fatal: true }).decode(bytes.subarray(2));
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\ufeff/, "");
   } catch {
     throw new Error(

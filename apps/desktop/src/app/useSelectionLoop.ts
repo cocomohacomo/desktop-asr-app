@@ -134,6 +134,8 @@ export function useSelectionLoop({
     const result = await run({ type: "SetLoopPoints", ...times });
     if (result.status === "rejected") return current;
     placed.current = times;
+    // 置いている間に別の所を選んだら、くり返しと再生位置は後の選択に任せる。
+    if (applied.current !== key) return current;
     await run({ type: "SetLoop", mode: "range" });
     // 次の再生は、選んだ所の始めから。
     if (latest.current?.mode !== "playing") await run({ type: "Seek", position: times.a });

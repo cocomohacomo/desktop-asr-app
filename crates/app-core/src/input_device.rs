@@ -99,7 +99,7 @@ impl Core {
                     RejectCode::InvalidSetting,
                     tr!(
                         "appInputDevice.setInputChannels3",
-                        over = over + 1,
+                        over = u32::from(over) + 1,
                         available = available
                     ),
                 );

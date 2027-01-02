@@ -139,7 +139,7 @@ pub fn copy_audio(
             if at.abs_diff(next) <= rounding {
                 at = next;
             }
-            next = at + length;
+            next = at.saturating_add(length);
             if at >= frames {
                 // 長さの外（最後のパケットの長さが書かれていない）。読み手も渡さない。
                 continue;

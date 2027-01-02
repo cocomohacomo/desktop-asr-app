@@ -448,6 +448,13 @@ impl Actor {
             Ok(found) => found,
             Err(rejected) => return (rejected, Vec::new()),
         };
+        // ほかで編集中の文書を、読み取り専用で開いていても置き換えない（向こうの保存とぶつかる）。
+        if let Some(reason) = crate::lock::held_by_other(&target, &self.lock_owner) {
+            return (
+                CommandResult::rejected(RejectCode::Locked, reason),
+                Vec::new(),
+            );
+        }
         let Some(store) = self.maintenance.store.clone() else {
             return unreadable(tr!("appActorMaintenance.restoreBackup").into());
         };

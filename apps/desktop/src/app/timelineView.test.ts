@@ -389,3 +389,17 @@ describe("segmentScroll", () => {
     expect(segmentScroll(at(490, 495), rate, 10, 400, 5000)).toBe(4600);
   });
 });
+
+describe("重なる発話の表示範囲", () => {
+  it("短い発話の前から続く長い発話も入れる", () => {
+    const segs = [
+      { start: 0, end: 1000 },
+      { start: 100, end: 200 },
+      { start: 900, end: 950 },
+      { start: 2000, end: 2100 },
+    ];
+    expect(visibleRange(segs, 500, 920)).toEqual([0, 3]);
+    expect(visibleRange(segs, 1500, 2050)).toEqual([3, 4]);
+    expect(visibleRange(segs, 3000, 4000)).toEqual([4, 4]);
+  });
+});

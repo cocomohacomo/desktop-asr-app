@@ -139,4 +139,4 @@ const tests = {
 };
 const list = ONLY ? ONLY.split(",") : Object.keys(tests).filter((t) => t !== "OLDMAKE");
 for (const t of list) { console.log("==", t); try { if (!["OLDMAKE", "OLDVP", "HOME"].includes(t)) { if (gone) await launch(); base ??= join(WD, "base.vdoc"); } await tests[t](); res[t] = "PASS"; } catch (e) { res[t] = e.message; console.log("    " + e.message); await shot("NG-" + t); try { console.log("    知らせ", S((await notices()).slice(-4))); await key("Escape"); await key("Escape"); } catch {} } }
-console.log("結果", S(res, null, 1)); try { await quit(); } catch {} process.exit(0);
+console.log("結果", S(res, null, 1)); try { await quit(); } catch {} process.exit(Object.values(res).every((r) => r === "PASS") ? 0 : 1);

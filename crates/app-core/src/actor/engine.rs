@@ -13,7 +13,7 @@ use messages::tr;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -227,6 +227,10 @@ pub(super) struct EngineSlot {
     pending_from: Option<PathBuf>,
     /// 反映を頼んだホットワード（世代・版・先に効かせる辞書）。
     hotwords: Option<(u64, u64, Option<PathBuf>)>,
+    /// いちばん新しく頼んだホットワードの番号（前に頼んだものを、後から反映しない）。
+    hotwords_asked: Arc<AtomicU64>,
+    /// 今の認識器へ 1 つずつ反映する順番待ち。
+    hotwords_turn: Arc<Mutex<()>>,
     /// 伝えた認識経過表示（世代・値）。
     partials: Option<(u64, bool)>,
     pub(super) shared: SharedRecognizer,
@@ -241,8 +245,9 @@ fn dictionary_name(json: &str) -> String {
     format!("dictionary-{:016x}.json", hasher.finish())
 }
 
-/// 辞書を書く（一時ファイルから置き換える）。前の辞書のファイルは消す。
-fn write_dictionary(dir: &Path, json: &str) -> Result<PathBuf, String> {
+/// 辞書を書く（一時ファイルから置き換える）。前の辞書のファイルは、`keep`（動いているエンジンや、
+/// 失敗したときに戻る設定が使うもの）を残して消す。
+fn write_dictionary(dir: &Path, json: &str, keep: &[PathBuf]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let name = dictionary_name(json);
     let path = dir.join(&name);
@@ -255,7 +260,7 @@ fn write_dictionary(dir: &Path, json: &str) -> Result<PathBuf, String> {
         for entry in entries.flatten() {
             let file = entry.file_name();
             let file = file.to_string_lossy();
-            if file.starts_with("dictionary-") && *file != *name {
+            if file.starts_with("dictionary-") && *file != *name && !keep.contains(&entry.path()) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -301,12 +306,17 @@ impl Actor {
             return (path.clone(), Vec::new());
         }
         let mut events = Vec::new();
+        // 準備に失敗したら `last_good` で作り直し、録音中は `current` の辞書と比べて増えた語を探す。
+        let keep: Vec<PathBuf> = [&self.engine.last_good, &self.engine.current]
+            .into_iter()
+            .filter_map(|config| config.as_ref()?.dictionary.clone())
+            .collect();
         let path = self.core.engine_dictionary().and_then(|json| {
             let dir = self
                 .maintenance
                 .asr_dir()
                 .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr"));
-            write_dictionary(&dir, &json)
+            write_dictionary(&dir, &json, &keep)
                 .inspect_err(|e| {
                     events.push(CoreEvent::Notice {
                         level: NoticeLevel::Error,
@@ -397,6 +407,8 @@ impl Actor {
                 self.set_recognizer(Some(recognizer));
                 self.engine.current = Some(config);
                 self.engine.hotwords = None;
+                // 止めるエンジンの反映を待たない。
+                self.engine.hotwords_turn = Arc::default();
                 self.core.set_engine_apply(SettingsApply::Applying);
                 self.core.set_engine(EngineAvailability::Preparing)
             }
@@ -552,9 +564,19 @@ impl Actor {
         };
         self.core.set_hotwords_apply(SettingsApply::Applying);
         let sender = self.sender.clone();
+        // エンジンの準備を待つあいだに続けて替えると、待っていたスレッドの起きる順は決まっていない。
+        let asked = Arc::clone(&self.engine.hotwords_asked);
+        let mine = asked.fetch_add(1, Ordering::AcqRel) + 1;
+        let turn = Arc::clone(&self.engine.hotwords_turn);
         let spawned = thread::Builder::new()
             .name("asr-hotwords".into())
             .spawn(move || {
+                let _turn = turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if asked.load(Ordering::Acquire) != mine {
+                    return;
+                }
                 let result = recognizer.set_hotwords(&terms);
                 let _ = sender.send(Message::Hotwords(version, result));
             });
@@ -595,8 +617,18 @@ fn surface_terms(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod journal_tests {
     use super::*;
+
+    #[test]
+    fn a_dictionary_still_in_use_survives_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("app-core-dictionary-{}", std::process::id()));
+        let good = write_dictionary(&dir, "[1]", &[]).unwrap();
+        let bad = write_dictionary(&dir, "[2]", std::slice::from_ref(&good)).unwrap();
+        assert!(good.exists() && bad.exists());
+        let next = write_dictionary(&dir, "[3]", std::slice::from_ref(&good)).unwrap();
+        assert!(good.exists() && next.exists() && !bad.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use asr_adapter::{AsrEvent, EventKind};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 

@@ -30,11 +30,14 @@ export function AboutPanel({ backend }: { backend: Backend }) {
     };
   }, [backend]);
 
+  /** 最後に押した文書。 */
+  const asked = useRef<NoticeFile | null>(null);
   const open = (file: NoticeFile) => {
+    asked.current = file;
     void backend
       .readNotice?.(file.id)
-      .then((text) => setViewing({ file, text }))
-      .catch((e: unknown) => setError(String(e)));
+      .then((text) => asked.current === file && setViewing({ file, text }))
+      .catch((e: unknown) => asked.current === file && setError(String(e)));
   };
 
   if (!info) {

@@ -282,12 +282,8 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
     report(Stage::Checking, 0, 0);
 
     // 入力の確認（16.33）。
-    match job.input.check() {
-        IdentityCheck::Same => {}
-        IdentityCheck::Missing(reason) => {
-            return Ok(JobOutcome::NeedsInput(tr!("appBatch.run", reason = reason)));
-        }
-        IdentityCheck::Changed(reason) => return Ok(JobOutcome::NeedsInput(reason)),
+    if let Some(reason) = input_problem(job) {
+        return Ok(JobOutcome::NeedsInput(reason));
     }
     let input = Path::new(&job.input.path);
     let (sha, _) = batch::file_sha256(input).map_err(|e| tr!("appBatch.run2", e = e))?;
@@ -318,6 +314,15 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
         });
     ctx.engines.release(&ctx.config, recognizer, route, keep);
     outcome
+}
+
+/// 入力のファイルが無い・変わったなら、その理由。
+fn input_problem(job: &Job) -> Option<String> {
+    match job.input.check() {
+        IdentityCheck::Same => None,
+        IdentityCheck::Missing(reason) => Some(tr!("appBatch.run", reason = reason)),
+        IdentityCheck::Changed(reason) => Some(reason),
+    }
 }
 
 /// エンジンの準備を待つ（止める合図も見る）。
@@ -452,6 +457,10 @@ fn recognize(
     }
     core.finish_job(active.id, finished.as_ref().err().cloned());
     let damage = finished.map_err(|e| tr!("appBatch.recognize5", e = e))?;
+    // 認識の間に別の音声へ差し替わっていたら、始めに確かめた音声の文書として残さない。
+    if let Some(reason) = input_problem(job) {
+        return Ok(JobOutcome::NeedsInput(reason));
+    }
 
     save_and_publish(ctx, db, &mut core, total, damage)
 }

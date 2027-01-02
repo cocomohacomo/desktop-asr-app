@@ -1,3 +1,7 @@
+/** Tab で止まる部品。 */
+export const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
  * Tab をパネルの中で回すときの次の位置。端で外へ出るときだけ位置を返す（それ以外は
  * ブラウザの既定の移動に任せて `null`）。今の位置が中に無ければ先頭（Shift なら末尾）。

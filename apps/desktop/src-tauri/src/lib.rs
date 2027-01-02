@@ -502,20 +502,35 @@ fn directory_writable(path: String) -> bool {
     if !dir.is_absolute() || !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".desktop-asr-write-probe-{}", std::process::id()));
-    match std::fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
+    // 同じ名前のファイルがもうあれば、中身を消さずに別の名前で確かめる。
+    for n in 0..16 {
+        let probe = dir.join(format!(
+            ".desktop-asr-write-probe-{}-{n}",
+            std::process::id()
+        ));
+        match std::fs::File::create_new(&probe) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&probe);
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return false,
         }
-        Err(_) => false,
     }
+    false
 }
 
 /// 取り込み先に書けないときの一時フォルダ。
 #[tauri::command]
 fn import_temp_dir() -> String {
     let dir = std::env::temp_dir().join("desktop-asr");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        // 取り込む文書が入る。ほかの利用者に読ませない。
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    }
+    #[cfg(not(unix))]
     let _ = std::fs::create_dir_all(&dir);
     dir.display().to_string()
 }

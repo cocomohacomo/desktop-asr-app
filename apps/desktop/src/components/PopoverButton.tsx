@@ -113,7 +113,8 @@ export function PopoverButton({ children, side = "below", onOpen, ...button }: P
                 event.stopPropagation();
                 close();
               }
-              if (isTab(event.nativeEvent)) setOpen(false);
+              // ボタンへ戻してから閉じる（フォーカスのある項目ごと消えると、Tab の行き先が分からなくなる）。
+              if (isTab(event.nativeEvent)) close();
             }}
           >
             {children(close)}

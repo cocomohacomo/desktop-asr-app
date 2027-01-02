@@ -1137,10 +1137,7 @@ impl Core {
         };
         let change = DocumentChange::compute(self.document(), &document);
         let mut events = self.with_history_op(|core| {
-            let amended = label.is_none()
-                && results
-                    .iter()
-                    .all(|(old, new)| core.history.amend_segment(old, new));
+            let amended = label.is_none() && core.history.amend_segments(results);
             match label {
                 Some(label) => core.record(label, change),
                 // 利用者の操作ではないので、やり直しを消さない。

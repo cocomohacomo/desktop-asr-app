@@ -27,6 +27,14 @@ $Dist = (Resolve-Path $Dist).Path
 $lib = Join-Path $Dist 'bin\sherpa_embed_asr.dll'
 if (-not (Test-Path $lib)) { throw "$lib がありません" }
 
+# 出力先は作り直す。入力やこのリポジトリを含むフォルダーを指定していたら、消す前に止める。
+$target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out).TrimEnd('\', '/') + '\'
+foreach ($from in @($Dist, $Repo, (Join-Path $PSScriptRoot '..\..'))) {
+  if ($from -eq '') { continue }
+  if (((Resolve-Path $from).Path.TrimEnd('\', '/') + '\').StartsWith($target, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "出力先 $Out は $from を含むため使えません"
+  }
+}
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path

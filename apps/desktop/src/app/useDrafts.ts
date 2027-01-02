@@ -6,6 +6,9 @@ import type { DocumentUpdates } from "./useDocumentUpdates.ts";
 /** 発話ごとの、未確定の入力を文書に入れる関数の置き場。 */
 export type DraftCommits = Map<string, () => Promise<boolean>>;
 
+/** 受け付けられた入力が文書に届くのを待つ時間（ms）。長い文書・遅い PC でも、同じ入力を送り直さない。 */
+const ACCEPTED_WAIT_MS = 10_000;
+
 /** 本文に打った、まだ文書に入れていない文字の管理。 */
 export function useDrafts({
   updates: { docRef, waitChanged },
@@ -70,8 +73,9 @@ export function useDrafts({
     });
     if (result.status === "rejected") return false;
     onCommitted();
-    await waitChanged(doc, [segment.id]);
-    return true;
+    const after = await waitChanged(doc, [segment.id], ACCEPTED_WAIT_MS);
+    // 届いていなければ、入れ終えたとはみなさない（続きの操作が古い文書に対して進む）。
+    return !after?.segments.includes(segment);
   };
 
   /** 発話を離れた: 打った文字があれば文書に入れる。 */

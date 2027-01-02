@@ -44,9 +44,10 @@ fn subscribe(handle: &CoreHandle) -> Receiver<CoreEvent> {
 }
 
 fn wait_for(receiver: &Receiver<CoreEvent>, predicate: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let event = receiver
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .expect("expected actor event was not delivered");
         if predicate(&event) {
             return event;

@@ -39,7 +39,7 @@ export function exportCommands({
   askExportPath: AskExportPath | undefined;
   latestDocument: RefObject<DocumentView | null>;
   /** 打っている途中の文字を文書へ入れる。 */
-  commitDrafts: () => Promise<unknown>;
+  commitDrafts: () => Promise<boolean>;
 }) {
   /** 保存先を選んで書く（書けない Backend はブラウザのダウンロード）。 */
   const writeOut = async (
@@ -105,9 +105,12 @@ export function exportCommands({
     );
   };
 
-  /** 打っている途中の文字も含めた、いまの文書。 */
+  /** 打っている途中の文字も含めた、いまの文書。入れられなければ、古い文のまま出さずに知らせる。 */
   const currentDocument = async () => {
-    await commitDrafts();
+    if (!(await commitDrafts())) {
+      session.notify(tr("exportCommands.draftsPending"), "warning");
+      return null;
+    }
     return latestDocument.current;
   };
 

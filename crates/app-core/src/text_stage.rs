@@ -326,7 +326,7 @@ fn homophone_choices(event: &AsrEvent, normalized: &str) -> Vec<(Diff, Vec<Strin
         let (Ok(at), Ok(len)) = (usize::try_from(at), usize::try_from(len)) else {
             continue;
         };
-        if at + len > chars.len() {
+        if at.checked_add(len).is_none_or(|end| end > chars.len()) {
             continue;
         }
         // 文字の位置を書記素の位置へ（書記素の境界に合わなければ使わない）。

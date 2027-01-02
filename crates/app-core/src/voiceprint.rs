@@ -384,8 +384,7 @@ fn restore(
             let opened = store.reload().and_then(|()| store.status());
             if let Err(e) = opened {
                 // 鍵が合わない（別の PC・利用者の世代）: 元のストアへ戻す。
-                put_back(&file, aside.as_deref());
-                let _ = store.reload();
+                return_store(store, &file, aside.as_deref())?;
                 return Err(VoiceprintError::new(e.kind, tr!("appVoiceprint.restore")));
             }
             Ok(0)
@@ -396,14 +395,30 @@ fn restore(
                 .recognizer
                 .as_ref()
                 .ok_or_else(|| other(tr!("appVoiceprint.restore3")))?;
-            backups.set_aside(&file).map_err(other)?;
-            recognizer
-                .import_voiceprints(&path, &passphrase.0)
-                .map_err(|e| other(tr!("appVoiceprint.restore4", e = e)))?;
+            let aside = backups.set_aside(&file).map_err(other)?;
+            if let Err(e) = recognizer.import_voiceprints(&path, &passphrase.0) {
+                // 途中まで書き換えて失敗することもある。
+                return_store(store, &file, aside.as_deref())?;
+                return Err(other(tr!("appVoiceprint.restore4", e = e)));
+            }
             let _ = store.reload();
             Ok(0)
         }
     }
+}
+
+/// 退避したストアへ戻して開き直す。戻せなければ、退避した場所を知らせる。
+fn return_store(
+    store: &mut dyn Voiceprints,
+    file: &std::path::Path,
+    aside: Option<&std::path::Path>,
+) -> Result<(), VoiceprintError> {
+    let returned = put_back(file, aside);
+    let _ = store.reload();
+    returned.map_err(|e| {
+        let aside = aside.unwrap_or(file).display();
+        other(tr!("appVoiceprint.returnStore", e = e, aside = aside))
+    })
 }
 
 /// 音声の範囲を mono で読む（元のサンプルレートのまま。ライブラリが 16 kHz へ変換する）。

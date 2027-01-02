@@ -73,8 +73,11 @@ struct FakeRecognizer {
     backlog: Arc<AtomicU64>,
     /// 画面の認識の確定を止めておく。
     hold: Arc<Mutex<Option<Receiver<()>>>>,
+    during: Arc<Mutex<Option<Hook>>>,
     live: bool,
 }
+
+type Hook = Box<dyn FnOnce() + Send>;
 
 impl Recognizer for FakeRecognizer {
     fn new_session(&self) -> Result<(), String> {
@@ -91,6 +94,9 @@ impl Recognizer for FakeRecognizer {
                 let _ = hold.recv_timeout(Duration::from_secs(20));
             }
             return Ok(());
+        }
+        if let Some(hook) = self.during.lock().unwrap().take() {
+            hook();
         }
         let fed = self.fed.load(Ordering::Acquire);
         if fed == u64::from(FAILING_SECONDS * RATE) {
@@ -120,6 +126,8 @@ struct Factory {
     created: Mutex<Vec<Arc<FakeRecognizer>>>,
     backlog: Arc<AtomicU64>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
+    /// バッチの認識の終わりぎわに、1 度だけ行うこと。
+    during: Arc<Mutex<Option<Hook>>>,
 }
 
 impl EngineFactory for Factory {
@@ -142,6 +150,7 @@ impl EngineFactory for Factory {
             fed: AtomicU64::new(0),
             backlog: Arc::clone(&self.backlog),
             hold: Arc::clone(&self.hold),
+            during: Arc::clone(&self.during),
             live: created.is_empty(),
         });
         created.push(Arc::clone(&recognizer));
@@ -452,6 +461,29 @@ fn 入力が変わったら再指定を待ち_同じ内容のときだけ再開�
 }
 
 /// 終了・異常終了の後、未完了の Job を復元して自動で先頭から処理し直す（16.17.5, AT-019）。
+#[test]
+fn 認識の間に入力が差し替わったら残さない() {
+    let root = dir("identity-during");
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let input = root.join("会議.wav");
+    write_wav(&input, 3, 0);
+    let factory = Arc::<Factory>::default();
+    let replaced = input.clone();
+    *factory.during.lock().unwrap() = Some(Box::new(move || write_wav(&replaced, 4, 7)));
+    let app = start(&root.join("data"), factory);
+    wait_batch(&app.events, |b| b.unavailable.is_none());
+    assert_eq!(enqueue(&app, &[&input], &out), CommandResult::Accepted);
+    wait_batch(&app.events, |b| {
+        b.jobs
+            .first()
+            .is_some_and(|j| j.state == BatchJobState::NeedsInput)
+    });
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn 再起動で未完了の_job_を復元して処理し直す() {
     let root = dir("restart");
