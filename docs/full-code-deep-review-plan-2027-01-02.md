@@ -5041,3 +5041,60 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 
 **結論:** ADR-0001〜0011、acceptance-ledger、ui-state-contractを3 passで静的レビューし、保存/復旧/共有ロック/ASR設定/バッチ/会議録音の設計契約を現行実装・過去レビューと照合。新規P0/P1/P2なし。新規P3は **RES-P3-089**（ADR-0005の設定export/import・認識設定の説明が現行形式に追随していない）、**RES-P3-090**（CodeMirror 6採用記載と現行Segment単位editor実装が不一致）、**RES-P3-091**（ADR-0003未実装一覧・trim version表記が同じ文書/ADR-0008の現行決定と矛盾）。コード修正なし。CI/test/実機は未実行。mainへのマージなし。
 
+## Batch 73: 基本仕様書 v3.14 全章・実装クロスチェック（2027-01-02）
+
+### 対象
+- docs/basic-specification.md 全1,765行、v3.14（2026-12-05）。
+- 全章を3パスに分けて読み、各パスで後続節の優先順位・関連ADR・実装・契約・受入文書と照合した。
+  - Pass 1: §§1〜15、16.1〜16.18（line 1〜771）。プロダクト境界、ASR連携、入力・batch、VDoc、audio streaming、Chunk/Segment/Speaker、再認識、timestamp、Undo/Revision、save/backup、UI/shortcut、DB/Voiceprint、recovery。
+  - Pass 2: §§16.19〜16.23（line 772〜1240）。ASR API成熟度・event/thread/alignment、multi-channel/language、voiceprint/data placement、export/backup、UI/editor、Segment操作、waveform/timeline。
+  - Pass 3: §§16.24〜16.37（line 1241〜1765）。text/time/speaker-span invariants、Unicode、crash recovery、waveform aggregation/interaction、Undo、Segment time/chunk rules、batch identity/progress、security limits、global consistency、ASR static assessment、v3.14 normalization/voiceprint/live-offline/English model。現行コードとspec内の古い記述・追記を反例照合した。
+
+### Pass 1: product/data/lifecycle contract
+- §1〜3のオンプレ境界、ASR adapter、16kHz Float32、multi-channel mode、live/batch priority、file-per-job、restart replayを確認。音声入力とASRの分離、録音データ保全を第一にする規則を確認。
+- §4〜5のVDoc ZIP、original audio immutability、manifest/schema/checksum、stored audio、partial read、bounded buffering、background workの要件を確認。具体的なVDoc 1.8 schemaはADR-0003/Batch72およびcrates/vdoc::modelと照合。
+- §6〜8のChunk/Segmentの独立、document orderとtime order、multi-to-multi relation、speaker identity、3-chunk recognition context、integer Sample Positionとcalendar timeを確認。過去Batch24/27/60のdomain/VDoc/Timeline指摘との関係を確認し、既知P2-024等を重複起票しない。
+- §9〜10のsession-only Undo stack、Revision履歴、autosave disabled by default、project backup max 10、音声世代共有、backup verificationを確認。ADR-0008/0009/0010と照合し、旧節に存在する「案」表現は後続確定節が置換する場合は誤検出にしない。
+- §11〜15のUI同期、keyboard、local DB/voiceprint placement、corpus quality、technical verification tasksを確認。§15に実機依存のP0-01未完了が明示されており、全体完了と誤認しない。
+- §16.1〜16.18の後続決定を追い、Chunk/Segment分割、再認識トランザクション、shared-folder lock、backup capacity failure、recovery、performance, batch cancellation semanticsを確認。古い記述は後続節の明示的な優先規則に従って解釈した。
+
+### Pass 2: ASR / UI / waveform / implementation correspondence
+- §16.19のASR callback pointer lifetime、threading、Partial/Final order、alignment validity、speaker/channel identity、language model load, Voiceprint separation, export, backup, RTF and resource prioritiesを確認。Batch44/54/71でレビュー済みのadapter/contract/packagingと照合。
+- §16.20〜16.22の3-pane UI、ASR settings scope、Partial/Final editing protection、speaker controls、Segment selection/split/merge、loop playback、keyboard focus rulesを確認。Batch45〜49/65〜69のeditor/UI reviewとの重複は既存findingsへ紐付け。
+- §16.23 waveform vertical timeline, aggregation, scroll sync, direct-operation priority, playback-follow updatesを確認。§16.23.4は2026-12-27/31のユーザー追記が先行ルールを部分置換する。後続の再生ヘッド追従規則と直接操作時の追従抑止を混同しない。Batch60のtime-order issue P2-024は再確認したが重複登録しない。
+- §16.37.1/16.37.2 normalized raw_text, correction_applied, edit protection, suggestions and one-Undo replacementを、crates/asr-adapter event mapping、crates/app-core/src/text_stage.rs、docs/asr-performance-plan.mdのevent contractと照合。イベント型・実装経路は存在し、基本契約との大枠の整合を確認。
+- §16.37.3 voiceprint source-of-truth、encryption, backup and no plain fallbackを、過去Batch53およびADR-0005と照合。Voiceprint store実機/OS credential protectionは今回検証していない。
+- §16.37.5 English model bundle requirementをtools/package/asr-files.txt、tools/package/check-asr-bundle.mjs、release workflowの--require-english・SHA checkと照合。Batch71のpackaging reviewで確認済みのため重複起票なし。
+- §16.37.4 Live/Offline split: current implementation has distinct EngineFactory::create and create_batch paths. create_batch uses EngineOptions::offline and EngineCache (crates/app-core/src/batch.rs, apps/desktop/src-tauri/src/lib.rs), while live uses the LiveEngine path. Therefore separate recognition paths are implemented. However OfflineEngineState status wiring is incomplete (see RES-P3-092).
+
+### Pass 3: contradictions / false positives / coverage
+- §16.35.8の2026-12-26改訂（Enter=改段落、Escで破棄しない、Segment離脱/保存前に確定）は§16.22.1の古いEnter/Esc操作記述に対する後発上書きとして扱う。仕様矛盾ではない。
+- §16.23.4の2026-12-31 timeline centering update is later than 2026-12-27 no-follow update. The later update changes timeline follow only; body remains not auto-scrolled. Treat later scoped rule as authoritative, but the remaining generic bullet text can be clearer in a future doc cleanup.
+- §16.37.3 explicitly redefines older "Voiceprint in app DB/DB backup" references as library encrypted store/its backup. This is an intentional global reinterpretation, not a current architecture contradiction.
+- §16.36.2 says native Job Cancel is not confirmed in the published ASR header and that native immediate stop is not guaranteed. This matches the documented adapter-side stop/Job-generation invalidation model; do not treat app-level cancel UI as native inference cancellation.
+- §16.19.4's language profile availability is not a promise of recognition quality. The English model is packaged by release tooling, but English default is disabled and model is loaded on demand. No false claim of always-loaded English model.
+- **RES-P3-092**: OfflineEngineState is declared with Released/Loading/Ready/Busy and frontend engineDetails/StatusBar handle the non-Released states, but the current baseline writes only status.engines.live in crates/app-core/src/core.rs::Core::status; status.engines.offline remains the default Released from StatusView::idle. Search of baseline code found no transitions to OfflineEngineState::Loading/Ready/Busy. Meanwhile batch actually creates and caches a separate offline recognizer via EngineFactory::create_batch (app-core/src/actor/engine.rs, batch.rs) and Tauri's create_batch uses EngineOptions::offline. Consequently the Offline engine is functionally used for batch, but UI/StatusView always treats it as released and hides the offline row, so loading/ready/busy state and lifecycle promised by the Live/Offline status contract are not observable. Reproduction: start a batch job; EngineCache creates/reuses the offline recognizer, but StatusView.engines.offline remains Released because no state transition is wired. This is a status/observability gap, not evidence that batch ASR itself is unavailable. Add offline lifecycle transitions (create/load/ready/busy/release/error as appropriate) and tests covering create/reuse/release/failure and StatusView/UI. Evidence: crates/contract/src/status.rs EngineStatus/OfflineEngineState/idle default; crates/app-core/src/core.rs::Core::status updates only engines.live; crates/app-core/src/actor/engine.rs::EngineFactory::create_batch; crates/app-core/src/batch.rs::EngineCache::get/release; apps/desktop/src-tauri/src/lib.rs create_batch; apps/desktop/src/app/engineDetails.ts::offlineRow and StatusBar. Confidence confirmed. Priority P3.
+- No new P0/P1/P2. Existing P1-001/P2 findings are not reclassified in this batch.
+- P0-01 remains explicitly incomplete per §16.36.3: native cancel/destroy worker shutdown, target OS build/model loading, real audio benchmark, long-run stability, Partial/Final latency, RTF/RSS and GC have not been measured by this review.
+- No cargo/pnpm tests, build, CI, ASR model inference, device tests, power-loss, physical media failure or real meeting acceptance were run in this batch.
+
+### Batch 73 result
+| 観点 | 判定 | 補足 |
+|---|---|---|
+| Basic product & data contract | 全章3-pass静的レビュー | §§1〜15 / 16.1〜16.18 |
+| ASR and model lifecycle | 実装照合済み | Live/Offlineの認識器は別経路。Offline status wiringのみP3 |
+| VDoc / timeline / editing invariants | 全章確認 | 既存P2/P3へ重複登録なし |
+| Recovery / backup / security | 全章確認 | 物理故障・電源断は実機未検証 |
+| Voiceprint / English bundle | ADR・package workflow照合 | 実機のcredential seal/restoreは未検証 |
+| Acceptance / P0-01 | 未完了を維持 | spec自身がnative/real-device検証を未完了と明記 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree 8e9ba8e...: 947 tracked blobs, tree truncated=false.
+- docs/basic-specification.md（1,765行）を全章3 passで確認済み。docs/内のBatch72までの13件と合わせ、ファイル単位で確認済みのdocsは14件、未確認または過去Batchのパス単位照合未完は83件。
+- design/は6件。docs/ui-compare内の画像4件を含む全デザイン資産の視覚・寸法・出典・利用経路レビューは未完。
+- apps/desktop 442、crates 231、packages 118、tools 34、.github 6、locales 2、root等は過去Batchの領域レビュー証跡と947-path baselineの1:1 mappingが未完。実装コードの全域が未検査と断定するのではなく、レビュー証跡をファイル単位で照合できていない状態として残す。
+- 次Batchは docs/asr-performance-plan.md（40KB）、docs/performance.md、docs/implementation-roadmap.md、docs/implementation-code-plan.md、docs/distribution.md 等の性能・配布・実装計画を、現行コード・CI・受入条件と照合する。その後、remaining docs 83件を種類ごとに分割し、design 6件、root/config/fixtures/generated contract等へ進む。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。**
+
+**結論:** docs/basic-specification.md v3.14全1,765行を3 passで静的レビューし、製品・データ不変条件、ASR、保存/復旧、UI/波形、性能/セキュリティ、v3.14追加事項を現行実装・契約と照合。新規P0/P1/P2なし。新規P3は **RES-P3-092**（OfflineEngineStateが常にReleasedのままで、batchのoffline engine lifecycleがStatusView/UIへ反映されない）。コード修正なし。CI/test/実機は未実施。mainへのマージなし。
+
