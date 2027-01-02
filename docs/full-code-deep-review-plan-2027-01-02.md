@@ -5857,3 +5857,54 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは残りの未確認docs（実装引継ぎ・リリース・UX計画等）を続行し、並行して947-path coverage ledgerを再構成する。
 
 **結論:** Batch87は5文書・計1,272行を3-pass静的レビュー。新規P0/P1/P2/P3なし。既存RES-P2-036の重複記載を再確認。コード修正なし、テスト/CI/stress/実機再実行なし、mainマージなし。
+
+
+## Batch 88: R22〜R30実装引継ぎ・実装検証計画・スタンドアロン配布計画の3-pass再監査（2027-01-02）
+
+### 対象（baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232）
+- docs/r22-r30-claude-implementation-handoff.md（210行、blob e1c6512e55e3eef8a898e5dda7773f8cfe98fa69）
+- docs/r22-r30-implementation-execution-plan.md（284行、blob 8274703660a824e48834407b684db3cea2671b4f）
+- docs/standalone-release-plan.md（130行、blob d7b78c693f6adaeb87069d225831dd2c7c61d305）
+- 合計624行。3文書全文を読み、Batch 80〜87の後続レビュー・RES・進捗台帳と照合した。文書に記載された過去のテスト/CI/e2e/Release/実機記録は今回再実行していない。
+
+### Pass 1: 要求・不変条件・受入ゲート
+- Claude引継ぎ書の絶対条件10項目、W0〜W12の作業分割、R22-A/B journal・DB backup/restore、R23 recording/gap、R24 lock/EventPump/shutdown、R25 lossless Final/backpressure、R26 memory/copy、R27 Actor workerization、R28 UI scale/IME、R29 error taxonomy、R30 integrated fault injectionを確認。
+- 引継ぎ書の故障注入条件（write/sync/rename/truncate/remove/read/metadata、generation/checksum、複数writer、worker panic、shutdown race、Final sequence）と各作業の合格条件、CI投入前ゲート、PR/merge条件、報告フォーマットを確認。
+- R22〜R30実装計画の目的・絶対原則、既存main取り込み済み機能の再実装禁止、R22-A/BからR30までの要求と必須テスト、依存順序、release acceptance conditionsを確認。実機マイク試験を計画対象外とする記述は、ソフトウェア故障注入必須という条件と併読。
+- standalone release planの単体配布定義、ネットワーク通信境界、Backendの実装完結条件、データ保全、Windows実機受入、W1〜W4、リリースCI/ASR bundle/ライセンス/版番号/署名/WebView2/ユーザーデータ保持の要件と進捗表を確認。
+
+### Pass 2: 後続実装・レビュー記録との時系列照合
+- 引継ぎ書とR22〜R30計画は2026-12-10時点の実装前/実行計画スナップショット。Batch 85/87で確認した後続のR22〜R30 progress、code-only backlog、P0-2 ledger、後続RESの状態を優先し、当時の未着手チェックや作業順を現行の未実装一覧として再掲しない。
+- 引継ぎ書のW0〜W12は実装単位と受入条件の設計資料として有効。特にFinalのlossless保証、録音PCMの原本保全、旧DB保護、bounded queue、fault injectionは後続のRES/実装証跡へ紐付けて追跡する。今回の文書監査だけではコードの現状や全CrashPointの実装・試験完了を再証明しない。
+- 実装計画§2.1の「既にmainへ取り込まれた機能」は基準main時点の既存修正一覧。後続の機能追加や現在の実装状態の網羅表ではない。現行コードの有無・動作保証は対象pathのレビュー/テスト証跡で別途確認する。
+- standalone release planの冒頭「現状（2026-12-17）」と後半の2026-12-18決定、ステージ進捗、2026-12-18以降のメモを時系列として分離。W1-1/W1-2、PERF-003、ROBUST-003、MEM-002、MoveSegmentBoundary、型/ABI/外部更新検知、release.yml等の「実装済み」は記録されたコミット時点の実装状態であり、現在のWindows実機受入完了を意味しない。
+- WebView2について、インストール時のbootstrapperはRuntime未導入PCで通信を要し、Runtime同梱はしないという決定を確認。アプリ本体のno-network方針とインストーラがRuntime取得を行う条件を混同しない。完全オフラインPCでは別途オフラインRuntimeの用意が必要という制約を維持。
+- 署名について、証明書をプロジェクト側で用意しないという決定と、利用者がSecretsを設定した場合に署名できるworkflow実装を区別。署名対応の実装を署名済み配布物の存在とみなさない。
+- Release workflowの実装、ASR_REPO_TOKEN依存、ASR bundleの版固定、ZIP/NSIS成果物生成、実際のRelease run、Windows実機でのインストール/起動/ASR DLLロードは別ゲート。既存RES-P3-100の「R-01実装済み・実Release run未検証」区分およびBatch86のREV-009/010/011の証拠境界と整合。
+- Windows実機、長時間録音、disk-full、強制終了/recovery、IME/selection/Undo、配布DLL ABI、ネットワークドライブ/外部更新検知などは、文書内の過去Linux e2e/CIやコード実装だけでは完了にできない。既存device acceptance/VERIFYゲートへ残す。
+
+### Pass 3: adversarial / contradiction / false-positive
+- Claude引継ぎ書の「実装前の引継ぎ」「W0〜W12未実施」表示は作成日2026-12-10の履歴状態。後続R22〜R30 progress文書が別に存在し、Batch85/87でその時系列を照合済みのため、現行の未実装を示す独立findingとして再起票しない。文書の歴史的性格を明記したまま保持する。
+- R22〜R30実装計画§7の未完了チェックは同計画作成時のスナップショット。後続進捗台帳を正本として扱い、チェック欄だけを根拠に現行残件や完了を断定しない。
+- standalone planのW3-5「証明書は利用者判断」と後続ステージ9の任意証明書Secrets対応は両立する。プロジェクトが証明書を提供しないことと、任意設定で署名可能な実装は別の事実。
+- standalone planの「外部送信なし」とWebView2 bootstrapperの通信は、アプリ本体とインストーラ/Runtime provisioningの対象境界が明記されているため、現状の文面だけで矛盾とは判定しない。ただし利用者向け配布説明ではRuntime未導入時に通信が必要なことを明示し続ける。
+- standalone planのRelease CI実装済みと初回Release run/ASR_REPO_TOKEN/実機検証の残件は別の段階として記載されている。workflowの存在を実成果物生成・実インストール・実ASR動作の証明に読み替えない。
+- 3文書は日付・対象SHAのある履歴計画として扱う。後続資料と併読すれば状態の違いを説明でき、新規独立P0/P1/P2/P3は確認しなかった。既存RES-P3-100等の重複起票なし。
+
+### Batch 88 判定
+| 文書 | 判定 | 留意点 |
+|---|---|---|
+| R22〜R30 Claude implementation handoff | 210行3-pass | 2026-12-10時点の実装前引継ぎ。後続progress/RESを正本とする |
+| R22〜R30 implementation execution plan | 284行3-pass | 要求/依存/受入条件の計画資料。§7チェックを現行状態へ継承しない |
+| standalone release plan | 130行3-pass | 2026-12-17以降の時系列追記を分離。Release/Windows実機の証拠境界を維持 |
+| 新規P0/P1/P2/P3 | なし | RES-P3-100等と重複する再起票なし |
+
+### Phase 0 path coverage update
+- Batch88で上記3 docs pathsをbaseline blob SHA付きで明示し、計624行を3-pass対象として記録。
+- 計画書のBatch対象欄を機械的に抽出した保守的な照合では、Batch 87までの明示的対象122 unique pathsにBatch88の3 pathsを加え、125 unique paths。docsは97件中53件が明示的対象に対応し、44件が未照合のまま。これは過去の機能別レビューや対象欄以外に記載されたpathをレビュー済みに推定しない保守的な値であり、全体coverage確定値ではない。
+- docs未照合候補にはADR/基本仕様/acceptance・fault ledger・distribution/device acceptance・performance/POC JSON・UI比較画像/設計・UX計画等が残る。過去Batchに明示的対象外で読まれた文書は、対象pathと3-pass証跡が計画書へ明記されているかを個別に再確認してから分類する。
+- docs以外のbaseline pathは依然として大部分が個別対象欄へ対応付いていない。apps/desktop、crates、packages、tools、.github、locales、root、tests/fixtures/config/generated/binary/assetsの947-path 1:1 coverage ledgerを継続する。
+- Pen資産・PNG比較画像の視覚/レイヤー/asset参照検査も未完了。テキスト文書のレビュー済みを画像資産の検査済みとは扱わない。
+- **未検査領域は残存。全コードレビュー完了とは報告しない。** 次Batchでは未照合docsのうちUI/設計/受入・障害注入文書を優先し、並行して非docsのpath-level coverage mappingを進める。
+
+**結論:** Batch88は3文書・計624行を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード修正なし、テスト/CI/Release/実機再実行なし、mainマージなし。
