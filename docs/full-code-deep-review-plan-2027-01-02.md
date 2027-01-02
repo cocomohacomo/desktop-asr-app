@@ -1291,3 +1291,54 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | callback routing | stale generation rejection・journal barrierを確認 | native callback race/teardown実機 |
 
 **結論:** ASR recovery・Engine replacement/journal routingの2ファイルについて、recovery identity/engine generation、resource/fallback/dictionary lifecycle、failure/stale callback/反証の3passを実施。新規P2はRES-P2-005、P3はRES-P3-024。partial replay failure semanticsを追加確認候補として残す。テスト/benchmark未実行。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ14: Actor Batch queue・schedule・cancel/retry（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の crates/app-core/src/actor/batch.rs 全869行を4分割で取得し、batch::run_job、JobDb、recover/publish/staging、Actor Message::BatchProgress/BatchDoneと照合した。テストは実行していない。
+
+### 1回目: Job state・DB transitions・input/output validation
+- attach_batchはdata_dir/engines有無を確認し、JobDbを開いてrecoverを呼び、interrupted/completed/lost/unconfirmed/partial/keptをnotice化。paused metadataを復元しDB/pathを保持。
+- BatchViewはDB jobsを読み、running stateとlive progressを照合。Completedは1/1、Recognizingはdone/total determinate、それ以外のrunningはindeterminate。Cancelledはtotalから除外。
+- batch_scheduleはsingle running guard、paused/unavailable/engine Preparing guard、next_runnableを確認。Publishingはresume_publish、他はstartを先にDBへ記録し、JobContext/stop/governor/engine cacheを渡して専用threadでrun_job。spawn失敗時はFailedまたはUnconfirmedへ戻す。
+- enqueueはoutput directory/pathsを検証し、AudioTrack::openで形式だけ確認、InputIdentityをcaptureし、全JobをJobDb::enqueue transactionで登録。output dir metadataは別書き。
+- cancel jobはactive jobならstop flagだけを立て、pending jobならcancel helper。Publishing/Unconfirmedは成果物を失わないようmark_unconfirmed。pauseはmetadata保存後stop signal。
+- retryはCompleted/Queued/Running/Publishingを拒否し、Unconfirmedはqueue_publish、Failed/Cancelled/Interrupted/NeedsInputはQueuedへ。Relocateはstate制限、identity check、content SHA照合後にDB relocate/state transition。Removeはfinishedだけ、Unconfirmedはstaging discard成功後にDB row remove。
+- このpassで新規P0/P1成果物の誤公開/入力差し替えは確定しなかった。
+
+### 2回目: thread scheduling・cancel ordering・partial transaction
+- Batch workerはBatchDone messageをsendしてからthreadをreturn。ActorはBatchDone受信時にJoinHandleをjoinしoutcomeをrecordし、次Jobをschedule。shutdownはshared deadlineでjoinし、timeoutならDBをRunning/Publishingのまま残しstartup recoverに委ねる。
+- governorはrecording/feedingのrealtime stateを受け、batch feedをFull/Reduced/Waitingに制御。progressはrunning job ID一致時だけ採用。
+- **RES-P3-025**: cancel_batchはdb.jobs()のrunnable全件を順にcancel()してからstop_runningを呼ぶ。active Running Jobもこのloopに含まれ、DB stateをCancelledへ先に書いてからworker stop signalを立てる。cancel_batch_job単体はactive jobをDB変更せずstopだけにするため、CancelBatchとのstate orderingが異なる。workerが同時にfinish/publishするraceで最終stateがworker outcomeに上書きされるか、publish staging ownershipが崩れないかをstress testする必要。通常の最後のrecord_outcomeがstateを再確定するが、race windowを残すためP3登録。
+- **RES-P3-026**: enqueue_batchはdb.enqueue成功後のdb.set_meta(META_OUTPUT_DIR, output_dir)エラーを無視してAcceptedを返す。Jobは登録済みだがlastOutputDirだけ永続化されない可能性。通知/rollbackは不要でも、警告または同transactionへの統合が必要。
+- retry_failed_batch/cancel_batchは複数Jobを個別transactionで更新するため、途中DB errorで一部Jobだけstate変更された状態でcommand rejectedとなる。DB transaction一括APIがない。**RES-P3-027** としてpartial command semantics確認候補に登録。
+- BatchView::view、batch_scheduleのnext_runnable、batch_done summaryはDB read errorをok().flatten()/unwrap_or_defaultで空扱いにする。SQL I/O error時にqueueが消えたように見える可能性があるが、Job rowは削除されず、次tickで再試行する経路もある。storage error noticeがない点をP3候補として記録。
+- Batch attach時にrecoverがErrでもDBを保持しbatch scheduleを許可する。recover errorの種類がDB全体読取失敗ならnext_runnableも失敗してjobは起動しないが、per-job recovery error後のkept/unconfirmed stateはrecover側の扱いに依存。DB recovery error時は明示pause/unavailableにすべきか追加確認する。
+- 性能はAudioTrack::open/InputIdentity captureをenqueue時に全paths sequentialで実行するため、巨大file数ではActor commandが長くなる。metadata/hash sampleはboundedだがAudioTrack::openのformat scan costは未測定。別thread化はP3 candidate。
+
+### 3回目: failure/DB error・state race・反証
+- Worker panic/JoinHandle join errorはJobOutcome::Failedへ変換。record_outcomeのDB state update失敗はbatchStateNotSaved notice。BatchDone ID mismatchは無視し、別Jobのrunningを消さない。
+- cancel_batchでRunningを先にCancelledへ書いても、workerがStoppedならrecord_outcomeでCancelled、CompletedならCompletedへ更新する。Publishing中のcancel helperはUnconfirmedへ移し、publish側のdurable stage hashとrecoveryで再照合する。通常経路で成果物消失の確定証拠はないためRES-P3-025を維持しP2にはしない。
+- retry_failed_batch/cancel_batchの途中失敗は部分反映。各DB callは個別transactionであり、API名はbatch全体atomicを保証するとは明記されないが、UI commandのall-or-nothing期待は確認が必要。RES-P3-027を維持。
+- enqueue output dir metadata failureはJob enqueue自体が成功しているためcommand全体をrejectedに戻すとretry duplicateの危険がある。warning + metadata retryが安全な改善候補。RES-P3-026を維持。
+- relocateはdb.relocateとdb.set_stateを別transactionで実行する。2つ目が失敗するとnew input pathは保存済みだがstateは元のまま。retry可能な一時状態ではあるが、atomic relocate+queue transitionが望ましい。P3候補として記録。
+- DB read errorを空jobsにする箇所はUI/summaryの誤表示。DB file-level errorはbatch DB open/recoverで検出するが、runtime I/O errorは明示noticeが必要。P3 candidate。
+- 3回目の反証で新規P0/P1/P2なし。RES-P3-025/026/027を登録。
+
+### 追加指摘
+- **RES-P3-025**: crates/app-core/src/actor/batch.rs::cancel_batch。runnable全Jobを先にDB cancelし、その後active worker stop。Running JobにもDB state updateが先行するためsingle cancelとorderingが異なる。concurrent finish/publish race stress testが必要。
+- **RES-P3-026**: enqueue_batchのJobDb::set_meta(META_OUTPUT_DIR)失敗を無視してAcceptedを返す。lastOutputDir不保存を知らせない。
+- **RES-P3-027**: cancel_batch/retry_failed_batchの複数Job state更新が個別transactionで、途中失敗時partial apply。all-or-nothing仕様とatomic batch APIを確認。
+- DB read errorを空jobsとして扱う表示/schedule箇所、relocate+state更新の2transactionは追加候補。
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Queue attach/recovery | recover report・paused・DB attachを確認 | recover error時pause policy |
+| Scheduling | single worker/start/resume/spawn failureを確認 | large enqueue command latency |
+| Cancellation | job/batch/pause/shutdown state flowを確認 | concurrent cancel/publish stress |
+| Retry/relocate/remove | state eligibility/input SHA/staging discardを確認 | relocate+state atomicity |
+| Progress/UI | job ID/live progress/state mappingを確認 | runtime DB read error notice |
+| Worker lifecycle | BatchDone join/shutdown deadline/recovery fallbackを確認 | full worker panic/cancel stress |
+
+**結論:** Actor Batch queue・schedule・cancel/retryの869行について、DB/state contract、thread/cancel/partial transaction、failure/race/反証の3passを実施。新規P0/P1/P2なし。RES-P3-025〜027を登録。テスト実行なし、コード修正・mainへのマージなし。全追跡コードレビュー継続中。
