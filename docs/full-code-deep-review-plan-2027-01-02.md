@@ -1829,3 +1829,67 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Memory | Finals/segments/original maps/queue retentionを確認 | prune/peak RSS benchmark |
 
 **結論:** TextStage normalization/suggestions・speaker split checksの2ファイルについて、event/suggestion/speaker contract、memory/range/lifecycle、malformed JSON/undo/counterexampleの3passを実施。新規P0/P1/P2なし。RES-P3-031/032を登録。テスト/benchmark/native実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
+
+## Stage 1 追加バッチ25: Speaker relabel/CRUD・trim・unheard retention・atomic replace（2027-01-02）
+
+### 対象と取得範囲
+固定基点 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の以下7ファイルを全範囲取得して確認した。
+
+- crates/app-core/src/speaker_fix.rs（246行）
+- crates/app-core/src/speakers.rs（369行）
+- crates/app-core/src/trim.rs（129行）
+- crates/app-core/src/unheard.rs（243行）
+- crates/app-core/src/resources.rs（164行）
+- crates/app-core/src/replacing.rs（321行）
+- crates/app-core/src/text_match.rs（125行）
+
+関連するSpeakerCheck, TextStage, Rerecognition, UndoHistory/DocumentChange, VDoc atomic write/BackupStore, audio sample timelineと照合。test codeは静的確認、実行なし。
+
+### 1回目: speaker identity・trim invariant・text retention
+- SpokenFinalsはstream/time/channel/segment/current label/namedを保持し、RELABEL turn piecesがspeaker_countまで揃った時だけ、元Finalの半分以上を覆うpieceへspeaker labelを付け替える。microphone labelはvoice relabel対象外。
+- apply_relabelはknown/allowed speaker、segment存在/reviewed/current speakerを検証し、機械が付けた同speaker charsだけを置換。使用されなくなった自動speakerをSpeakerOp::Deletedとして本文変更と同一Undoへ。
+- Speaker CRUDはID/unique name/64 char/role lengthを検証。Merge/Deleteはstructure::replace_speakerで本文とspeaker listを一つのDocumentChange/Undo operationにまとめる。SpeakerOp extra heapはUndo budgetへ計上。
+- Trimはrecording/recognition listening中を拒否し、保存時のminimum keep lengthをsample rateから計算。trim rangeをaudio frame boundsへclamp。trim_viewはdiscarded text offsetsをsegmentごとに返し、save成功後に本文/音声をadopt。
+- keep_unheardはold/new token sequenceのunchanged mapping、2-char solid run、minimum 3 lost chars、new/around shared sequenceでASR結果から消えた文字だけを補う。言い換え/表記差/別箇所に移った文字を重複して復活させない。
+- TextMatch::unchangedはprefix/suffix fast path + 4M cell budgetのLCS DP。budget超過時は前後共通部だけを対応させ、巨大DPを避ける。
+- このpassで新規P0/P1 speaker/text lossは確定しなかった。
+
+### 2回目: complexity・undo metadata・filesystem durability
+- **RES-P2-010**: unheard::sharedはa×bのlongest common contiguous run DPをO(|a|×|b|)で計算するが、TextMatchの4M cell budgetを共有せず、old/new transcript word countにhard capがない。lost_partsでold/newがほぼ異なる長文の場合、shared(part,new)が最大O(N×M)となり、1MB native text payload等の大きいSegmentでCPUを極端に占有し得る。bounded DP/fallbackまたはtoken/window capが必要。P2登録。
+- **RES-P2-011**: speaker_fix::remove_unused_speakersはrole=Noneかつnameが自動生成prefix + numeric suffixなら自動speakerと判定して削除する。しかしSpeakerEntryにauto/user-created flagがなく、create_speakerはユーザーが同じ「話者N」形式を自由に作れる。ユーザー作成の「話者3」等がRELABELで最後の文字参照を失うと自動speakerと誤認され、speaker listから削除される。user metadata loss。explicit origin flagを持つか、user-created name patternを除外する必要。P2登録。
+- trim history uses SpeakerOp::Trimmed to make trim changes undoable with document/speaker changes. trim_blocked prevents undo/redo while listening. trim_audio minimum kept duration and sample bounds are checked.
+- resources limited_by_memory uses available MB <1GiB to disable EnglishModel and Diarization on next engine rebuild, not mid-recording. Unknown memory means no feature disabled. thresholds are explicitly provisional.
+- replace_with creates same-directory random create_new temp, keeps handle identity, writes, sync_all, rechecks identity and renames. Failure leaves target and removes only its own temp. Tests cover temp collision/symlink, swap during write, same-path concurrent writes, failure cleanup.
+- replace_with/write_atomically do not sync parent directory after rename. Temp contents are sync_all'd, but directory entry durability after power loss is not guaranteed on POSIX until parent fsync. Caller-specific recovery/backup may mitigate; record as P3 durability candidate rather than confirmed data loss.
+- TextMatch DP cell budget includes boundary row/column using saturating arithmetic; actual raw allocation is only reached when budget check passes, so (len+1)*width is bounded <=4M.
+- SpeakerCheck queue/chosen are document-sized and not byte-capped; user can split/select many segments. Each Check is small. No P2.
+
+### 3回目: malformed ASR counters・speaker origin・filesystem counterexample
+- **RES-P3-033**: SpokenFinals::accept checks event.turn_index + 1 < event.speaker_count with unchecked i32 addition. Native ASR event turn_index=i32::MAX can overflow/panic in debug or wrap in release. Native adapter validates event strings/arrays but no upper bound on turn_index. checked_add is required; native malformed event fixture.
+- remove_unused_speakers only deletes a speaker when no chars use it, role None, and generated-name pattern matches. This is valid for machine-created default speakers but not distinguishable from user-created same-name speaker, confirming RES-P2-011.
+- unheard::shared O(N×M) loop is reached when unchanged solid runs leave a long lost part and few/no replacement matches. Existing LCS budget in text_match does not protect this separate DP. A long unrelated transcript pair can consume extreme CPU. RES-P2-010 maintained.
+- write_atomically rename parent directory fsync omission can lose new directory entry after power loss even though temp file content was synced. This affects voiceprint store replacement/rollback and metadata manifests. Keep **RES-P3-034** as durability candidate pending platform-specific guarantee/parent sync contract.
+- Temp::drop intentionally leaves file when file identity cannot be verified, avoiding deleting a bystander. This may leave stale temp on filesystems without reliable file IDs, but avoids data loss. Documented behavior.
+- speaker_name trims and limits characters but allows embedded control/newline characters; VDoc/contract/UI display escaping may handle them. A role/name with line breaks can render awkwardly but no direct filesystem/security issue. P3 input validation candidate.
+- trim sample arithmetic uses u64 frame/rate and range constructors; keep range clamps to audio.frames and minimum length. No overflow at valid sample rates.
+- 3回目の反証で新規P0/P1なし。RES-P2-010/011、RES-P3-033/034を登録。
+
+### 追加指摘
+- **RES-P2-010**: crates/app-core/src/unheard.rs::shared/lost_parts。unbounded O(old_words×new_words) longest common substring DP can monopolize CPU for large unrelated text; apply shared cell budget/fallback.
+- **RES-P2-011**: crates/app-core/src/speaker_fix.rs::remove_unused_speakers。generated-looking user-created speaker names are indistinguishable from machine-created speakers and may be deleted after RELABEL.
+- **RES-P3-033**: crates/app-core/src/speaker_fix.rs::SpokenFinals::accept. i32 turn_index + 1 overflow on malformed native event.
+- **RES-P3-034**: crates/app-core/src/replacing.rs::replace_with/write_atomically. parent directory not synced after rename; crash durability depends on filesystem/platform.
+- Speaker name/role embedded control character validation is an additional UI input candidate.
+
+### 追加バッチ判定
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| Speaker relabel | turn grouping/coverage/mic exclusion/undo cleanupを確認 | i32 turn overflow fixture・speaker origin flag |
+| Speaker CRUD | unique name/ID/merge/delete/role/undoを確認 | control char validation |
+| Trim | range/min duration/listening/undo/viewを確認 | large audio trim integration |
+| Unheard retention | LCS/shared-run/owner/alignment restoreを確認 | unbounded DP budget (RES-P2-010) |
+| Text matching | prefix/suffix/LCS 4M budget/orderを確認 | large text benchmark |
+| Atomic replacement | create_new/temp identity/sync/rename/cleanupを確認 | parent directory sync (RES-P3-034) |
+| Resource limits | memory thresholds/next engine rebuild policyを確認 | hardware telemetry and threshold tuning |
+
+**結論:** Speaker relabel/CRUD・trim・unheard retention・atomic replaceの7ファイルについて、identity/trim/text contract、complexity/undo/filesystem durability、malformed counter/speaker/filesystem反証の3passを実施。新規P2はRES-P2-010/011、P3はRES-P3-033/034。テスト/benchmark/実機検証なし。コード修正・mainへのマージなし。全追跡コードレビュー継続中。
