@@ -6297,3 +6297,60 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでもbaseline treeの未照合pathから対象を選び、3-passを継続する。
 
 **結論:** Batch95は4ファイル・197行を3-pass静的レビュー。RES-P3-106/107を新規記録。RES-P3-006/082/105を再確認。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 96: Transcript selection / loop / document projection / draft commit lifecycleの3-passレビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/useCrossSelection.ts`（375行、blob `389df1c7006dff7d2edbcbb8b988bed2e610d9ae`）
+- `apps/desktop/src/app/useSelectionLoop.ts`（189行、blob `9e880771b71f10b7bcf423dbf89a72e066c5669e`）
+- `apps/desktop/src/app/useDocumentUpdates.ts`（51行、blob `6a948a1d337ea1d2be60f6c7ef215e3afe19049e`）
+- `apps/desktop/src/app/useDrafts.ts`（94行、blob `0a4d10709e3a186ebfbb09eccb3cd342e3b0a6ab`）
+- 合計4ファイル、709行。baseline refから取得。Batch96では、これらを3-passの主対象として扱う。
+- 関連呼出元/契約: `apps/desktop/src/components/Transcript.tsx`（641行、blob `8fc0fe096a7ba10a7c290ef9cdc97e10784fcb26`）、`TranscriptParagraph.tsx`（blob `9d05fdbc1b0abe9a66cf352f6a274ea3efc64931`）、`SegmentText.tsx`（344行、blob `90730f13d4c8ef5d8a74608ed167482551719217`）、`documentSelection.ts`、`caretTime.ts`、`textOffsets.ts`、`verticalCaret.ts` を追跡。関連参照はBatch96の主対象path数には含めない。
+
+### Pass 1: 状態遷移・イベント・データ契約
+- useCrossSelection: enter/exitでcontentEditableを退避/復元し、bodyのdata-cross-selectionを管理。mousedown capture、Shift+click、drag、auto-scroll、selectionchange、矢印/Esc、Home/End/Ctrl+矢印/PageUp/Down、readonly同期を追跡。listener/RAFはeffect cleanupで解除。Selection API失敗はDOM再描画/位置消失としてcatchし、既存selectionを壊さない。
+- useSelectionLoop: 選択範囲をTextSpanへ変換し、locateTextで音声時間へ写像、SetLoopPoints→SetLoop(range)→Seekの順に実行。選択起点のA-Bと手動A-Bをplaced/latest loop pointsで区別。selectionchange/pointer lifecycleを250ms debounceし、再生中は既存loopを維持する制御を確認。
+- useDocumentUpdates: docRefとshownDocumentを分け、useLayoutEffectでwaitersを通知。waitDocumentはready predicate成立または1.5秒timeoutで終了し、waitChangedは対象segment object identityが置換/削除されたかを検出する。
+- useDrafts: dirtyIds/drafts Map、flushDraftsの逐次commit、commitTextのbaseDocRevision付き差分command、rejected時false、accepted後のwaitChanged、readOnly解除時のcommitLeft、外部commitDraftsRef登録/cleanupを追跡。
+- Transcript→useDrafts→actionHandlers→TranscriptParagraph→SegmentTextのcallback配線を確認。SegmentTextはcommit成功後にcloseTypingし、DOMと最新Segmentが一致するまで最大5 round送信する。
+
+### Pass 2: 非同期競合・境界・リソース・メモリ
+- **新規 RES-P3-108**: useDocumentUpdates.waitDocumentはready predicateが成立した場合だけでなく1.5秒timeoutでもresolveし、その際にready条件の真偽を返さずdocRef.currentを返す。useDrafts.commitTextはwaitChangedの返値を検証せず、waitChangedがtimeoutで元Segmentがまだ残る場合もtrueを返す。呼出元SegmentText.sendDraftはtrueを「commit済み」と扱ってcloseTyping後、DOM本文とsegmentRef.currentが不一致なら最大5回まで同じdraft commitを再送する。projection/event遅延が1.5秒を超えると、最初のcommandが受理済みでもwaitChangedがtimeoutし、同一baseDocRevision/同一opsの再送が起こり得る。Core revision guardで後続がrejectされる可能性はあるが、余計なcommand/reject・draft確定遅延・通知のノイズを発生させる。timeoutとpredicate成立を区別していない非同期完了契約の欠陥。P3（projection遅延時の再送/状態不一致）。コード修正なし、再現試験なし。
+- useDocumentUpdates.waitersはfinish時にSetからdeleteし、timerをclearする。unmount時にpending waiterを一括reject/cancelする仕組みはないが、各waitは1.5秒で終了するため永続リークとはしない。大量の同時待機が起きた際の一時的滞留は利用量/実測不明で別途観測対象。
+- useDrafts.flushDraftsはdirtyIdsのsnapshotを逐次処理し、最初のfalseで停止。commit callbackが途中でdirtyIdsから削除/追加される可能性はあるが、snapshot semanticsとして理解できる。新規dirtyがflush開始後に追加されるとその回のflush対象外となるため、上位操作が入力をhold/readonly化してからflushする契約をTranscript/bodyEditing側で確認する必要がある。
+- useSelectionLoop.evaluateはawait spanTimes後にapplied keyを再確認するため、locateText中に選択が変わった古い評価を止めるガードがある。一方、SetLoopPoints受理後にSetLoop/Seekの後続結果を検証せず、途中拒否時にplaced.currentとCore loop stateがずれる可能性はある。Commandの連続実行/状態反映契約が今回取得範囲だけでは十分でないため、確定findingにはしない。
+- useCrossSelection.stepPointはUTF-16 surrogate pairの途中を避けるが、結合文字/ZWJ/variation selector等のgrapheme cluster境界は避けない。既存 **RES-P2-021**（useCrossSelection.stepPointのgrapheme boundary問題）と一致するため重複起票せず再確認。textOffsets.graphemesとの統一と複合emoji/結合文字テストが必要。
+- pointer/selection event listenersはeffect cleanupで解除。autoScroll RAFはcleanupでcancelAnimationFrame。frame=0 sentinelを利用し、cancel後に再利用されるeffect closureは作り直される。
+- P0/P1/P2の新規指摘なし。新規P3はRES-P3-108。
+
+### Pass 3: cross-file / adversarial / false-positive / regression
+- SegmentText.sendDraftを追跡。commit callbackがfalseならpendingをclearし、dirty状態を維持して再入力/再試行可能。trueならcloseTypingし、DOMとsegmentRef.currentが一致するまで最大5 round。useDrafts.commitTextはCore command rejectedならfalse、acceptedならwaitChanged後trueであり、timeoutを成功扱いする点がRES-P3-108の根拠。
+- waitChangedはbefore.segmentsからID対象を抽出し、次docのSegment object identity Setに含まれないものを変更とみなす。immutable projectionで未変更SegmentのArc/objectを共有する契約に依存する。今回の呼出元DocumentViewは差分更新で不変Segment objectを共有する設計だが、同一内容を新objectで全置換するprojectionがあればfalse positiveとなるため、DocumentPatch contract/implementationでobject reuseを維持する必要がある。
+- TranscriptのbodyEditing/paragraphJoinは構造操作前にflushDraftsを利用し、dirty textを先にCoreへ入れる。applySuggestionもflushDrafts成功後にApplySuggestionを送る。commitDraftsRefはeffectで登録しcleanupでnull化する。
+- useCrossSelectionは本文外selection（検索欄など）を跨ぎ選択として取り込まず、selectionchangeではanchor/focus双方のhostがbody配下であることを確認。Escape/Shift矢印の処理はcross mode時だけ実行する。
+- useSelectionLoopはactiveElementがtranscript body配下の場合だけselectionをloopへ反映。dirty markerが存在すれば評価を遅延し、検索欄選択/本文編集途中の不安定位置をloop pointにしない。whole document selectionはA-Bに変換しない。
+- useSelectionLoopのmanual loopはplaced pointと一致しない場合にmanualとして保持し、selection解除時にmanual rangeをreleaseしない。選択から置いたrangeだけをsegment modeへ戻す仕様と整合。
+- 既存テストファイルはこれら4 hook名を持つ専用testとしてbaseline treeで確認できなかった。関連するbodyCaret/documentSelection/textOffsets/useDrafts呼出元テストの存在は別途tree確認対象。Vitest/Playwright/React StrictMode/IME/ブラウザ実行は行っていない。
+- RES-P3-108は1.5秒timeoutを意図的に発生させる統合テスト、Core command accepted後のprojection遅延、同一revisionでの再送回数を確認して再現性を確定する必要がある。
+- 3-passで新規P0/P1/P2なし。既存RES-P2-021を再確認。
+
+### Batch 96 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| useCrossSelection.ts | 3-pass | selection/drag/RAF/listener lifecycle、RES-P2-021再確認 |
+| useSelectionLoop.ts | 3-pass | debounce/loop points/selection and manual range |
+| useDocumentUpdates.ts | 3-pass | waiter/timer/timeout contract |
+| useDrafts.ts | 3-pass | commit/flush/readOnly/projection wait |
+| 新規P0/P1/P2 | なし | 非同期 command sequencing |
+| 新規P3 | RES-P3-108 | projection timeoutを成功扱いしてdraft再送を誘発 |
+| 既存再確認 | RES-P2-021 | surrogate-awareだがgrapheme-awareではない |
+
+### Phase 0 path coverage reconciliation note
+- 直近Batch94/95の計画書には累計451/947、455/947と記録されているが、計画書の全履歴からpathを抽出する際に、古いBatchでは対象節の見出し形式が「対象」「対象と取得範囲」「対象ファイル」等に分かれていること、説明文中の参照pathを対象pathと誤認しない必要があることを確認した。単純な「### 対象」節だけの抽出は古いBatchを落とし、path文字列の全文検索は参照だけのファイルを誤計上するため、いずれも正確な累計として採用しない。
+- baseline recursive treeは947 blobs、tree.truncated=false。Batch96までの全Batchについて、各Batchの主対象リスト（対象ファイル/対象範囲/対象と取得範囲/対象固定等）から正確なpathを正規化し、重複排除する再集計が必要。既存の451/947・455/947は暫定値として扱い、今回新規pathを加算した確定値を提示しない。
+- Batch96の4主対象pathはbaseline SHAとPass1/2/3証跡をこの節に記録した。Batch93/94/95の既存対象リストは過去節に残し、再集計が終わるまでcoverage完了判定に使用しない。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでは対象pathの履歴正規化と未検査pathの抽出を継続し、3-passレビューを行う。
+
+**結論:** Batch96は4ファイル・709行を3-pass静的レビュー。RES-P3-108を新規記録し、RES-P2-021を再確認。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
