@@ -4311,3 +4311,52 @@ child_process/lock/db_backupのsubprocess・故障注入test codeを静的に確
 | Backend / Mock | choosePaths/writeFile/listDirectory/drop contractを確認 | path fidelity・platform integration test |
 
 **結論:** Home/Recent/Recovery、media import/Batch、FilePicker、Project metadata、Libraries（voiceprint/dictionary/settings integration）、transcript/audio exportのUI・Backend境界を3 passで静的Deep Review。新規P0/P1/P2なし。新規P3はPOSIX breadcrumb root loss（RES-P3-068）、comma/semicolonを含むpathのdelimiter誤認（RES-P3-069）の2件。その他の非同期失敗・race・large exportは追加検証候補。コード修正なし。テスト/CI未実行。mainへのマージなし。次は各画面の残り（Editor/Timeline/Transcript、Recording、Batch、Settings/Dialogs、Notice/Modal、CSS/a11y）を複数Batchへ分割して継続する。
+
+## Batch 60: Editor / Timeline / Transcript 統合レビュー（2027-01-02）
+
+### 対象と境界
+- MainEditor の編集モード・選択状態・revision同期・draft commit・Undo/Redo・ショートカットdispatch。
+- Timeline / TimelineEdit / timelineView / useFollowPlayback / Transcript の統合経路。
+- timelineView.test.ts、関連する契約・projection・domain不変条件を照合。
+- 既レビュー済みの SegmentText/Unicode offset helper、TranscriptParagraph内部、PlayerBar内部は再レビュー対象にせず、統合境界に限定した。
+
+### 1回目: composition・状態契約・データフロー
+- MainEditor は document revision を latestDocument ref に追従させ、runOnText は draft commit 後に最新revisionを採用して編集commandを送る。StartRecognition/ReRecognize/RecoverAsrJournal は本文draftを先にcommitし、StartRecognitionではtrim settleも要求する。
+- Timeline選択はTimelineEditのcaret/rangeから作り、selection segmentIds/chunkIdsは時間範囲との交差で抽出。MainEditorは選択segmentIdsを本文側のselectedSegmentsへ反映し、最初の発話をactiveSegmentIdにする。
+- Timeline boundary移動はMoveChunkBoundary/MoveSegmentBoundaryへ接続し、拒否時はエラー表示。チャンク境界の移動前には本文caretをUndo用に記録し、拒否時は記録を破棄する。
+- Transcriptのactive segment通知はSetLoopSegmentへ接続。Timeline帯クリックは本文へjumpしてからseek。再生追従はuseFollowPlaybackからtimelineView.followTargetを使用する。
+- 重要な契約矛盾を確認: crates/domain/src/transcript/document.rs の TranscriptDocument は Segment を「文書順」で保持し、同時発話では時間範囲が重なり得るだけでなく、明記されたコメントで「時間順とは限らない」としている。crates/app-core/src/projection.rs::document_view は document.segments().iter() をそのまま DocumentView.segments に射影し、時間順へのsortを行わない。
+- しかし apps/desktop/src/app/timelineView.ts::visibleRange は「開始順」かつ「終わりも単調」と仮定して二分探索し、Timeline.tsx はこの結果をそのままBandsのsegments.slice(first,last)に使う。segmentAtTimeもvisibleRangeを利用する。startedIndex/followTarget/useFollowPlaybackもsegmentsのstart昇順を仮定する。bandLanesも開始順を前提とする。
+- したがってTimelineの時間順配列前提とDocumentViewの文書順契約が一致していない。文書順と時間順が異なる有効なDocumentViewで、表示対象の欠落、時刻からの発話選択誤り、再生追従対象の誤りが発生し得る。新規P2正式指摘 RES-P2-024 とした。
+
+### 2回目: race・failure・resource・操作境界
+- MainEditorのkeydown listenerはmount時に一度登録し、commandsRef.currentを毎render更新する方式。unmount時にlistenerを解除する。Transcript/Timelineのref APIも最新callbackを保持する構成で、固定closureによる主要なstale stateは確認されなかった。
+- Timelineのscroll listener/ResizeObserver/wheel listenerはcleanupで解除。useFollowPlaybackはstore subscription、ResizeObserver、scroll listener、glide処理をcleanup。Timelineのfollowing timeoutもMainEditorでcleanupする。
+- Timeline virtualized band renderingはview top/heightをoverscan付きで更新する。scroll時はstale判定後にflushSync(update)し、帯が一時的に空になるのを避ける構成。ただし、元配列順序の不一致はこの仮想化境界で直接顕在化する。
+- TimelineEdit::commitはonMoveEdge/onMoveInnerのPromise完了後にcaretを更新してreleaseする。commit中に別境界へholdし直す操作を禁止するin-flight token/generationは見当たらず、先行commitの完了が後から選んだ新しいgripをreleaseし得る。通常はActor revision guardが二重編集を拒否するが、UI上の選択状態が失われる低リスクrace候補 RES-P3-070。
+- MainEditorのrunOnTextはcommitDraftsをawaitしてからlatestDocument.current.docRevisionを読むため、draft commitを跨ぐrevision staleを抑止する。複数操作が同時にcommitDraftsを呼ぶ場合の重複commitはTranscript側のdraft coordinator契約に依存し、今回の範囲では新規のデータ損失経路を確定できず正式指摘にはしない。
+- Timelineのqueue/recognitionはrangeBlocked、recognizeBlocked、shortestChunkを確認してからenqueueする。onRecutのreject/timeout後のqueue state cleanupはuseRangeQueue側の追加確認が必要で、P3候補として保留。
+- MainEditorのsetTimeoutによるfocus/rename復帰はunmount時cancelが無い箇所があるが、DOM query後のoptional focusまたはReact state updateであり、データ破壊につながる確証がないため正式指摘にはしない。
+
+### 3回目: 反証・false positive・テストギャップ
+- RES-P2-024を反証: domain document.rs の不変条件はChunkの時間順・非重複のみを保証し、Segmentは文書順で時間順とは限らないと明示。projection.rsは文書順のまま射影する。従ってUI側で暗黙の時間順を仮定していることを、domain invariantで防げない。
+- 同時発話が重なるケースだけでは不十分で、文書順が時間順と異なるケースでもvisibleRangeのbinary search条件が破れる。例えば文書順のstartが [100, 0] のように逆転する場合、lower-boundの比較が単調でなく、表示範囲から該当segmentを落とす。endの単調性もdomainで保証されていないため、endを用いたlower-boundにも同じ問題がある。
+- 影響箇所: Timeline.tsxのvisibleRange→Bands描画、Timeline.tsxのsegmentAtTime→帯のない場所クリック/seek先の本文選択、useFollowPlayback.ts→followTarget→startedIndexによる再生追従。bandLanesも開始順前提であり、lane割当の表示不整合を増幅し得る。
+- timelineView.test.tsのvisibleRange/segmentAtTime/startedIndexテストは、全て時間順・end単調な配列のみを使う。文書順と時間順が逆転するケース、endが非単調な重なりケース、projectionを通した実配列のテストはない。既存テストは前提契約の欠落を検出できない。
+- RES-P3-070を反証: TimelineEdit.commitのawait後に無条件でplace/releaseするコード経路と、commit待機中もgrip操作が可能なkeyboard/pointer経路を確認。先行commitの結果が後発grip状態を消す可能性はある。ただしデータ変更自体はCore revision guardで保護されるためP3に限定する。
+- false positiveとして除外: MainEditor.runOnTextのrevision取得はdraft commit後であり、最初に渡されたbaseDocRevisionを無条件で再利用してはいない。Timeline boundary rejection時にはcaret undo markerをforgetする。Timeline event listener/observer/store subscriptionはcleanupされる。既存P2-021〜023の本文Unicode境界指摘は別責務であり重複登録しない。
+- 追加テスト不足: 非時間順DocumentViewのvirtualized bands、重なり・end非単調データでのvisibleRange/segmentAtTime、文書順から時間順へのindex projection、再生追従時のstartedIndex/followTarget、boundary commit待機中の別境界選択と遅延resolve/reject、Timeline unmount中のrange queue completion。
+- Static review only。Vitest、TypeScript、lint、Tauri build、巨大transcriptの描画性能、実機のキーボード/ポインター/スクロール操作は実行していない。
+
+### Batch 60 判定
+
+| 観点 | 判定 | 残作業 |
+|---|---|---|
+| MainEditor composition | draft commit→latest revision→commandの順序とedit mode/selection同期を確認 | 同時draft commitの統合テスト |
+| Timeline rendering | overscan/observer/scroll cleanupを確認 | 文書順と時間順の契約矛盾 RES-P2-024 |
+| Timeline selection/navigation | caret/range、segment/chunk交差、クリック/seek連携を確認 | 非時間順データでのhit test |
+| Playback follow | store subscriptionとcleanupを確認 | startedIndex/followTargetの時間順前提を解消 |
+| Boundary editing | lock/range/commit/reject/undo markerを確認 | commit中grip変更race RES-P3-070 |
+| Transcript integration | selection、active segment、loop、draft commit boundaryを確認 | UI統合テストと長文性能検証 |
+
+**結論:** Editor / Timeline / Transcript統合を3 passで静的Deep Review。新規P0/P1なし。新規P2はRES-P2-024（文書順Segment配列を時間順と仮定するTimeline検索・仮想化・再生追従の不整合）1件。新規P3はRES-P3-070（Timeline boundary commitの遅延完了が後発gripを解除するrace）1件。コード修正なし。テスト/CI未実行。mainへのマージなし。次BatchはRecording/RecorderWidgetを予定。
