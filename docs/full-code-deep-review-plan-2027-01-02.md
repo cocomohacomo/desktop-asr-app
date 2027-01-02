@@ -5702,3 +5702,51 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の3文書を全文確
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りdocsの非Markdown資産とADR/POC、さらにsource/test/configのpath-level coverage mappingを進める。
 
 **結論:** Batch84の3文書（計1,401行）を3-pass静的レビュー。新規P3はRES-P3-098〜100。新規P0/P1/P2なし。コード修正なし。テスト/CI/実機は今回実行していない。mainへのマージなし。
+
+
+## Batch 85: GPT製品レビューRemediation・R22〜R30検証台帳・詳細P0〜P2コードレビューの3-pass再監査（2027-01-02）
+
+### 対象
+baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
+- `docs/gpt-product-review-remediation-2026-12-17.md`（188行）
+- `docs/gpt-review-verification-r22-r30.md`（320行）
+- `docs/p0-p2-r22-r30-detailed-code-review.md`（690行）
+- 合計1,198行。過去のCI/テスト/実装記録は文書内証跡として照合し、今回再実行していない。
+
+### Pass 1: finding/contract completeness
+- GPT Product Review Remediation: MEM-002A（Actor mailbox）、ROBUST-002（EventPump shutdown/backpressure）、ROBUST-001A（VDoc central directory fingerprint）、PERF-002A（chunk projection）、ROBUST-004A（Windows gap parent sync）、MEM-001A/003A、ROBUST-003A、CHANGE-001、FFI-001の各findingについて、対象ファイル、失敗条件、影響、要求実装、テスト、受入条件、依存順序を確認。
+- R22〜R30 verification: VDoc/edit journal/DB backup、recording journal/gaps、lock/marker/EventPump/worker shutdown、ASR Call/Final backpressure、memory、Actor I/O、large UI、error/log、fault injectionの各領域について、現状・修正要求・必須試験・受入条件を確認。
+- Detailed P0〜P2 review: R22-A/B、R23-A/B、R24、R25、R26、R27、R28、R29、R30を全15節と受入チェックリストまで確認。優先度の意味、対象ファイル、failure points、rollback/recovery、test gapsを整理。
+- 3文書はいずれも2026-12-10〜17時点の過去baseline（187eda、c8e138、7a6675等）に基づく静的レビューであり、現baselineのコード状態そのものではないことを確認。
+
+### Pass 2: later implementation / current review ledger cross-check
+- Remediation文書の末尾にはClaude/mainでの後続実装表が追記され、ROBUST-002/003A、MEM-002A、ROBUST-001A、PERF-002A、MEM-003A、FFI-001、CHANGE-001、ROBUST-004Aの実装/テスト状況と、MEM-001Aの計測後延期が記録されている。冒頭の「remediation specificationであり実装を主張しない」は文書作成時点の説明で、末尾の時系列追記と矛盾するものではない。
+- R22〜R30の検証台帳と詳細コードレビューは古い基準SHAの時点で未解消とした事項を多く含む。後続レビュー/RESで扱われたもの（EventPump bounded queueとActor durable lane、journal writer spawn failure、shutdown deadline、recording gap/recovery、VDoc directory sync policy、DB backup read limit等）は後続の現行記録を優先し、古いP0/P1を現行未解決として再登録しない。
+- P0〜P2詳細レビューのR22-A1/A2、R22-B1〜B6、R23-A1〜A5、R23-B、R24-1〜4、R25〜R30は、当時の必要修正/検証要求として保持。後続の修正記録がある項目も、該当する現在のRES状態・対象SHA・テスト証跡が揃わない限り「実機/CIで完了」と読み替えない。
+- 既存RESとの照合では、R25のhash→decoder TOCTOUはRES-P2-020、batch cancellation raceはRES-P2-029、staging collisionはRES-P2-034、その他のbounded queue/worker lifecycle/DirectorySyncUnavailable等は既存Batch・RESに記録済み。重複findingは作成しない。
+- GPT Product Remediationの「CI baseline success」は2026-12-17の当該SHA/Workflowに限定。現baselineやWindows実機、長時間負荷のPASS根拠に転用しない。
+- R22〜R30検証台帳と詳細レビューは「静的レビューであり、テスト/CI/実機未実施」と明記。既存テストの存在を実行成功とみなさない。
+- 新規P0/P1/P2なし。
+
+### Pass 3: adversarial status / chronology / false-positive
+- Remediation文書は冒頭で「本書は修正仕様であり実装完了を主張しない」とするが、後半に「Remediation progress (Claude, main)」を追加し、個々の項目をImplemented/Measured/Deferredとしている。追記の時系列を無視しない限り自己矛盾ではない。なお当該表の過去のCI/実機証拠は現baselineの検証証拠ではない。
+- GPT検証台帳の「現行mainで確認」や詳細レビューの「PR #16で実装済み」は、それぞれ2026-12-10の基準SHA時点に限定。現baselineの状態へ無条件に適用しない。
+- R22-B restoreの複数rename/rollback、R23 gap metadata、R24 worker lifecycle、R25 bounded final queue等の古い課題は、後続実装・RESで分割/更新されている。文書の旧要求だけを根拠にP0/P1を再起票することはfalse positiveとなる。
+- 一方、過去文書の推奨テスト一覧は、現行実装のテスト有無を調べるための検査観点として有効。未実施のWindows power-loss、長時間RSS、real distribution DLL、device/IME/WebView2等は既存のVERIFYゲートへ残す。
+- 文書上の状態と実コード/後続計画の照合で、新規の独立したP0/P1/P2/P3は確認しなかった。
+
+### Batch 85 判定
+| 文書/領域 | 判定 | 残作業 |
+|---|---|---|
+| GPT Product Review Remediation | 188行3-pass | 過去baselineと後続実装表を時系列分離。現行実装の再証明は個別RES/コードpath台帳で行う |
+| GPT R22〜R30 Verification | 320行3-pass | 古いP0〜P2要求は後続RESと照合し、device-onlyを維持 |
+| P0〜P2 Detailed Review R22〜R30 | 690行3-pass | 旧failure matrixをテストcoverage mappingへ紐付ける |
+| 新規P0/P1/P2/P3 | なし | 既存RESとの重複を避ける |
+
+### Phase 0 file inventory / coverage reconciliation
+- Baseline tree `8e9ba8e...`: 947 tracked blobs、docs 97。Batch85で3つの新規document pathsを全文3-pass確認。
+- 前回計画書のdocs 74/97は暫定集計。過去Batchの機能単位記録や文書内の相互参照がパス名の出現判定に混入するため、**74/97を確定coverageとして扱わない**。本Batchの3パスを加えた77/97は暫定値に留め、各Batchの対象pathを重複排除した証跡台帳を構築してから確定する。
+- 現時点で明確に未確認/未対応として残る候補は、残りのdocs（ADR/実装計画/POC JSON/比較画像/設計画像）、design/Pen資産の視覚・レイヤー検査、947全pathのsource/test/config/fixture/generated/binaryの1:1 coverage mapping。
+- **未検査領域は残存。全コードレビュー完了ではない。** 既存Batchのpath-level対象を再構成し、未レビュー文書を優先してからapps/desktop、crates、packages、tools、.github、locales、rootの各pathへ3-pass証跡を割り当てる。
+
+**結論:** Batch85は3文書・計1,198行を3-pass静的レビュー。新規P0/P1/P2/P3なし。過去のR22〜R30 findingを現baselineへ誤継承せず、後続RES/実装記録へ照合。コード修正なし、テスト/CI/実機再実行なし、mainマージなし。
