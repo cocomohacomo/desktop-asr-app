@@ -590,3 +590,73 @@
 | 性能/メモリ | 静的構造確認 | 実データ規模でのRSS/latency/throughput測定 |
 
 **結論:** app-coreの追加20ファイルを3観点でレビューし、新規P0〜P2確定指摘はなし。RES-P3-004を終了時worker ownershipの確認候補として記録。Rust 225件全域の精読は継続中。コード修正・テスト実行・mainへのマージは行っていない。
+
+
+## Stage 1 追加バッチ3: app-coreの入力・認識供給・射影・設定（2027-01-02）
+
+### 対象範囲
+
+基点 `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の次の9ファイルを直接取得し、実装と同一ファイル内テストを確認した。
+
+- `crates/app-core/src/dictionary_csv.rs`
+- `crates/app-core/src/enroll_quality.rs`
+- `crates/app-core/src/fault.rs`
+- `crates/app-core/src/feeding.rs`
+- `crates/app-core/src/input_device.rs`
+- `crates/app-core/src/key_bindings.rs`
+- `crates/app-core/src/learning.rs`
+- `crates/app-core/src/lib.rs`
+- `crates/app-core/src/projector.rs`
+
+大規模な `core.rs`、`playback.rs` 等は今回の取得出力で全範囲を検証できていないため、このバッチの完了件数に含めない。レビュー対象9ファイルは基点SHAの内容を確認した。テストは実行していない。
+
+### 1回目: API契約・入力境界・データ整合性
+
+- Dictionary CSVはUTF-8/BOM・BOM付きUTF-16を分岐し、CSV quoting、quoted newline、double quote、TSV、列名順序、alias重複、store共通検証を扱う。ファイルサイズ上限は16 MiB。
+- UTF-16 decodeは `chunks_exact(2)` を使うため、BOM後のbyte数が奇数でも末尾1 byteを黙って捨ててdecodeが成功し得る。破損ファイルを不正形式として拒否せず、内容欠落した状態で取り込む可能性がある。**RES-P3-006**として登録する。現時点で実データ損失の再現は未実施。
+- Input deviceは選択IDの存在、meeting loopbackの両デバイス、デバイス変更時のchannel設定リセット、meeting時のchannel選択禁止を確認。チャンネル番号は利用可能数を超える場合に拒否する。
+- `set_input_channels` のエラー表示で `over + 1` をu16のまま計算する。利用可能チャンネル数が取得でき、かつ入力値が65535の場合、debug overflow panicまたはrelease wraparoundで誤ったチャンネル番号表示となる。**RES-P3-005**として登録する。通常UIがこの値を送る経路は未確認であり、P2にはしない。
+- Key bindingsは件数・操作名・キー数・キー長の上限、操作重複、同一操作内の大文字小文字を無視したキー重複、versioned import、atomic exportを確認。
+- Enrollment qualityは20ms frame、noise percentile、voice threshold、voiced duration、clipping ratioを分離して計算。空/短い入力は明示的に品質NGへ分類される。
+- Learning candidate抽出は共通prefix/suffixを用いて変更区間を切り出し、漢字/カタカナ/英数字の語境界と長さ、control char、追加のみのケースを確認。
+- このpassで新規P0/P1/P2確定指摘なし。
+
+### 2回目: 並行性・メモリ・速度・長時間入力
+
+- Feedingは音声を約1秒単位でrecognizerへ供給し、proceedでcancel/throttleを判定。file inputはread_atで範囲読込し、16kHz変換、meeting echo lead、mute範囲、damage範囲を扱う。
+- Feedingの一時PCMはchunk/block単位で作られる。長時間ファイル全体を一度にPCMへ展開する経路は今回確認範囲にない。一方、EchoRemoverの実装・内部保持量は別crateの責務であり、app-coreだけで上限を証明しない。
+- Projectorはsegment Arcの同一性とchunk差分を利用し、変更範囲だけを作り直す。changed_partは共通prefix/suffix、chunk_window/segment_windowで影響範囲を限定し、overlay差分も確認。ランダムな編集列で全体projectionと一致させるテストが存在する。
+- `projector.rs` の現行テストは40回の乱択変更系列を実装しているが、今回実行していない。これは静的確認でありPASS結果ではない。
+- Learningは編集対象segment IDを重複排除し、同じ候補の辞書検索をHashMapで共有する。大きな全文書の全件比較を毎回行う形ではない。
+- Fault injectionはthread-local stateを用い、通常失敗・crash相当panic・nth hit・継続失敗・記録・子プロセスpauseを分離。試験用の仕組みでありproduction buildではpointはno-op。
+- Key binding validationのHashSet、CSV parseの容量予約、音声供給のblock単位処理に明確な無制限のproduction queueは見つからなかった。
+- 新規の確定P1/P2メモリ/速度指摘なし。性能計測・peak RSS・長時間試験は未実施。
+
+### 3回目: panic/error・故障注入・反証・テスト実効性
+
+- CSV parserは不正UTF-8、UTF-16 surrogate error、閉じていないquote、空語、重複語、store validation failureをエラーへ変換する。奇数byteのUTF-16だけは上記P3候補として残る。
+- Input deviceの未検出/列挙失敗は選択変更を拒否し、選択済みデバイスが抜けた場合はselected_missingとして示す。黙って既定デバイスへ切り替えない契約と整合。
+- Key binding importはread_versionedと共通checkを通し、失敗時に既存設定を置換しない。exportはatomic writerを利用。
+- Fault injectionの子プロセスpauseはtest-onlyで、環境変数指定時に最初の該当pointでrelease fileを待つ。試験の親側がreleaseを作らない場合に子が待ち続ける設計だが、対象はテスト補助であり製品runtimeの欠陥とは扱わない。
+- Projectorの差分適用はbase revision、anchor、remove ID列、chunk index/lengthを検証し、不整合時にNoneを返す。ランダム差分テストと全体projection比較がある。
+- Enrollment qualityのpercentileはlevelsが空でないことを呼出側で確認してから使用。空入力は早期returnする。NaN/Infを含む入力の品質ポリシーは明示的に定義されていないが、今回の呼出元横断確認だけでは到達可能な不具合と確定できず、指摘には昇格しない。
+- 3回目の反証で新規P0/P1/P2確定指摘なし。RES-P3-005/006は境界入力時の表示・不正形式受理の軽微な堅牢性候補として維持する。
+
+### 追加候補
+
+- `RES-P3-005`: `crates/app-core/src/input_device.rs` の `set_input_channels`。利用可能数を超えたchannel indexを表示する `over + 1` がu16演算。65535の入力でdebug overflow、release wraparoundの可能性。入力境界テストが必要。
+- `RES-P3-006`: `crates/app-core/src/dictionary_csv.rs` のUTF-16 decode。BOM後の奇数byteを `chunks_exact(2)` が捨てるため、末尾byte欠落を検出できない。奇数byte拒否のテストが必要。
+
+### 追加バッチ判定
+
+| 観点 | 判定 | 未完了 |
+|---|---|---|
+| CSV/設定入力 | 主要parse・validation経路確認 | malformed UTF-16・CSV fuzz/property test |
+| Device selection | selection/missing/meeting/channel経路確認 | 65535境界・driver変化・実機hot unplug |
+| Recognition feeding | file/range/continued/joinedの主要供給経路確認 | echo remover内部・長時間実測・reader故障注入 |
+| Incremental projection | 差分構造・反証テストコード確認 | テスト未実行・巨大文書benchmark |
+| Fault injection | test-only lifecycleとthread-local state確認 | 全永続化pointの実行網羅は別工程 |
+| Enrollment/learning | 品質指標・候補抽出ロジック確認 | 実音声の閾値妥当性・非finite input policy |
+| panic/error | 取得9ファイルの主要production経路確認 | app-core全ファイルのpanic到達性台帳 |
+
+**結論:** app-core追加9ファイルに対し、契約/境界、並行性/メモリ/速度、panic/error/反証の3passを実施。新規P0〜P2確定指摘はなし。P3候補RES-P3-005/006を登録。今回テスト実行・ベンチマークは行っていない。コード修正・mainへのマージは行っていない。Rust全225件の全域レビューは継続中。
