@@ -14,6 +14,7 @@
 //!
 //! 5 より前に 6・7 を行うと、電源断の後に「完了の記録はあるが成果物も一時成果物も無い」ことがある。
 
+use messages::tr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +65,7 @@ fn stem(input: &str) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     if stem.trim().is_empty() {
-        "文字起こし".into()
+        tr!("batchPublish.stem").into()
     } else {
         stem
     }
@@ -90,16 +91,15 @@ fn find_stage_path(
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(path),
             Err(error) => {
-                return Err(BatchError(format!(
-                    "一時成果物の置き場所を確認できません: {} ({error})",
-                    path.display()
+                return Err(BatchError(tr!(
+                    "batchPublish.findStagePath",
+                    path = path.display(),
+                    error = error
                 )));
             }
         }
     }
-    Err(BatchError(
-        "一時成果物の空きファイル名がありません。出力先を整理してください。".into(),
-    ))
+    Err(BatchError(tr!("batchPublish.findStagePath2").into()))
 }
 
 /// これから書く一時成果物の場所。既存ファイルには重ねず、検査不能・全候補使用済みなら失敗する。
@@ -123,7 +123,7 @@ fn first_free(output_dir: &Path, input: &str, from: u32) -> BatchResult<(PathBuf
     (from..=MAX_NUMBER)
         .map(|n| (candidate(output_dir, input, n), n))
         .find(|(path, _)| !path.exists())
-        .ok_or_else(|| BatchError("出力先に同じ名前のファイルが多すぎます。".into()))
+        .ok_or_else(|| BatchError(tr!("batchPublish.firstFree").into()))
 }
 
 fn path_text(path: &Path) -> String {
@@ -143,21 +143,22 @@ pub fn publish(
     db.own_staging(job_id, staging)?;
     let job = db
         .job(job_id)?
-        .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
+        .ok_or_else(|| BatchError(tr!("batchPublish.publish").into()))?;
     if let Err(e) = vdoc::open(staging) {
         let kept = discard_staging(&job).note().unwrap_or_default();
-        return Err(BatchError(format!(
-            "書いた成果物を検証できません: {}{kept}",
-            e.message
+        return Err(BatchError(tr!(
+            "batchPublish.publish2",
+            message = e.message,
+            kept = kept
         )));
     }
     let (sha256, size) =
-        file_sha256(staging).map_err(|e| BatchError(format!("書いた成果物を読めません: {e}")))?;
+        file_sha256(staging).map_err(|e| BatchError(tr!("batchPublish.publish3", e = e)))?;
     let output_dir = Path::new(&job.output_dir);
     let (target, number) = first_free(output_dir, &job.input.path, 1)?;
     db.begin_publish(job_id, &path_text(&target), size, &sha256)?;
     if fault == Some(Fault::AfterRecord) {
-        return Err(BatchError("障害注入: 公開の予定を記録した直後".into()));
+        return Err(BatchError(tr!("batchPublish.publish4").into()));
     }
     let settled = finish(
         db,
@@ -177,7 +178,7 @@ pub fn publish(
     }
     let job = db
         .job(job_id)?
-        .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
+        .ok_or_else(|| BatchError(tr!("batchPublish.publish").into()))?;
     Ok(PublishOutcome::Completed(Published {
         path: PathBuf::from(job.output_path.unwrap_or_default()),
         size,
@@ -195,9 +196,7 @@ pub(crate) enum Settled {
 
 /// 検証済みの成果物と記録を残して、公開が終わっていないと記録する。利用者への説明を返す。
 pub(crate) fn keep(db: &JobDb, job_id: &str, reason: &str) -> String {
-    let message = format!(
-        "{reason} 認識の結果は残してあります。出力先を確かめてから「再試行」を押すと、認識し直さずに続きを行います。"
-    );
+    let message = tr!("batchPublish.keep", reason = reason);
     if let Err(e) = db.mark_unconfirmed(job_id, &message) {
         // 記録は公開の途中のまま残るので、次の起動で続きを行う。
         eprintln!("batch: 公開の状態を記録できません: {e}");
@@ -224,12 +223,12 @@ pub(crate) fn finish(
                 db.retarget(job_id, &path_text(&target))?;
             }
             Err(e) => {
-                return Err(BatchError(format!("成果物を公開できません: {e}。")));
+                return Err(BatchError(tr!("batchPublish.finish", e = e)));
             }
         }
     }
     if fault == Some(Fault::AfterLink) {
-        return Err(BatchError("障害注入: 公開先のリンクを張った直後".into()));
+        return Err(BatchError(tr!("batchPublish.finish2").into()));
     }
     settle(db, job_id, &target, fault)
 }
@@ -242,24 +241,25 @@ pub(crate) fn settle(
     fault: Option<Fault>,
 ) -> BatchResult<Settled> {
     let durability = if fault == Some(Fault::SyncFails) {
-        SaveDurability::Unconfirmed("障害注入".into())
+        SaveDurability::Unconfirmed(tr!("batchPublish.settle").into())
     } else {
         vdoc::sync_parent_dir(target)
     };
     if fault == Some(Fault::AfterSync) {
-        return Err(BatchError("障害注入: 出力先を同期した直後".into()));
+        return Err(BatchError(tr!("batchPublish.settle2").into()));
     }
     if let SaveDurability::Unconfirmed(reason) = durability {
         // 公開先の名前は電源断で失われることがある。一時成果物は、続きに使えるので消さない。
-        let reason = format!(
-            "成果物は {} に書きましたが、ディスクに残ったことを確かめられません（{reason}）。",
-            target.display()
+        let reason = tr!(
+            "batchPublish.settle3",
+            target = target.display(),
+            reason = reason
         );
         return Ok(Settled::Unconfirmed(keep(db, job_id, &reason)));
     }
     let note = db.job(job_id)?.and_then(|job| discard_staging(&job).note());
     if fault == Some(Fault::AfterUnstage) {
-        return Err(BatchError("障害注入: 一時成果物を消した直後".into()));
+        return Err(BatchError(tr!("batchPublish.settle4").into()));
     }
     db.complete(job_id, note.as_deref())?;
     Ok(Settled::Completed)

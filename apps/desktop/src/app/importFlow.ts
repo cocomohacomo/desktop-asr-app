@@ -1,4 +1,5 @@
 import type { AudioInspectionView } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /** 取り込みに進める判定か（APP-09）。環境依存はこの PC でデコードできたので進める。 */
 export function canImport(inspection: AudioInspectionView | null): boolean {
@@ -9,18 +10,18 @@ export function canImport(inspection: AudioInspectionView | null): boolean {
 }
 
 export const VERDICT_LABEL: Record<AudioInspectionView["verdict"], string> = {
-  supported: "デコード確認済み",
-  environmentDependent: "環境依存（この PC でデコード確認済み）",
-  unsupported: "非対応の形式",
-  broken: "デコードできない（破損の可能性）",
-  unreadable: "ファイルを開けない",
+  supported: tr("importFlow.verdictLabelSupported"),
+  environmentDependent: tr("importFlow.verdictLabelEnvironmentDependent"),
+  unsupported: tr("importFlow.verdictLabelUnsupported"),
+  broken: tr("importFlow.verdictLabelBroken"),
+  unreadable: tr("importFlow.verdictLabelUnreadable"),
 };
 
 /** 取り込んだ音声から作る .vdoc の名前（拡張子を差し替える）。 */
 export function suggestedProjectName(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
   const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
-  return `${stem || "無題"}.vdoc`;
+  return `${stem || tr("common.untitled")}.vdoc`;
 }
 
 /** ファイルの親フォルダ。区切りが無いときはパスそのもの。 */

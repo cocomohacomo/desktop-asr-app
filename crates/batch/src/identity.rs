@@ -4,6 +4,7 @@
 //! 大きさの SHA-256）を記録する。再開・再試行の前に全部を比べ、1 つでも違えば同じファイルとは
 //! みなさない（誤認を避ける側に倒す）。同名であることだけを根拠にしない。
 
+use messages::tr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -42,13 +43,13 @@ pub enum IdentityCheck {
 impl InputIdentity {
     /// 今のファイルの同一性を記録する。
     pub fn capture(path: &Path) -> BatchResult<Self> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| BatchError(format!("入力ファイルを開けません: {e}")))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| BatchError(tr!("batchIdentity.capture", e = e)))?;
         if !meta.is_file() {
-            return Err(BatchError("入力がファイルではありません。".into()));
+            return Err(BatchError(tr!("batchIdentity.capture2").into()));
         }
         let fingerprint = fingerprint(path, meta.len())
-            .map_err(|e| BatchError(format!("入力ファイルを読めません: {e}")))?;
+            .map_err(|e| BatchError(tr!("batchIdentity.capture3", e = e)))?;
         Ok(Self {
             path: path.to_string_lossy().into_owned(),
             size: meta.len(),
@@ -72,21 +73,21 @@ impl InputIdentity {
         let relocated = now.path != self.path;
         let mut changed = Vec::new();
         if now.size != self.size {
-            changed.push("大きさ");
+            changed.push(tr!("batchIdentity.checkAt"));
         }
         if !relocated && now.modified_ms != self.modified_ms {
-            changed.push("更新日時");
+            changed.push(tr!("batchIdentity.checkAt2"));
         }
         if !relocated && now.file_id.is_some() && now.file_id != self.file_id {
-            changed.push("ファイルの識別");
+            changed.push(tr!("batchIdentity.checkAt3"));
         }
         if now.fingerprint != self.fingerprint {
-            changed.push("内容");
+            changed.push(tr!("batchIdentity.checkAt4"));
         }
         if changed.is_empty() {
             IdentityCheck::Same
         } else {
-            IdentityCheck::Changed(format!("登録したときと{}が違います。", changed.join("・")))
+            IdentityCheck::Changed(tr!("batchIdentity.checkAt5", join = changed.join("・")))
         }
     }
 }

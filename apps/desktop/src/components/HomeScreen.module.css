@@ -118,6 +118,19 @@
   white-space: nowrap;
 }
 
+.opens {
+  margin-bottom: 16px;
+}
+
+.cardName {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -382,6 +395,48 @@
   }
 }
 
+/* 新規の入口は、正方形に近いカードにする。中身が収まらなければ縦に伸びる。 */
+.squares {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr));
+  gap: 12px;
+  /* 1 枚 300px まで（3 枚と間）。 */
+  max-width: 924px;
+}
+
+.squares .start {
+  box-sizing: border-box;
+  /* 幅は列に合わせる（無いと、最小の高さが幅にも効いて隣に重なる）。 */
+  width: 100%;
+  aspect-ratio: 1;
+  /* 狭い窓でも、3 枚の高さをそろえる。 */
+  min-height: 256px;
+}
+
+.squares .startHead {
+  gap: 4px;
+  margin-right: -6px;
+}
+
+.squares h3 {
+  gap: 6px;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.startAction {
+  align-self: stretch;
+  min-height: 40px;
+  margin-top: auto;
+  font-weight: 600;
+}
+
+.reserved {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .start {
   gap: 10px;
   padding: 20px 18px;
@@ -458,10 +513,6 @@
   display: flex;
 }
 
-.resume .empty {
-  padding: 0;
-}
-
 .count {
   display: inline-grid;
   place-items: center;
@@ -475,46 +526,11 @@
   font-weight: 700;
 }
 
-.editing {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-}
-
-.editingIcon {
-  flex: 0 0 auto;
-  color: var(--text-secondary);
-}
-
-.editingText {
-  flex: 1 1 240px;
-  min-width: 0;
-}
-
-.editingName {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.editingMeta,
 .rowTitle {
+  display: block;
   margin-top: 2px;
   font-size: var(--type-meta-size);
   font-weight: 400;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-}
-
-.rowTitle {
-  display: block;
 }

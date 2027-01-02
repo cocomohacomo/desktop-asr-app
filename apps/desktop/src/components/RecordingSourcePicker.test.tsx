@@ -16,9 +16,9 @@ const view = (selected: string | null, loopbackSupported = true): InputDevicesVi
   loopbackSupported,
 });
 
-const render = (v: InputDevicesView | null) =>
+const render = (v: InputDevicesView | null, compact = false) =>
   renderToStaticMarkup(
-    <RecordingSourcePicker inputDevices={v} onCommand={async () => ({ status: "accepted" })} />,
+    <RecordingSourcePicker compact={compact} inputDevices={v} onCommand={async () => ({ status: "accepted" })} />,
   );
 
 describe("RecordingSourcePicker", () => {
@@ -62,5 +62,15 @@ describe("RecordingSourcePicker", () => {
     const html = render(null);
     expect(html).toContain('title="音源を確認しています"');
     expect(html).not.toContain("この PC では");
+  });
+
+  it("小さく出すときは、機器の選択をボタンの中にしまい、無い機器は知らせる", () => {
+    const html = render(view(null), true);
+    expect(html).toContain('aria-label="マイク・出力を選ぶ"');
+    expect(html).not.toContain("<select");
+    expect(html).toContain('title="内蔵マイク"');
+    expect(html).not.toContain("機器が見つかりません");
+    expect(render(view("meeting:gone|"), true)).toContain("機器が見つかりません");
+    expect(render({ ...view("gone"), selectedMissing: true }, true)).toContain("機器が見つかりません");
   });
 });

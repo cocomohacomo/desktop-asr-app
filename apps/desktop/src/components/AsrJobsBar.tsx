@@ -9,6 +9,7 @@ import { formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./AsrJobsBar.module.css";
+import { tr } from "../i18n.ts";
 
 export interface AsrJobsBarProps {
   locks: readonly RecognitionLock[];
@@ -19,21 +20,21 @@ export interface AsrJobsBarProps {
 }
 
 function progressText(lock: RecognitionLock): string {
-  if (lock.state === "cancelling") return "取り消し中…";
+  if (lock.state === "cancelling") return tr("asrJobsBar.progressText");
   const p = lock.progress;
   if (p.kind === "determinate" && p.total > 0) {
     return `${Math.round((p.done / p.total) * 100)}%`;
   }
-  return "処理中…";
+  return tr("asrJobsBar.progressText2");
 }
 
 /** 前後の文脈に使う区間があるか（16.2 の前・対象・後）。 */
 function contextText(lock: RecognitionLock): string {
   const parts = [
-    lock.window.before.kind === "audio" ? "前" : null,
-    lock.window.after.kind === "audio" ? "後" : null,
+    lock.window.before.kind === "audio" ? tr("asrJobsBar.contextTextParts") : null,
+    lock.window.after.kind === "audio" ? tr("asrJobsBar.contextTextParts2") : null,
   ].filter(Boolean);
-  return parts.length > 0 ? `（${parts.join("・")}の区間を文脈に）` : "";
+  return parts.length > 0 ? tr("asrJobsBar.contextText", { list: parts.join("・") }) : "";
 }
 
 /**
@@ -50,17 +51,15 @@ export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: Asr
   return (
     <div className={styles.wrap}>
       {locks.map((lock) => (
-        <section key={lock.jobId} className={styles.bar} aria-label="再認識の進み具合">
+        <section key={lock.jobId} className={styles.bar} aria-label={tr("asrJobsBar.label")}>
           <p className={styles.text}>
-            再認識中 {formatShort(lock.lockedRange.start, rate)}〜
-            {formatShort(lock.lockedRange.end, rate)}
-            {contextText(lock)} · 発話 {lock.lockedSegmentIds.length} 件 · {progressText(lock)}
+            {tr("asrJobsBar.text", { short: formatShort(lock.lockedRange.start, rate), short2: formatShort(lock.lockedRange.end, rate), contextText: contextText(lock), count: lock.lockedSegmentIds.length, progressText: progressText(lock) })}
           </p>
           <Button
             disabled={lock.state === "cancelling"}
             onClick={() => void onCommand({ type: "CancelJob", jobId: lock.jobId })}
           >
-            取り消す
+            {tr("common.undoThis")}
           </Button>
         </section>
       ))}
@@ -68,30 +67,30 @@ export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: Asr
         <section
           key={candidate.journalId}
           className={`${styles.bar} ${styles.warn}`}
-          aria-label="中断された認識"
+          aria-label={tr("asrJobsBar.label2")}
         >
           <p className={styles.text}>
-            前回中断した認識があります（世代 {candidate.generation}）。復旧すると、認識できていた分を本文に反映します。
+            {tr("asrJobsBar.text2", { generation: candidate.generation })}
           </p>
           <Button
             variant="primary"
             disabled={readOnly}
-            title={readOnly ? "読み取り専用です" : undefined}
+            title={readOnly ? tr("common.isReadOnly") : undefined}
             onClick={() => setPendingRecovery(candidate)}
           >
-            復旧する
+            {tr("asrJobsBar.text3")}
           </Button>
         </section>
       ))}
       {pendingRecovery && (
         <ConfirmDialog
-          title="中断した認識を復旧します"
-          body="保存済みの認識結果を現在のプロジェクト本文へ反映します。復旧中に整合性を確認し、確認が完了するまでは元のジャーナルを保持します。"
+          title={tr("asrJobsBar.title")}
+          body={tr("asrJobsBar.body")}
           details={[
-            { label: "世代", text: String(pendingRecovery.generation) },
-            { label: "復旧範囲", text: "最後に保存された連続区間まで" },
+            { label: tr("asrJobsBar.label3"), text: String(pendingRecovery.generation) },
+            { label: tr("asrJobsBar.label4"), text: tr("asrJobsBar.text4") },
           ]}
-          confirmLabel="復旧を開始"
+          confirmLabel={tr("asrJobsBar.confirmLabel")}
           onCancel={() => setPendingRecovery(null)}
           onConfirm={() => {
             const journalId = pendingRecovery.journalId;

@@ -5,7 +5,9 @@ import type {
   ProjectMetadataView,
   ProjectView,
 } from "@desktop-asr/contract";
+import type { InfoRow } from "./transcriptExport.ts";
 import { formatDateTime, formatDuration } from "./format.ts";
+import { tr } from "../i18n.ts";
 
 /** 1 行の項目の上限（コアの vdoc::MAX_META_LINE と同じ）。 */
 export const META_LINE_MAX = 200;
@@ -20,6 +22,7 @@ export function emptyMetadata(): ProjectMetadataView {
     description: null,
     author: null,
     recordedAt: null,
+    recordedEndAt: null,
     location: null,
     participants: [],
     tags: [],
@@ -35,6 +38,7 @@ export function isMetadataEmpty(m: ProjectMetadataView | undefined | null): bool
     !m.description &&
     !m.author &&
     !m.recordedAt &&
+    !m.recordedEndAt &&
     !m.location &&
     m.participants.length === 0 &&
     m.tags.length === 0 &&
@@ -47,41 +51,42 @@ const chars = (text: string) => [...text].length;
 /** 入力の問題（無ければ null）。コアの検査と同じ規則を先に画面で示す。 */
 export function metadataProblem(m: ProjectMetadataView): string | null {
   const lines: [string, string | null][] = [
-    ["題名", m.title],
-    ["作成者", m.author],
-    ["収録日時", m.recordedAt],
-    ["場所", m.location],
+    [tr("projectMetadata.metadataProblemLines"), m.title],
+    [tr("projectMetadata.metadataProblemLines2"), m.author],
+    [tr("projectMetadata.metadataProblemLines3"), m.recordedAt],
+    [tr("projectMetadata.recordedEnd"), m.recordedEndAt],
+    [tr("common.location"), m.location],
   ];
   for (const [label, value] of lines) {
     if (value && (chars(value) > META_LINE_MAX || /[\r\n]/.test(value))) {
-      return `${label}は改行を含めず ${META_LINE_MAX} 文字以内にしてください。`;
+      return tr("projectMetadata.metadataProblem", { label, metaLineMax: META_LINE_MAX });
     }
   }
   if (m.description && chars(m.description) > META_TEXT_MAX) {
-    return `説明は ${META_TEXT_MAX} 文字以内にしてください。`;
+    return tr("projectMetadata.metadataProblem2", { metaTextMax: META_TEXT_MAX });
   }
   for (const [label, items] of [
-    ["参加者", m.participants],
-    ["タグ", m.tags],
+    [tr("projectMetadata.metadataProblem3"), m.participants],
+    [tr("projectMetadata.metadataProblem4"), m.tags],
   ] as const) {
-    if (items.length > META_ITEMS_MAX) return `${label}は ${META_ITEMS_MAX} 件までです。`;
+    if (items.length > META_ITEMS_MAX) return tr("projectMetadata.metadataProblem5", { label, metaItemsMax: META_ITEMS_MAX });
     if (items.some((i) => chars(i) > META_LINE_MAX)) {
-      return `${label}は 1 件 ${META_LINE_MAX} 文字までです。`;
+      return tr("projectMetadata.metadataProblem6", { label, metaLineMax: META_LINE_MAX });
     }
     const dup = items.find((v, i) => items.indexOf(v) !== i);
-    if (dup !== undefined) return `${label}「${dup}」が 2 回あります。`;
+    if (dup !== undefined) return tr("projectMetadata.metadataProblem7", { label, dup });
   }
   const fields = m.custom.filter((f) => f.key.trim() || f.value.trim());
-  if (fields.length > META_ITEMS_MAX) return `項目は ${META_ITEMS_MAX} 件までです。`;
+  if (fields.length > META_ITEMS_MAX) return tr("projectMetadata.metadataProblem8", { metaItemsMax: META_ITEMS_MAX });
   const seen = new Set<string>();
   for (const field of fields) {
     const key = field.key.trim();
-    if (!key) return "値のある項目には項目名を入れてください。";
-    if (chars(key) > META_LINE_MAX) return `項目名は ${META_LINE_MAX} 文字までです。`;
+    if (!key) return tr("projectMetadata.metadataProblem9");
+    if (chars(key) > META_LINE_MAX) return tr("projectMetadata.metadataProblem10", { metaLineMax: META_LINE_MAX });
     if (chars(field.value) > META_TEXT_MAX) {
-      return `項目「${key}」の値は ${META_TEXT_MAX} 文字以内にしてください。`;
+      return tr("projectMetadata.metadataProblem11", { key, metaTextMax: META_TEXT_MAX });
     }
-    if (seen.has(key)) return `項目名「${key}」が 2 回あります。`;
+    if (seen.has(key)) return tr("projectMetadata.metadataProblem12", { key });
     seen.add(key);
   }
   return null;
@@ -94,7 +99,8 @@ export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
     title: one(m.title),
     description: m.description?.trim() ? m.description.replace(/\s+$/, "") : null,
     author: one(m.author),
-    recordedAt: one(m.recordedAt),
+    recordedAt: normalRecordedAt(one(m.recordedAt)),
+    recordedEndAt: normalRecordedAt(one(m.recordedEndAt)),
     location: one(m.location),
     participants: m.participants.map((p) => p.trim()).filter(Boolean),
     tags: m.tags.map((t) => t.trim()).filter(Boolean),
@@ -104,12 +110,65 @@ export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
   };
 }
 
-/** 収録日時の表示（`YYYY-MM-DDTHH:MM` なら日本の書き方に、それ以外はそのまま）。 */
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** 日時として読める書き方（全角・`/`・「年月日」・1 桁の月日も）を分ける。時刻が無ければ null。 */
+function recordedParts(value: string) {
+  const m =
+    /^\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[T\s]+(\d{1,2})(?:[:時](\d{1,2}))(?:[:分](\d{1,2}))?[分秒]?\s*$/.exec(
+      value.normalize("NFKC"),
+    );
+  if (!m) return null;
+  const [year, month, day, hour, minute, second] = m.slice(1).map((n) => Number(n ?? 0)) as [
+    number, number, number, number, number, number,
+  ];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  if (!real || hour > 23 || minute > 59 || second > 59) return null;
+  return { date: `${year}-${two(month)}-${two(day)}`, hour, minute, second };
+}
+
+/** 日時として読めたら `YYYY-MM-DDTHH:MM:SS` にそろえる。読めなければ、そのまま。 */
+function normalRecordedAt(value: string | null): string | null {
+  const parts = value ? recordedParts(value) : null;
+  if (!parts) return value;
+  return `${parts.date}T${two(parts.hour)}:${two(parts.minute)}:${two(parts.second)}`;
+}
+
+/** 録音を始めた時刻（その日の 0 時からの秒）。日時として読めなければ null。 */
+export function recordedClock(value: string | null | undefined): number | null {
+  const parts = value ? recordedParts(value) : null;
+  return parts && parts.hour * 3600 + parts.minute * 60 + parts.second;
+}
+
+/** この PC の時刻を `YYYY-MM-DDTHH:MM:SS` で書く。 */
+export function localTimestamp(at: Date): string {
+  const date = [at.getFullYear(), two(at.getMonth() + 1), two(at.getDate())].join("-");
+  return `${date}T${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
+}
+
+/** 録音の開始・終了時刻の表示（日時なら日本の書き方に、それ以外はそのまま）。 */
 export function formatRecordedAt(value: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(value);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?/.exec(value);
   if (!m) return value;
   const date = `${m[1]}/${m[2]}/${m[3]}`;
   return m[4] ? `${date} ${m[4]}:${m[5]}` : date;
+}
+
+/** 書き出しの冒頭に付ける文書情報（書いてある項目だけ、画面と同じ名前で）。 */
+export function metadataRows(m: ProjectMetadataView | null | undefined): InfoRow[] {
+  if (!m) return [];
+  return [
+    { label: tr("projectMetadata.metadataProblemLines"), value: m.title ?? "" },
+    { label: tr("projectMetadata.metadataProblemLines3"), value: m.recordedAt ? formatRecordedAt(m.recordedAt) : "" },
+    { label: tr("projectMetadata.recordedEnd"), value: m.recordedEndAt ? formatRecordedAt(m.recordedEndAt) : "" },
+    { label: tr("common.location"), value: m.location ?? "" },
+    { label: tr("projectMetadata.metadataRowsLabel"), value: m.author ?? "" },
+    { label: tr("projectMetadata.metadataProblem3"), value: m.participants.join("、") },
+    { label: tr("projectMetadata.metadataProblem4"), value: m.tags.join("、") },
+    ...m.custom.map((f) => ({ label: f.key, value: f.value })),
+    { label: tr("projectMetadata.metadataRowsLabel2"), value: m.description ?? "" },
+  ].filter((row) => row.value.trim() !== "");
 }
 
 /** 一覧などに出す 1 行の要約（題名以外）。 */
@@ -118,7 +177,7 @@ export function metadataSummary(m: ProjectMetadataView): string {
     m.recordedAt ? formatRecordedAt(m.recordedAt) : null,
     m.location,
     m.author,
-    m.participants.length > 0 ? `参加 ${m.participants.length} 人` : null,
+    m.participants.length > 0 ? tr("projectMetadata.metadataSummary", { count: m.participants.length }) : null,
     ...m.tags.map((t) => `#${t}`),
   ]
     .filter(Boolean)
@@ -162,7 +221,7 @@ export function rememberMetadataKeys(fields: readonly MetadataFieldView[]): stri
   return added.length > 0 ? saveMetadataKeys([...saved, ...added]) : saved;
 }
 
-/** プロジェクト情報のダイアログに出す、変えられない情報。 */
+/** サイドメニューの文書情報に出す、変えられない情報。 */
 export function projectFacts(
   project: ProjectView | null,
   audio: AudioInfo | null | undefined,
@@ -170,22 +229,22 @@ export function projectFacts(
 ): { label: string; value: string }[] {
   if (!project) return [];
   const facts = [
-    { label: "ファイル", value: project.path ?? "まだ保存していません" },
+    { label: tr("common.file"), value: project.path ?? tr("projectMetadata.factsValue") },
     project.info?.createdAt
-      ? { label: "作成日時", value: formatDateTime(project.info.createdAt) }
+      ? { label: tr("projectMetadata.factsLabel"), value: formatDateTime(project.info.createdAt) }
       : null,
     project.info?.updatedAt
-      ? { label: "最終保存", value: formatDateTime(project.info.updatedAt) }
+      ? { label: tr("projectMetadata.factsLabel2"), value: formatDateTime(project.info.updatedAt) }
       : null,
-    project.info?.createdBy ? { label: "作成したアプリ", value: project.info.createdBy } : null,
+    project.info?.createdBy ? { label: tr("projectMetadata.factsLabel3"), value: project.info.createdBy } : null,
     audio
       ? {
-          label: "音声",
+          label: tr("common.audio"),
           value: `${formatDuration(Number(audio.totalSamples), audio.sampleRate)} · ${audio.sampleRate / 1000} kHz · ${audio.channels} ch`,
         }
       : null,
-    { label: "発話", value: `${segmentCount} 件` },
-    { label: "保存履歴", value: `${project.revisions.length} 件` },
+    { label: tr("common.segment"), value: tr("projectMetadata.factsValue2", { segmentCount }) },
+    { label: tr("common.saveHistory"), value: tr("common.countItems", { count: project.revisions.length }) },
   ];
   return facts.filter((f): f is { label: string; value: string } => f !== null);
 }

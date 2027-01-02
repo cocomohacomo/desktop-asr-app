@@ -4,6 +4,7 @@ import type { Backend } from "../backend/index.ts";
 import type { ExportChoice } from "../components/ExportDialog.tsx";
 import { toChangeCsv } from "./changeHistory.ts";
 import { downloadBytes } from "./download.ts";
+import { metadataRows } from "./projectMetadata.ts";
 import {
   EXPORT_FORMATS,
   buildExport,
@@ -14,6 +15,7 @@ import {
 } from "./transcriptExport.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import { tr } from "../i18n.ts";
 
 /** 書き出し先を選ぶ（書き込める Backend のとき）。 */
 export type AskExportPath = (
@@ -51,20 +53,20 @@ export function exportCommands({
       if (!path) return;
       try {
         await backend.writeFile(path, data);
-        session.notify(`${what}を書き出しました: ${path}`);
+        session.notify(tr("exportCommands.writeOutNotify", { what, path }));
       } catch {
-        session.notify("書き出せませんでした", "error");
+        session.notify(tr("exportCommands.writeOutNotify2"), "error");
       }
       return;
     }
     downloadBytes(fileName, data, file.mime);
-    session.notify(`${what}をダウンロードしました: ${fileName}`);
+    session.notify(tr("exportCommands.writeOutNotify3", { what, fileName }));
   };
 
   const exportHistoryCsv = (records: ChangeRecordView[]) => {
-    const title = (session.project?.name ?? "無題").replace(/\.vdoc$/i, "");
+    const title = (session.project?.name ?? tr("common.untitled")).replace(/\.vdoc$/i, "");
     const data = new TextEncoder().encode(toChangeCsv(records));
-    return writeOut("変更履歴", `${title}_変更履歴.csv`, data, {
+    return writeOut(tr("common.changeHistory"), tr("exportCommands.exportHistoryCsvWriteOut", { title }), data, {
       label: "CSV",
       ext: "csv",
       mime: "text/csv",
@@ -72,11 +74,11 @@ export function exportCommands({
   };
 
   /** 文字起こしを形式に直して書き出す。 */
-  const exportTranscript = async ({ format, options }: ExportChoice) => {
+  const exportTranscript = async ({ format, options, info }: ExportChoice) => {
     const doc = await currentDocument();
     if (!doc) return;
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
-    const title = session.project?.name ?? "無題";
+    const title = session.project?.name ?? tr("common.untitled");
     const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
     if (isAudioFormat(format)) {
       // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
@@ -90,6 +92,7 @@ export function exportCommands({
       names: speakerNames(doc),
       rate: doc.audio?.sampleRate ?? 16_000,
       options,
+      info: info ? metadataRows(session.project?.metadata) : [],
       subtitle: getUiPrefs().subtitle,
     });
     await writeOut(meta.label, fileName, data, meta);
@@ -98,7 +101,7 @@ export function exportCommands({
   const copyText = (text: string, copied: string) => {
     void navigator.clipboard?.writeText(text).then(
       () => session.notify(copied),
-      () => session.notify("クリップボードに書けませんでした", "error"),
+      () => session.notify(tr("exportCommands.copyTextNotify"), "error"),
     );
   };
 
@@ -114,7 +117,7 @@ export function exportCommands({
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
       clipboardText(doc.segments, speakerNames(doc), rate, getUiPrefs().copy),
-      `全文をコピーしました（${doc.segments.length} 発話）`,
+      tr("exportCommands.copyAllCopyText", { count: doc.segments.length }),
     );
   };
 
@@ -126,10 +129,30 @@ export function exportCommands({
     const segments = doc.segments.filter((s) => wanted.has(s.id));
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
-      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate),
-      "話者つきでコピーしました",
+      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate, {
+        speakers: true,
+        timestamps: false,
+        blankLine: getUiPrefs().copy.paragraphGap,
+      }),
+      tr("exportCommands.copyWithSpeakersCopyText"),
     );
   };
 
-  return { exportHistoryCsv, exportTranscript, copyAll, copyWithSpeakers };
+  /** 話者名を付けずに、文字だけをコピーする。 */
+  const copySegments = async (segmentIds: readonly string[]) => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const wanted = new Set(segmentIds);
+    const segments = doc.segments.filter((s) => wanted.has(s.id));
+    copyText(
+      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), doc.audio?.sampleRate ?? 16_000, {
+        speakers: false,
+        timestamps: false,
+        blankLine: getUiPrefs().copy.paragraphGap,
+      }),
+      tr("exportCommands.copySegments"),
+    );
+  };
+
+  return { exportHistoryCsv, exportTranscript, copyAll, copyWithSpeakers, copySegments };
 }

@@ -56,10 +56,14 @@
   /* アイコンの大きさの倍率（設定 › 表示）。`--icon-grow` は 16px のアイコンが大きくなる分。 */
   --icon-scale: 1;
   --icon-grow: calc(16px * (var(--icon-scale) - 1));
+  /* クイックメニューで、アイコンの下に名前を出す分の高さ（「小」は名前を出さないので 0）。 */
+  --quick-label-line: 0px;
   --layout-header-height: calc(44px + var(--icon-grow));
-  /* 編集画面のヘッダー（スマホの幅では 2 段）。設定のパネルはこの下に重ねる。 */
-  --layout-editor-header-height: var(--layout-header-height);
-  --layout-status-height: 32px;
+  /* 編集画面のヘッダー。設定のパネルはこの下に重ねる。 */
+  --layout-editor-header-height: calc(var(--layout-header-height) + var(--quick-label-line));
+  --layout-status-height: 28px;
+  /* 編集画面の下の、録音と再生のバー。 */
+  --layout-player-height: calc(44px + var(--icon-grow));
   --layout-left-width: 259px;
   --layout-center-min-width: 640px;
   --layout-right-width: 288px;
@@ -247,6 +251,13 @@ button {
   font: inherit;
 }
 
+/* 狭い窓では、ステータスバーを 2 段にする。 */
+@media (max-width: 960px) {
+  :root {
+    --layout-status-height: 54px;
+  }
+}
+
 /* アイコン（lucide）は、場所ごとの大きさの比を保ったまま拡大する。 */
 svg.lucide {
   flex: none;
@@ -265,10 +276,4 @@ textarea:focus:not(:focus-visible),
 select:focus:not(:focus-visible),
 [tabindex]:focus:not(:focus-visible) {
   outline: none;
-}
-
-@media (max-width: 600px) {
-  :root {
-    --layout-editor-header-height: calc(82px + 2 * var(--icon-grow));
-  }
 }

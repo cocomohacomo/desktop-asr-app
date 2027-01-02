@@ -4,6 +4,7 @@
 //! 設定としてアプリ管理 DB に保存する（空の一覧は全部既定へ戻す）。保存する前に形を確かめる。
 //! 操作どうしの競合は、効く場所（本文・範囲選択・境界など）を知っている UI が確かめる。
 
+use messages::tr;
 use std::path::Path;
 
 use contract::{CommandResult, CoreEvent, KeyBinding, NoticeLevel, RejectCode};
@@ -38,28 +39,28 @@ struct KeyBindingsFile {
 /// 割り当ての形を確かめる（同じ操作が二度・一つの操作に同じキーが二度、は拒否）。
 pub(crate) fn check(bindings: &[KeyBinding]) -> Result<(), String> {
     if bindings.len() > MAX_BINDINGS {
-        return Err(format!("割り当ては {MAX_BINDINGS} 個までです。"));
+        return Err(tr!("appKeyBindings.check", max_bindings = MAX_BINDINGS));
     }
     let mut actions = std::collections::HashSet::new();
     for binding in bindings {
         let action = binding.action.as_str();
         if action.is_empty() || action.chars().count() > MAX_NAME {
-            return Err("操作の名前が正しくありません。".into());
+            return Err(tr!("appKeyBindings.check2").into());
         }
         if !actions.insert(action) {
-            return Err(format!("操作「{action}」が二度あります。"));
+            return Err(tr!("appKeyBindings.check3", action = action));
         }
         if binding.keys.len() > MAX_KEYS {
-            return Err(format!("1 つの操作のキーは {MAX_KEYS} 個までです。"));
+            return Err(tr!("appKeyBindings.check4", max_keys = MAX_KEYS));
         }
         let mut keys = std::collections::HashSet::new();
         for key in &binding.keys {
             let normalized = key.trim().to_lowercase();
             if normalized.is_empty() || key.chars().count() > MAX_NAME {
-                return Err("キーの表記が正しくありません。".into());
+                return Err(tr!("appKeyBindings.check5").into());
             }
             if !keys.insert(normalized) {
-                return Err(format!("「{key}」が「{action}」に二度あります。"));
+                return Err(tr!("appKeyBindings.check6", key = key, action = action));
             }
         }
     }
@@ -112,12 +113,12 @@ impl Core {
         if let Err(e) = write_atomically(Path::new(path), &json) {
             return rejected(
                 RejectCode::FileAccess,
-                format!("ファイルに書き込めません: {e}"),
+                tr!("appKeyBindings.exportKeyBindings", e = e),
             );
         }
-        let message = format!(
-            "キーの割り当てを書き出しました（変更した操作 {} 個）。",
-            file.bindings.len()
+        let message = tr!(
+            "appKeyBindings.exportKeyBindings2",
+            count = file.bindings.len()
         );
         (
             CommandResult::Accepted,
@@ -137,7 +138,7 @@ impl Core {
         if result == CommandResult::Accepted {
             events.push(notice(
                 "keyBindingsImported",
-                format!("キーの割り当てを取り込みました（変更した操作 {count} 個）。"),
+                tr!("appKeyBindings.importKeyBindings", count = count),
             ));
         }
         (result, events)

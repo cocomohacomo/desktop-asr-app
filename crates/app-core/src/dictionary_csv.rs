@@ -8,12 +8,21 @@
 //!
 //! 書き出しは UI が同じ形（見出し付き、別名は「、」区切り、UTF-8 BOM 付き）で作る。
 
+use messages::tr;
 use std::path::Path;
 
 use store::Term;
 
 /// 読み込む CSV の大きさの上限。
 pub const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 大きすぎる CSV を断る文。
+pub(crate) fn too_large() -> String {
+    tr!(
+        "appDictionaryCsv.readPath2",
+        max = MAX_CSV_BYTES / 1024 / 1024
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -52,12 +61,12 @@ fn header_column(name: &str) -> Option<Column> {
 /// ファイルを読んで文字列にする。
 pub fn read_path(path: &Path) -> Result<String, String> {
     let size = std::fs::metadata(path)
-        .map_err(|e| format!("CSV を開けません: {e}"))?
+        .map_err(|e| tr!("appDictionaryCsv.readPath", e = e))?
         .len();
     if size > MAX_CSV_BYTES {
-        return Err("CSV が大きすぎます（16 MB まで）。".into());
+        return Err(too_large());
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("CSV を読めません: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| tr!("appDictionaryCsv.readPath3", e = e))?;
     decode(&bytes)
 }
 
@@ -77,8 +86,7 @@ pub fn decode(bytes: &[u8]) -> Result<String, String> {
                 }
             })
             .collect();
-        String::from_utf16(&units)
-            .map_err(|_| "CSV の文字コードを読めません（UTF-16）。".to_string())
+        String::from_utf16(&units).map_err(|_| tr!("appDictionaryCsv.decode").to_string())
     };
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return utf16(true, rest);
@@ -90,10 +98,7 @@ pub fn decode(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn utf8(bytes: &[u8]) -> Result<String, String> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| {
-        "CSV の文字コードが UTF-8 ではありません。Excel なら「CSV UTF-8（コンマ区切り）」で保存し直してください。"
-            .to_string()
-    })
+    String::from_utf8(bytes.to_vec()).map_err(|_| tr!("appDictionaryCsv.utf8").to_string())
 }
 
 /// CSV の行をセルに分ける（引用符・引用符の中の改行・"" を扱う）。各行の行番号（1 始まり）も返す。
@@ -136,7 +141,7 @@ fn records(text: &str, delimiter: char) -> Result<Vec<(usize, Vec<String>)>, Str
         }
     }
     if quoted {
-        return Err(format!("{row_line} 行目: 引用符（\"）が閉じていません。"));
+        return Err(tr!("appDictionaryCsv.records", row_line = row_line));
     }
     if !cell.is_empty() || !row.is_empty() {
         row.push(cell);
@@ -193,26 +198,27 @@ pub fn parse(text: &str) -> Result<Vec<Term>, String> {
                 Column::Boost => {
                     let boost: f32 = value
                         .parse()
-                        .map_err(|_| format!("{line} 行目: 重み「{value}」が数ではありません。"))?;
+                        .map_err(|_| tr!("appDictionaryCsv.parse", line = line, value = value))?;
                     term.boost = Some(boost);
                 }
             }
         }
         if term.term.is_empty() {
-            return Err(format!("{line} 行目: 用語が空です。"));
+            return Err(tr!("appDictionaryCsv.parse2", line = line));
         }
-        store::check_term(&term).map_err(|e| format!("{line} 行目: {e}"))?;
+        store::check_term(&term).map_err(|e| tr!("appDictionaryCsv.parse3", line = line, e = e))?;
         if let Some(previous) = terms.iter().position(|t| t.term == term.term) {
-            return Err(format!(
-                "{line} 行目: 用語「{}」が {} 件目と重なっています。",
-                term.term,
-                previous + 1
+            return Err(tr!(
+                "appDictionaryCsv.parse4",
+                line = line,
+                term = term.term,
+                previous = previous + 1
             ));
         }
         terms.push(term);
     }
     if terms.is_empty() {
-        return Err("CSV に取り込める語がありません。".into());
+        return Err(tr!("appDictionaryCsv.parse5").into());
     }
     Ok(terms)
 }

@@ -8,7 +8,23 @@
   background: var(--bg-canvas);
 }
 
-/* 本文（v3.0）: サイドペインはなく、ヘッダーとステータスバーのあいだを本文が占める。 */
+/* 文字起こしの列とサイドメニュー（v5.1）。 */
+.workspace {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 左の列: タイムラインと本文。サイドメニューはこの列の横で下まで届く。 */
+.column {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .editor {
   position: relative;
   display: flex;
@@ -19,10 +35,18 @@
   background: var(--bg-panel);
 }
 
-.editor > :last-child {
+/* 本文と、その下の真ん中に浮かせる再生バー。 */
+.text {
+  position: relative;
+  container: editor-text / inline-size;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+}
+
+/* 本文の終わりとキャレットが、浮いた再生バーの下に隠れないようにする。 */
+.text:has(> [data-player]) {
+  --under-player: calc(var(--layout-player-height) + 32px);
 }
 
 .review {
@@ -44,6 +68,18 @@
   cursor: default;
 }
 
+/* 編集する対象。タイムライン編集の間は、対象が変わっていることを目立たせる。 */
+.mode {
+  color: var(--text-secondary);
+}
+
+.timelineMode {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
 .position {
   font-family: var(--type-mono);
   font-size: var(--type-mono-size);
@@ -54,7 +90,7 @@
   flex: 1;
 }
 
-/* 集中モード（Ctrl+Shift+M）: タイムラインと引出線を隠し、本文だけにする。 */
-.focus > [data-focus-hide] {
+/* 集中モード（Ctrl+Shift+M）: タイムライン・引出線・サイドメニューを隠し、本文だけにする。 */
+.focus [data-focus-hide] {
   display: none;
 }

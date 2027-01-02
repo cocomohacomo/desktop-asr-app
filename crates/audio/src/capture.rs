@@ -9,6 +9,7 @@ use crate::{
     InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, MIC_DEFAULT, MeetingInput, MeetingSource,
     loopback_silence_deficit, loopback_target, meeting_targets,
 };
+use messages::tr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -59,9 +60,9 @@ pub fn open_input(id: Option<&str>) -> Result<Box<dyn Source>, AudioError> {
     let Some((mic, output)) = id.and_then(meeting_targets) else {
         return MicSource::open(id).map(|source| Box::new(source) as Box<dyn Source>);
     };
-    let mic = meeting_input("マイク", mic.map(str::to_owned), None);
+    let mic = meeting_input(tr!("audioCapture.openInput"), mic.map(str::to_owned), None);
     let output = meeting_input(
-        "PC の音",
+        tr!("audioCapture.openInput2"),
         output.map(|id| format!("{LOOPBACK_PREFIX}{id}")),
         Some(LOOPBACK_DEFAULT),
     );
@@ -97,16 +98,17 @@ fn loopback_devices(host: &cpal::Host) -> Vec<InputDevice> {
     let default = host.default_output_device();
     let default_id = default.as_ref().and_then(|d| d.id().ok());
     let describe = |device: &cpal::Device| {
-        device
-            .description()
-            .map_or_else(|_| "不明な出力".to_owned(), |d| d.name().to_owned())
+        device.description().map_or_else(
+            |_| tr!("audioCapture.loopbackDevices").to_owned(),
+            |d| d.name().to_owned(),
+        )
     };
     let mut list = Vec::new();
     if let Some(device) = &default {
         let config = device.default_output_config().ok();
         list.push(InputDevice {
             id: LOOPBACK_DEFAULT.to_owned(),
-            name: format!("PC の音（既定の出力: {}）", describe(device)),
+            name: tr!("audioCapture.loopbackDevices2", describe = describe(device)),
             is_default: false,
             channels: config.as_ref().map(cpal::SupportedStreamConfig::channels),
             sample_rate: config
@@ -121,11 +123,11 @@ fn loopback_devices(host: &cpal::Host) -> Vec<InputDevice> {
             let config = device.default_output_config().ok();
             list.push(InputDevice {
                 id: format!("{LOOPBACK_PREFIX}{id}"),
-                name: format!(
-                    "PC の音: {}{}",
-                    describe(&device),
-                    if default_id.as_ref() == Some(&id) {
-                        "（既定）"
+                name: tr!(
+                    "audioCapture.loopbackDevices4",
+                    describe = describe(&device),
+                    value = if default_id.as_ref() == Some(&id) {
+                        tr!("audioCapture.loopbackDevices3")
                     } else {
                         ""
                     }
@@ -148,7 +150,7 @@ fn microphones() -> Result<Vec<InputDevice>, AudioError> {
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let devices = host
         .input_devices()
-        .map_err(|e| AudioError::Device(format!("入力デバイスを列挙できません: {e}")))?;
+        .map_err(|e| AudioError::Device(tr!("audioCapture.microphones", e = e)))?;
     Ok(devices
         .filter_map(|device| {
             let id = device.id().ok()?;
@@ -158,7 +160,7 @@ fn microphones() -> Result<Vec<InputDevice>, AudioError> {
             // ALSA の説明は「Default ALSA Output …」で、出力のように見える。
             #[cfg(target_os = "linux")]
             let name = if host::follows_system_default(&id.to_string()) {
-                format!("OS の既定のマイク（{}）", id.id())
+                tr!("audioCapture.microphones2", id = id.id())
             } else {
                 name
             };
@@ -240,9 +242,7 @@ impl MicSource {
                 WORKERS.active(),
                 WORKERS.orphaned()
             );
-            return Err(AudioError::Device(
-                "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
-            ));
+            return Err(AudioError::Device(tr!("audioCapture.openWith").into()));
         };
         let (ready_tx, ready_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -275,9 +275,7 @@ impl MicSource {
             Ok(worker) => worker,
             Err(e) => {
                 // 起動できなかったクロージャは捨てられ、持っていた予約枠もそこで返る。
-                return Err(AudioError::Device(format!(
-                    "録音スレッドを起動できません: {e}"
-                )));
+                return Err(AudioError::Device(tr!("audioCapture.openWith2", e = e)));
             }
         };
         // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
@@ -290,14 +288,11 @@ impl MicSource {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // open_stream が OS/driver 内で止まっていても、ハンドルを捨てず上限管理下に残す。
                 WORKERS.join_within(worker, CLOSE_TIMEOUT);
-                return Err(AudioError::Device(
-                    "録音デバイスが応答しません。デバイスの接続や、ほかのアプリが使っていないかを確かめてください。"
-                        .into(),
-                ));
+                return Err(AudioError::Device(tr!("audioCapture.openWith3").into()));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = worker.join();
-                return Err(AudioError::Device("録音デバイスを開けません。".into()));
+                return Err(AudioError::Device(tr!("audioCapture.openWith4").into()));
             }
         };
         let loopback = device_id_is_loopback.then(|| LoopbackClock {
@@ -470,7 +465,8 @@ impl MicSource {
 /// Web会議はマイクと PC の音で 2 つ使うので、前の録音の片付けと重なる分を合わせて 4 つまで。
 const MAX_ACTIVE_CAPTURE_WORKERS: usize = 4;
 
-static WORKERS: DeviceWorkers = DeviceWorkers::new("録音", MAX_ACTIVE_CAPTURE_WORKERS);
+static WORKERS: DeviceWorkers =
+    DeviceWorkers::new(|| tr!("audioCapture.workers"), MAX_ACTIVE_CAPTURE_WORKERS);
 
 /// 開いている入力。
 enum Capture {
@@ -517,17 +513,17 @@ impl Watch {
         if let Some((_, opened)) = &self.output
             && self.default_output() != *opened
         {
-            return Some("音の出力先が替わりました".into());
+            return Some(tr!("audioCapture.problem").into());
         }
         if let Some(Capture::Monitor(monitor)) = capture
             && !monitor.alive()
         {
-            return Some("音の出力先を使えなくなりました".into());
+            return Some(tr!("audioCapture.problem2").into());
         }
         self.microphone
             .as_mut()
             .is_some_and(host::DefaultMicrophone::is_computer_sound)
-            .then(|| "マイクが見つかりません".into())
+            .then(|| tr!("audioCapture.problem3").into())
     }
 }
 
@@ -571,18 +567,19 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
         Some(id) => {
             let id = id
                 .parse()
-                .map_err(|e| AudioError::Device(format!("デバイス ID が不正です: {e}")))?;
+                .map_err(|e| AudioError::Device(tr!("audioCapture.openStream", e = e)))?;
             host.device_by_id(&id)
         }
         None => host.default_input_device(),
     }
-    .ok_or_else(|| AudioError::Device("録音デバイスが見つかりません。".into()))?;
-    let name = device
-        .description()
-        .map_or_else(|_| "不明なデバイス".to_owned(), |d| d.name().to_owned());
+    .ok_or_else(|| AudioError::Device(tr!("audioCapture.openStream2").into()))?;
+    let name = device.description().map_or_else(
+        |_| tr!("audioCapture.openStream3").to_owned(),
+        |d| d.name().to_owned(),
+    );
     let supported = device
         .default_input_config()
-        .map_err(|e| AudioError::Device(format!("録音形式を取得できません: {e}")))?;
+        .map_err(|e| AudioError::Device(tr!("audioCapture.openStream4", e = e)))?;
     start_stream(&device, supported, name, shared)
 }
 
@@ -591,9 +588,9 @@ fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, A
     let Some(host) = host::loopback_host() else {
         return Err(AudioError::Device(
             if cfg!(target_os = "linux") {
-                "音声サーバー（PipeWire か PulseAudio）につながりません。"
+                tr!("audioCapture.openLoopback")
             } else {
-                "この PC では PC の音を直接取れません。"
+                tr!("audioCapture.openLoopback2")
             }
             .into(),
         ));
@@ -602,21 +599,21 @@ fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, A
         Some(id) => {
             let id = id
                 .parse()
-                .map_err(|e| AudioError::Device(format!("デバイス ID が不正です: {e}")))?;
+                .map_err(|e| AudioError::Device(tr!("audioCapture.openStream", e = e)))?;
             host.device_by_id(&id)
         }
         None => host.default_output_device(),
     }
-    .ok_or_else(|| AudioError::Device("音を取る出力デバイスが見つかりません。".into()))?;
+    .ok_or_else(|| AudioError::Device(tr!("audioCapture.openLoopback3").into()))?;
     let name = device.description().map_or_else(
-        |_| "PC の音".to_owned(),
-        |d| format!("PC の音（{}）", d.name()),
+        |_| tr!("audioCapture.openInput2").to_owned(),
+        |d| tr!("audioCapture.openLoopback4", d = d.name()),
     );
     #[cfg(target_os = "linux")]
     {
         let id = device
             .id()
-            .map_err(|e| AudioError::Device(format!("出力デバイスを確かめられません: {e}")))?;
+            .map_err(|e| AudioError::Device(tr!("audioCapture.openLoopback5", e = e)))?;
         let opened = crate::pulse::open_monitor(id.id(), shared)?;
         Ok((
             Capture::Monitor(opened.stream),
@@ -630,7 +627,7 @@ fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, A
     {
         let supported = device
             .default_output_config()
-            .map_err(|e| AudioError::Device(format!("出力の形式を取得できません: {e}")))?;
+            .map_err(|e| AudioError::Device(tr!("audioCapture.openLoopback6", e = e)))?;
         start_stream(&device, supported, name, shared)
     }
 }
@@ -648,15 +645,13 @@ impl Writer {
         shared: &Arc<Shared>,
     ) -> Result<(Self, rtrb::Consumer<f32>), AudioError> {
         if rate == 0 || channels == 0 || channels > 32 {
-            return Err(AudioError::Device(
-                "録音デバイスの形式が対応範囲外です。".into(),
-            ));
+            return Err(AudioError::Device(tr!("audioCapture.writerNew").into()));
         }
         let capacity = usize::try_from(rate)
             .ok()
             .and_then(|r| r.checked_mul(usize::from(channels)))
             .and_then(|n| n.checked_mul(RING_SECONDS))
-            .ok_or_else(|| AudioError::Device("録音バッファのサイズが大きすぎます。".into()))?;
+            .ok_or_else(|| AudioError::Device(tr!("audioCapture.writerNew2").into()))?;
         let (producer, consumer) = rtrb::RingBuffer::new(capacity);
         let shared = Arc::clone(shared);
         Ok((Self { producer, shared }, consumer))
@@ -697,11 +692,14 @@ fn start_stream(
         SampleFormat::U32 => build::<u32>(device, &config, writer, shared),
         SampleFormat::F32 => build::<f32>(device, &config, writer, shared),
         SampleFormat::F64 => build::<f64>(device, &config, writer, shared),
-        other => Err(AudioError::Device(format!("未対応の録音形式です: {other}"))),
+        other => Err(AudioError::Device(tr!(
+            "audioCapture.startStream",
+            other = other
+        ))),
     }?;
     stream
         .play()
-        .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))?;
+        .map_err(|e| AudioError::Device(tr!("audioCapture.startStream2", e = e)))?;
     Ok((Capture::Device(stream), consumer, rate, channels, name))
 }
 
@@ -731,14 +729,12 @@ where
                 ) && !error_shared.stopped.load(Ordering::Acquire)
                     && let Ok(mut failure) = error_shared.failure.lock()
                 {
-                    failure.get_or_insert_with(|| {
-                        format!("録音デバイスを使えなくなりました: {error}")
-                    });
+                    failure.get_or_insert_with(|| tr!("audioCapture.build", error = error));
                 }
             },
             None,
         )
-        .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))
+        .map_err(|e| AudioError::Device(tr!("audioCapture.startStream2", e = e)))
 }
 
 #[cfg(test)]

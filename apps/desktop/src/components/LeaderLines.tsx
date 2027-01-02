@@ -1,6 +1,7 @@
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import {
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,9 +12,11 @@ import {
   bandColor,
   leaderPath,
   pxPerSecond,
+  segmentScroll,
   speakerColorIndex,
   timelineY,
 } from "../app/timelineView.ts";
+import { glide } from "../app/glide.ts";
 import { firstNot, isSkipped, ROW_GROUP_ATTR, rowGroupAt } from "../app/rowGroups.ts";
 import type React from "react";
 import { flushSync } from "react-dom";
@@ -25,9 +28,26 @@ export interface LeaderLinesProps {
   zoom: number;
   /** タイムラインのスクロール要素。 */
   timelineRef: RefObject<HTMLDivElement | null>;
+  /** 本文とタイムラインのスクロールを連動させる。再生中はタイムラインだけが再生に合わせて動くので切る。 */
+  linked: boolean;
+  /** 本文のカーソルが移ったら、そのセグメントをタイムラインの中央に置く（タイムライン編集中は置かない）。 */
+  centering: boolean;
   activeSegmentId: string | null;
   selectedSegments: ReadonlySet<string>;
+  apiRef?: RefObject<LeaderLinesApi | null>;
 }
+
+export interface LeaderLinesApi {
+  /** セグメントをタイムラインの中央に置く（検索など、カーソルを移さずに見せるとき）。 */
+  center: (segmentId: string) => void;
+}
+
+/** カーソルを移してからこの間（ミリ秒）の本文のスクロールは、カーソルを見せるためのものとみなす。 */
+const CARET_SCROLL_MS = 1000;
+/** そのスクロールが続いているとみなす間（ミリ秒）。 */
+const CARET_SCROLL_GAP_MS = 200;
+/** 文字を打ってからこの間（ミリ秒）のカーソルの動きは、移したとはみなさない。 */
+const TYPING_MS = 300;
 
 /** 帯の右端からガターまで（タイムラインの中に引く長さ、px）。本文側も同じ長さだけ水平に引く。 */
 const STUB = 7;
@@ -97,13 +117,18 @@ function transcriptBody(gutter: HTMLElement | null): HTMLElement | null {
  * - 各帯から本文の発話の 1 行目へ引出線を引く。キャレットのある発話・選択中は濃く。
  * - 本文とタイムラインのスクロールを連動させる。本文の表示範囲の中央にある発話の引出線が水平になるように
  *   タイムラインを動かす（発話のあいだは割合で補う）。タイムラインを直接スクロールしたときは逆向きに合わせる。
+ * - 本文のカーソルが別の発話へ移ったら、その発話をタイムラインの中央に置く。利用者が本文かタイムラインを
+ *   スクロールするまで、そこに留める（打った文字・カーソルを追うスクロールでは動かさない）。
  */
 export function LeaderLines({
   document,
   zoom,
   timelineRef,
+  linked,
+  centering,
   activeSegmentId,
   selectedSegments,
+  apiRef,
 }: LeaderLinesProps) {
   const gutterRef = useRef<HTMLDivElement>(null);
   const [lines, setLines] = useState<Line[]>([]);
@@ -118,6 +143,8 @@ export function LeaderLines({
   );
 
   const state = useRef({
+    linked,
+    centering,
     segments,
     indexOf,
     rate,
@@ -126,10 +153,12 @@ export function LeaderLines({
     activeSegmentId,
     selectedSegments,
   });
-  state.current = { segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments };
+  state.current = { linked, centering, segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments };
   /** こちらで動かしたスクロール位置（その scroll イベントは連動させない）。 */
   const expected = useRef(new Map<HTMLElement, number>());
   const frame = useRef(0);
+  /** タイムラインの中央に留めている発話。 */
+  const pinned = useRef<string | null>(null);
 
   const api = useMemo(() => {
     const setScroll = (el: HTMLElement, top: number) => {
@@ -139,6 +168,64 @@ export function LeaderLines({
       if (el === timelineRef.current && el.scrollTop !== before) {
         el.dispatchEvent(new Event(TIMELINE_SCROLLED_EVENT));
       }
+    };
+
+    let stopGlide = () => {};
+    /** これより前の本文のスクロールは、カーソルを追うもの。 */
+    let caretScrollUntil = 0;
+    /** 中央に留めていた所から連動へ戻るときのずれ。一度に詰めず、スクロールしながら無くす。 */
+    let slack: number | null = 0;
+    const follow = (el: HTMLElement, top: number) => {
+      slack ??= el.scrollTop - top;
+      slack = Math.abs(slack) < 1 ? 0 : slack * 0.8;
+      setScroll(el, top + slack);
+    };
+
+    const place = (smooth: boolean) => {
+      const { linked, centering, segments, indexOf, rate, pps } = state.current;
+      const tl = timelineRef.current;
+      const segment = segments[indexOf.get(pinned.current ?? "") ?? -1];
+      if (!linked || !centering || !tl || !segment) return false;
+      stopGlide();
+      const top = segmentScroll(segment, rate, pps, tl.clientHeight, tl.scrollHeight);
+      if (Math.abs(top - tl.scrollTop) < 1) return true;
+      if (smooth) stopGlide = glide(tl.scrollTop, top, (at) => setScroll(tl, at));
+      else setScroll(tl, top);
+      return true;
+    };
+    const center = (segmentId: string) => {
+      const { linked, centering } = state.current;
+      if (!linked || !centering) return;
+      pinned.current = segmentId;
+      caretScrollUntil = performance.now() + CARET_SCROLL_MS;
+      place(true);
+    };
+    /** 中央に留めるのをやめ、本文との連動に戻す。 */
+    const release = () => {
+      if (pinned.current === null) return;
+      stopGlide();
+      pinned.current = null;
+      slack = null;
+    };
+    /** カーソルを追う本文のスクロールか。 */
+    const isCaretScroll = () => {
+      const now = performance.now();
+      if (pinned.current === null || now > caretScrollUntil) return false;
+      caretScrollUntil = Math.max(caretScrollUntil, now + CARET_SCROLL_GAP_MS);
+      return true;
+    };
+    /** 利用者が自分でスクロールし始めた。 */
+    const userScrolls = () => {
+      caretScrollUntil = 0;
+    };
+    const caretMoved = () => {
+      caretScrollUntil = performance.now() + CARET_SCROLL_MS;
+    };
+    /** 大きさ・拡大率・文書が変わったとき: 留めている発話があればそれを、無ければ本文を基準に合わせ直す。 */
+    const settle = () => {
+      if (place(false)) return;
+      slack = 0;
+      syncFromText();
     };
 
     /**
@@ -193,7 +280,8 @@ export function LeaderLines({
      * 行と次の行のあいだは、行の先頭の発話どうしの帯の位置を割合で補って滑らかにつなぐ。
      */
     const syncFromText = () => {
-      const { segments, indexOf, rate, pps } = state.current;
+      const { linked, segments, indexOf, rate, pps } = state.current;
+      if (!linked) return;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
@@ -219,12 +307,13 @@ export function LeaderLines({
         const t = span <= 0 ? 0 : Math.min(1, Math.max(0, (anchor - group.line) / span));
         target = ya + (yb - ya) * t;
       }
-      setScroll(tl, target - (anchorY(tl, ratio) - tl.getBoundingClientRect().top - tl.clientTop));
+      follow(tl, target - (anchorY(tl, ratio) - tl.getBoundingClientRect().top - tl.clientTop));
     };
 
     /** タイムラインの中央の高さにある帯から本文の行を中央へ動かす（syncFromText の逆）。 */
     const syncFromTimeline = () => {
-      const { segments, rate, pps } = state.current;
+      const { linked, segments, rate, pps } = state.current;
+      if (!linked) return;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
@@ -252,7 +341,7 @@ export function LeaderLines({
         const ratio = yb <= ya ? 0 : Math.min(1, Math.max(0, (y - ya) / (yb - ya)));
         target = group.line + (b.firstLine - group.line) * ratio;
       }
-      setScroll(body, body.scrollTop + (target - anchor));
+      follow(body, body.scrollTop + (target - anchor));
     };
 
     const draw = () => {
@@ -326,7 +415,19 @@ export function LeaderLines({
       draw();
     };
 
-    return { syncFromText, syncFromTimeline, schedule, drawNow, isEcho };
+    return {
+      syncFromText,
+      syncFromTimeline,
+      schedule,
+      drawNow,
+      isEcho,
+      settle,
+      center,
+      release,
+      isCaretScroll,
+      userScrolls,
+      caretMoved,
+    };
   }, [timelineRef]);
 
   // スクロール・大きさの変化で連動し、線を引き直す。
@@ -336,17 +437,47 @@ export function LeaderLines({
     const body = transcriptBody(gutter);
     if (!tl || !body || !gutter) return;
     const onText = () => {
-      if (!api.isEcho(body)) api.syncFromText();
+      if (!api.isEcho(body) && !api.isCaretScroll()) {
+        api.release();
+        api.syncFromText();
+      }
       api.drawNow();
     };
     const onLine = () => {
-      if (!api.isEcho(tl)) api.syncFromTimeline();
+      if (!api.isEcho(tl)) {
+        api.release();
+        api.syncFromTimeline();
+      }
       api.drawNow();
     };
     body.addEventListener("scroll", onText, { passive: true });
     tl.addEventListener("scroll", onLine, { passive: true });
+    // スクロールバーは、本文の中身ではなく枠そのものを押したことになる。
+    const onPress = (event: Event) => {
+      if (event.target === body) api.userScrolls();
+    };
+    body.addEventListener("wheel", api.userScrolls, { passive: true });
+    body.addEventListener("touchmove", api.userScrolls, { passive: true });
+    body.addEventListener("pointerdown", onPress);
+    let typedAt = -Infinity;
+    const onInput = () => {
+      typedAt = performance.now();
+    };
+    const onSelection = () => {
+      const node = window.getSelection()?.focusNode;
+      if (!node || !body.contains(node)) return;
+      const { activeSegmentId } = state.current;
+      const at = (node instanceof Element ? node : node.parentElement)?.closest("[data-segment]");
+      const typing = performance.now() - typedAt < TYPING_MS;
+      // 検索で別の所を見た後・スクロールした後に、同じ発話の中でカーソルを移した。
+      if (!typing && activeSegmentId && at?.id === `segment-${activeSegmentId}` && pinned.current !== activeSegmentId) {
+        api.center(activeSegmentId);
+      } else api.caretMoved();
+    };
+    body.addEventListener("input", onInput);
+    window.document.addEventListener("selectionchange", onSelection);
     const resize = new ResizeObserver(() => {
-      api.syncFromText();
+      api.settle();
       api.schedule();
     });
     resize.observe(body);
@@ -379,6 +510,11 @@ export function LeaderLines({
     fonts?.addEventListener?.("loadingdone", onFonts);
     return () => {
       body.removeEventListener("scroll", onText);
+      body.removeEventListener("wheel", api.userScrolls);
+      body.removeEventListener("touchmove", api.userScrolls);
+      body.removeEventListener("pointerdown", onPress);
+      body.removeEventListener("input", onInput);
+      window.document.removeEventListener("selectionchange", onSelection);
       tl.removeEventListener("scroll", onLine);
       body.removeEventListener("contentvisibilityautostatechange", onShown);
       resize.disconnect();
@@ -392,11 +528,20 @@ export function LeaderLines({
 
   // 拡大率・本文が変わったら本文を基準に合わせ直す（タイムライン側の拡大の基準位置より優先）。
   useLayoutEffect(() => {
-    api.syncFromText();
+    api.settle();
     api.schedule();
   }, [api, pps, segments]);
 
-  // キャレット・選択の変化は線の濃さだけ。
+  useImperativeHandle(apiRef, () => ({ center: api.center }), [api]);
+  // 再生・タイムライン編集が動かした後は、もう中央に留めない。
+  useEffect(() => {
+    if (!linked || !centering) api.release();
+  }, [api, linked, centering]);
+  useEffect(() => {
+    if (activeSegmentId) api.center(activeSegmentId);
+  }, [api, activeSegmentId]);
+
+  // キャレット・選択の変化は線の濃さも変える。
   useEffect(() => {
     api.schedule();
   }, [api, activeSegmentId, selectedSegments]);

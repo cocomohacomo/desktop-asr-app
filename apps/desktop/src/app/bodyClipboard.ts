@@ -2,6 +2,7 @@ import type { DocumentView, TextSpan } from "@desktop-asr/contract";
 import type { ClipboardEvent } from "react";
 import { BODY_TEXT_TYPE, pastedLines, selectedText } from "./bodyText.ts";
 import { speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
+import { getUiPrefs } from "./uiPrefs.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
 /** 最後に写した文字と、話者名の付かない本文だけの写し。 */
@@ -57,7 +58,11 @@ export function bodyClipboard({
     const rate = document.audio?.sampleRate ?? 16_000;
     const shared = same
       ? plain
-      : toSpeakerText(speakerBlocks(document.segments, names, range), rate);
+      : toSpeakerText(speakerBlocks(document.segments, names, range), rate, {
+          speakers: true,
+          timestamps: false,
+          blankLine: getUiPrefs().copy.paragraphGap,
+        });
     event.clipboardData.setData("text/plain", shared);
     lastCopy = { shared, plain };
     // このアプリの本文へ貼るときは、話者名を本文に混ぜない。

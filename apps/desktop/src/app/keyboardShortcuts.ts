@@ -1,4 +1,7 @@
 import type { KeyBinding } from "@desktop-asr/contract";
+import { BOUNDARY_FINE_MS, CURSOR_FINE_MS, CURSOR_STEP_MS, RATE_STEP, VOLUME_STEP_PERCENT } from "./limits.ts";
+import { getUiPrefs } from "./uiPrefs.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * キーボードショートカット（リリース判定 7 / 16.34.1 / UX-11）。
@@ -40,6 +43,7 @@ export type ShortcutAction =
   | "nextReview"
   | "prevReview"
   | "focusBoundary"
+  | "newChunk"
   | "findInText"
   | "findNext"
   | "findPrev"
@@ -59,6 +63,7 @@ export type ShortcutAction =
   | "volumeDown"
   | "toggleTheme"
   | "focusMode"
+  | "togglePanel"
   | "backToEditor"
   | "saveAs"
   | "openProject"
@@ -68,6 +73,7 @@ export type ShortcutAction =
   | "importBatch"
   | "exportText"
   | "projectInfo"
+  | "renameProject"
   | "openBatch"
   | "openVoiceprints"
   | "openDictionaries"
@@ -86,6 +92,7 @@ export type ShortcutAction =
   | "unassignSpeaker"
   | `assignSpeaker${SpeakerDigit}`
   | "newRecording"
+  | "reserveRecording"
   | "toggleRecording"
   | "pauseRecording"
   | "openMiniWindow"
@@ -103,8 +110,12 @@ export type ShortcutAction =
   | "zoomIn"
   | "zoomOut"
   | "zoomReset"
+  | "toggleTimelineClock"
   | "bodyLarger"
   | "bodySmaller"
+  | "toggleEditMode"
+  | "splitAtPlayback"
+  | TimelineAction
   | BoundaryAction;
 
 /** 話者の割り当て。 */
@@ -117,6 +128,7 @@ export type AppAction =
   | "openProject"
   | "newProject"
   | "newRecording"
+  | "reserveRecording"
   | "importAudio"
   | "importVideo"
   | "importBatch"
@@ -126,9 +138,48 @@ export type AppAction =
   | "openSettings"
   | "toggleTheme";
 
-type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
-/** 境界を選んでいるときだけの操作。 */
+/** タイムライン編集モードで、チャンクや文字の無い所を選んでいるときだけの操作。 */
+export type TimelineAction =
+  | "timelinePrev"
+  | "timelineNext"
+  | "timelinePrevFine"
+  | "timelineNextFine"
+  | "timelinePrevSegment"
+  | "timelineNextSegment"
+  | "timelinePrevChunk"
+  | "timelineNextChunk"
+  | "timelineFirst"
+  | "timelineLast"
+  | "timelineExtendPrev"
+  | "timelineExtendNext"
+  | "timelineExtendPrevFine"
+  | "timelineExtendNextFine"
+  | "timelineExtendPrevSegment"
+  | "timelineExtendNextSegment"
+  | "timelineExtendPrevChunk"
+  | "timelineExtendNextChunk"
+  | "timelineExtendPrevWhole"
+  | "timelineExtendNextWhole"
+  | "timelineExtendFirst"
+  | "timelineExtendLast"
+  | "timelineSegmentStart"
+  | "timelineSegmentEnd"
+  | "timelinePrevPage"
+  | "timelineNextPage"
+  | "timelineExtendSegmentStart"
+  | "timelineExtendSegmentEnd"
+  | "timelineExtendPrevPage"
+  | "timelineExtendNextPage"
+  | "timelinePrevGap"
+  | "timelineNextGap"
+  | "timelineOpen"
+  | "timelineMerge"
+  | "timelineClear"
+  | "timelineJoinPrev";
+
+/** 端をつかんでいるときだけの操作。 */
 export type BoundaryAction =
   | "boundaryEarlier"
   | "boundaryLater"
@@ -140,34 +191,47 @@ export type BoundaryAction =
   | "boundaryNextChunk"
   | "boundaryCommit";
 
-export type ShortcutCategory =
-  | "ファイル"
-  | "編集"
-  | "話者"
-  | "再生・認識"
-  | "検索"
-  | "表示";
+export type ShortcutCategory = "file" | "edit" | "speaker" | "playback" | "search" | "view";
+
+/** 設定とキーの一覧に出す、まとまりの名前。 */
+export const CATEGORY_LABEL: Record<ShortcutCategory, string> = {
+  file: tr("common.file"),
+  edit: tr("common.edit"),
+  speaker: tr("common.speaker"),
+  playback: tr("keyboardShortcuts.categoryPlayback"),
+  search: tr("common.search"),
+  view: tr("common.view"),
+};
 
 /**
  * 操作が効く場所。`app` はどの画面でも、`editor` は編集画面、`text` は本文、`caret` は本文で文字を
- * 選んでいないとき、`range` は選んでいるとき、`boundary` はタイムラインの境界を選んでいるとき。
+ * 選んでいないとき、`range` は選んでいるとき、`timeline` はタイムライン編集モードで区間を選んでいるとき、
+ * `boundary` はその端をつかんでいるとき。
  */
-export type ShortcutWhen = "app" | "editor" | "text" | "caret" | "range" | "boundary";
+export type ShortcutWhen = "app" | "editor" | "text" | "caret" | "range" | "timeline" | "boundary";
 
 export const WHEN_LABEL: Record<ShortcutWhen, string> = {
-  app: "どの画面でも",
-  editor: "編集画面",
-  text: "本文",
-  caret: "本文・範囲なし",
-  range: "本文・範囲選択中",
-  boundary: "境界の調整中",
+  app: tr("keyboardShortcuts.whenLabelApp"),
+  editor: tr("keyboardShortcuts.whenLabelEditor"),
+  text: tr("common.body"),
+  caret: tr("keyboardShortcuts.whenLabelCaret"),
+  range: tr("keyboardShortcuts.whenLabelRange"),
+  timeline: tr("keyboardShortcuts.whenLabelTimeline"),
+  boundary: tr("keyboardShortcuts.whenLabelBoundary"),
 };
 
-/** 2 つの場所の操作が、同時に効くことがあるか。 */
-function overlaps(a: ShortcutWhen, b: ShortcutWhen): boolean {
+/** タイムラインの中だけで効くか（文字を打つ所ではないので、文字だけのキーも割り当てられる）。 */
+const onTimeline = (when: ShortcutWhen) => when === "timeline" || when === "boundary";
+
+/**
+ * `key` を割り当てた 2 つの場所の操作が、同時に効くことがあるか。
+ * カーソルを動かすキー（矢印など）は、タイムラインの中ではその中の操作だけが受ける。
+ */
+function overlaps(a: ShortcutWhen, b: ShortcutWhen, key: string): boolean {
   const wide = (when: ShortcutWhen) => when === "app" || when === "editor";
+  if (onTimeline(a) !== onTimeline(b) && EDIT_KEYS.has(norm(key).split("+").at(-1) ?? "")) return false;
   if (a === b || wide(a) || wide(b)) return true;
-  return a !== "boundary" && b !== "boundary" && (a === "text" || b === "text");
+  return !onTimeline(a) && !onTimeline(b) && (a === "text" || b === "text");
 }
 
 export interface ShortcutDefinition {
@@ -181,425 +245,522 @@ export interface ShortcutDefinition {
 
 const SPEAKER_DIGITS: readonly SpeakerDigit[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
+/** カーソルを動かす量（秒）の表示。 */
+export const CURSOR_STEP = String(CURSOR_STEP_MS / 1000);
+export const CURSOR_FINE = String(CURSOR_FINE_MS / 1000);
+
+/** 「戻る」「進む」の名前。秒数は設定で変わるので、出すたびに作る。 */
+export function seekLabel(action: "seekBack" | "seekForward"): string {
+  const seconds = getUiPrefs().assist.seekSec;
+  return action === "seekBack"
+    ? tr("keyboardShortcuts.seekBackLabel", { seconds })
+    : tr("keyboardShortcuts.seekForwardLabel", { seconds });
+}
+
 export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
-  { action: "save", label: "保存", category: "ファイル", defaults: ["Ctrl+S"] },
+  { action: "save", label: tr("common.save"), category: "file", defaults: ["Ctrl+S"] },
   {
     action: "home",
-    label: "ワークスペース",
-    category: "ファイル",
+    label: tr("keyboardShortcuts.homeLabel"),
+    category: "file",
     defaults: ["Ctrl+O"],
     when: "app",
   },
-  { action: "backToEditor", label: "編集画面に戻る", category: "ファイル", defaults: [], when: "app" },
-  { action: "saveAs", label: "名前を付けて保存", category: "ファイル", defaults: [] },
-  { action: "openProject", label: "プロジェクトを開く", category: "ファイル", defaults: [], when: "app" },
-  { action: "newProject", label: "空のプロジェクトを作る", category: "ファイル", defaults: [], when: "app" },
-  { action: "importAudio", label: "音声ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
-  { action: "importVideo", label: "動画ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
-  { action: "importBatch", label: "複数のファイルを一括で文字起こし", category: "ファイル", defaults: [], when: "app" },
-  { action: "exportText", label: "書き出し（テキスト・字幕・Word・CSV）", category: "ファイル", defaults: [] },
-  { action: "projectInfo", label: "プロジェクト情報（題名・作成者・タグなど）", category: "ファイル", defaults: [] },
+  { action: "backToEditor", label: tr("common.backToEditor"), category: "file", defaults: [], when: "app" },
+  { action: "saveAs", label: tr("common.saveAs"), category: "file", defaults: ["F12"] },
+  { action: "openProject", label: tr("common.openProject"), category: "file", defaults: [], when: "app" },
+  { action: "newProject", label: tr("keyboardShortcuts.newProjectLabel"), category: "file", defaults: [], when: "app" },
+  { action: "importAudio", label: tr("keyboardShortcuts.importAudioLabel"), category: "file", defaults: [], when: "app" },
+  { action: "importVideo", label: tr("keyboardShortcuts.importVideoLabel"), category: "file", defaults: [], when: "app" },
+  { action: "importBatch", label: tr("keyboardShortcuts.importBatchLabel"), category: "file", defaults: [], when: "app" },
+  { action: "exportText", label: tr("keyboardShortcuts.exportTextLabel"), category: "file", defaults: [] },
+  { action: "renameProject", label: tr("keyboardShortcuts.renameProjectLabel"), category: "file", defaults: [] },
+  { action: "projectInfo", label: tr("keyboardShortcuts.projectInfoLabel"), category: "file", defaults: [] },
   {
     action: "breakParagraph",
-    label: "改段落（話者はそのまま。入力は自動で確定）",
-    category: "編集",
+    label: tr("keyboardShortcuts.breakParagraphLabel"),
+    category: "edit",
     defaults: ["Enter"],
     when: "text",
   },
   {
     action: "splitSpeaker",
-    label: "改段落して後ろを別の話者にする（名前欄で Esc なら取り消し）",
-    category: "編集",
+    label: tr("keyboardShortcuts.splitSpeakerLabel"),
+    category: "edit",
     defaults: ["Shift+Enter"],
     when: "caret",
   },
   {
     action: "mergeSelection",
-    label: "選択範囲のチャンクと発話を結合",
-    category: "編集",
+    label: tr("keyboardShortcuts.mergeSelectionLabel"),
+    category: "edit",
     defaults: ["Shift+Enter"],
     when: "range",
   },
-  { action: "mergeSegments", label: "選んだ発話を 1 つに結合（確認あり）", category: "編集", defaults: [] },
-  { action: "undo", label: "元に戻す", category: "編集", defaults: ["Ctrl+Z"] },
+  { action: "mergeSegments", label: tr("keyboardShortcuts.mergeSegmentsLabel"), category: "edit", defaults: [] },
+  { action: "undo", label: tr("common.undo"), category: "edit", defaults: ["Ctrl+Z"] },
   {
     action: "redo",
-    label: "やり直す",
-    category: "編集",
+    label: tr("common.redo"),
+    category: "edit",
     defaults: ["Ctrl+Y", "Ctrl+Shift+Z"],
   },
   {
+    action: "toggleEditMode",
+    label: tr("keyboardShortcuts.toggleEditModeLabel"),
+    category: "edit",
+    defaults: ["F6", "Space+Tab"],
+  },
+  {
     action: "commandMenu",
-    label: "コマンドメニュー（提案・話者・発話の操作・再生）",
-    category: "編集",
+    label: tr("keyboardShortcuts.commandMenuLabel"),
+    category: "edit",
     defaults: ["Ctrl+Space"],
   },
   {
     action: "nextReview",
-    label: "次の要確認箇所",
-    category: "編集",
+    label: tr("common.nextReview"),
+    category: "edit",
     defaults: ["F8"],
   },
   {
     action: "prevReview",
-    label: "前の要確認箇所",
-    category: "編集",
+    label: tr("keyboardShortcuts.prevReviewLabel"),
+    category: "edit",
     defaults: ["Shift+F8"],
   },
   {
     action: "toggleProofread",
-    label: "発話を校正済みにして次の未校正へ（校正済みなら外す）",
-    category: "編集",
+    label: tr("keyboardShortcuts.toggleProofreadLabel"),
+    category: "edit",
     defaults: ["Ctrl+Enter"],
   },
   {
     action: "nextUnproofed",
-    label: "次の未校正の発話",
-    category: "編集",
+    label: tr("keyboardShortcuts.nextUnproofedLabel"),
+    category: "edit",
     defaults: ["Ctrl+F8"],
   },
   {
     action: "prevUnproofed",
-    label: "前の未校正の発話",
-    category: "編集",
+    label: tr("keyboardShortcuts.prevUnproofedLabel"),
+    category: "edit",
     defaults: ["Ctrl+Shift+F8"],
   },
   {
     action: "editNote",
-    label: "見出し・メモを付ける",
-    category: "編集",
-    defaults: ["Alt+N"],
+    label: tr("keyboardShortcuts.editNoteLabel"),
+    category: "edit",
+    defaults: ["Alt+N", "Space+N"],
   },
   {
     action: "copyAll",
-    label: "全文をコピー（内容は設定のコピーと書き出し）",
-    category: "編集",
+    label: tr("keyboardShortcuts.copyAllLabel"),
+    category: "edit",
     defaults: ["Ctrl+Shift+C"],
   },
-  { action: "copyWithSpeakers", label: "段落・選んだ発話を話者つきでコピー", category: "編集", defaults: [] },
-  { action: "applySuggestion", label: "カーソルに近い提案を適用", category: "編集", defaults: [] },
-  { action: "dismissSuggestion", label: "カーソルに近い提案を却下", category: "編集", defaults: [] },
-  { action: "changeHistory", label: "この発話の変更履歴", category: "編集", defaults: [] },
-  { action: "changeHistoryAll", label: "変更履歴（全体）", category: "編集", defaults: [] },
+  { action: "copyWithSpeakers", label: tr("keyboardShortcuts.copyWithSpeakersLabel"), category: "edit", defaults: [] },
+  { action: "applySuggestion", label: tr("keyboardShortcuts.applySuggestionLabel"), category: "edit", defaults: [] },
+  { action: "dismissSuggestion", label: tr("keyboardShortcuts.dismissSuggestionLabel"), category: "edit", defaults: [] },
+  { action: "changeHistory", label: tr("keyboardShortcuts.changeHistoryLabel"), category: "edit", defaults: [] },
+  { action: "changeHistoryAll", label: tr("keyboardShortcuts.changeHistoryAllLabel"), category: "edit", defaults: [] },
   {
     action: "renameSpeaker",
-    label: "段落の話者名を直す（名前欄）",
-    category: "話者",
+    label: tr("keyboardShortcuts.renameSpeakerLabel"),
+    category: "speaker",
     defaults: ["F2"],
   },
   ...SPEAKER_DIGITS.map(
     (n): ShortcutDefinition => ({
       action: `assignSpeaker${n}`,
-      label: `${n} 番目の話者を割り当て`,
-      category: "話者",
-      defaults: [`Alt+${n}`],
+      label: tr("keyboardShortcuts.shortcutActionsLabel", { n }),
+      category: "speaker",
+      defaults: [`Alt+${n}`, `Space+${n}`],
     }),
   ),
-  { action: "unassignSpeaker", label: "話者を未割当にする", category: "話者", defaults: ["Alt+0"] },
-  { action: "manageSpeakers", label: "話者の管理（結合・改名・削除）", category: "話者", defaults: [] },
-  { action: "toggleSpeakerNames", label: "本文の話者名を出す / 隠す", category: "話者", defaults: [] },
-  { action: "enrollVoiceprint", label: "この発話で声紋を登録", category: "話者", defaults: [] },
-  { action: "openVoiceprints", label: "話者と声紋のライブラリ", category: "話者", defaults: [], when: "app" },
+  { action: "unassignSpeaker", label: tr("keyboardShortcuts.unassignSpeakerLabel"), category: "speaker", defaults: ["Alt+0", "Space+0"] },
+  { action: "manageSpeakers", label: tr("keyboardShortcuts.manageSpeakersLabel"), category: "speaker", defaults: [] },
+  { action: "toggleSpeakerNames", label: tr("keyboardShortcuts.toggleSpeakerNamesLabel"), category: "speaker", defaults: [] },
+  { action: "enrollVoiceprint", label: tr("keyboardShortcuts.enrollVoiceprintLabel"), category: "speaker", defaults: [] },
+  { action: "openVoiceprints", label: tr("keyboardShortcuts.openVoiceprintsLabel"), category: "speaker", defaults: [], when: "app" },
   {
     action: "loopFromCaret",
-    label: "カーソル位置の音から発話をくり返し再生 / 停止",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.loopFromCaretLabel"),
+    category: "playback",
     defaults: ["Space"],
   },
   {
     action: "playFromCaret",
-    label: "カーソル位置の音から続けて再生（くり返さない）/ 停止",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.playFromCaretLabel"),
+    category: "playback",
     defaults: ["Space+Enter"],
   },
   {
     action: "togglePlayback",
-    label: "止めた所から再開 / 一時停止（再開は少し戻す）",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.togglePlaybackLabel"),
+    category: "playback",
     defaults: ["Space+P", "Alt+P"],
   },
   {
     action: "cyclePlaybackMode",
-    label: "ループを切り替え（なし → 発話 → A-B）",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.cyclePlaybackModeLabel"),
+    category: "playback",
     defaults: ["Space+L", "Alt+L"],
   },
   {
     action: "seekBack",
-    label: "3 秒戻る",
-    category: "再生・認識",
+    get label() {
+      return seekLabel("seekBack");
+    },
+    category: "playback",
     defaults: ["Space+←", "Ctrl+["],
   },
   {
     action: "seekForward",
-    label: "3 秒進む",
-    category: "再生・認識",
+    get label() {
+      return seekLabel("seekForward");
+    },
+    category: "playback",
     defaults: ["Space+→", "Ctrl+]"],
   },
   {
     action: "setLoopA",
-    label: "A-B ループの A を今の位置に置く",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.setLoopALabel"),
+    category: "playback",
     defaults: ["Space+[", "Alt+["],
   },
   {
     action: "setLoopB",
-    label: "A-B ループの B を今の位置に置く",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.setLoopBLabel"),
+    category: "playback",
     defaults: ["Space+]", "Alt+]"],
   },
   {
     action: "prevSegmentPlay",
-    label: "前の発話へ移って再生",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.prevSegmentPlayLabel"),
+    category: "playback",
     defaults: ["Alt+↑"],
   },
   {
     action: "nextSegmentPlay",
-    label: "次の発話へ移って再生",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.nextSegmentPlayLabel"),
+    category: "playback",
     defaults: ["Alt+↓"],
   },
   {
     action: "chunkStartEarlier",
-    label: "チャンクの開始を前へ動かして再認識",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.chunkStartEarlierLabel"),
+    category: "playback",
     defaults: ["Shift+Space+↑"],
   },
   {
     action: "chunkStartLater",
-    label: "チャンクの開始を後ろへ動かして再認識",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.chunkStartLaterLabel"),
+    category: "playback",
     defaults: ["Shift+Space+↓"],
   },
   {
     action: "chunkEndEarlier",
-    label: "チャンクの終了を前へ動かして再認識",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.chunkEndEarlierLabel"),
+    category: "playback",
     defaults: ["Space+↑"],
   },
   {
     action: "chunkEndLater",
-    label: "チャンクの終了を後ろへ動かして再認識",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.chunkEndLaterLabel"),
+    category: "playback",
     defaults: ["Space+↓"],
   },
   {
     action: "slowPlayback",
-    label: "聞き直しの速さに切り替え / 1.0× に戻す",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.slowPlaybackLabel"),
+    category: "playback",
     defaults: ["Space+/", "Ctrl+Shift+Space"],
   },
   {
     action: "slower",
-    label: "再生を 0.1 倍遅くする",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.slowerLabel", { step: RATE_STEP }),
+    category: "playback",
     defaults: ["Space+,"],
   },
   {
     action: "faster",
-    label: "再生を 0.1 倍速くする",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.fasterLabel", { step: RATE_STEP }),
+    category: "playback",
     defaults: ["Space+."],
   },
   {
     action: "volumeUp",
-    label: "音量を 5% 上げる",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.volumeUpLabel", { step: VOLUME_STEP_PERCENT }),
+    category: "playback",
     defaults: ["Space+PageUp"],
   },
   {
     action: "volumeDown",
-    label: "音量を 5% 下げる",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.volumeDownLabel", { step: VOLUME_STEP_PERCENT }),
+    category: "playback",
     defaults: ["Space+PageDown"],
   },
   {
     action: "focusBoundary",
-    label: "境界を調整（近くのチャンク境界を選ぶ）",
-    category: "再生・認識",
-    defaults: ["Alt+B"],
+    label: tr("keyboardShortcuts.focusBoundaryLabel"),
+    category: "playback",
+    defaults: ["Alt+B", "Space+B"],
+  },
+  {
+    action: "newChunk",
+    label: tr("keyboardShortcuts.newChunkLabel"),
+    category: "playback",
+    defaults: ["Alt+C", "Space+C"],
   },
   {
     action: "recognizeAsChunk",
-    label: "選択範囲を1つのチャンクに切り出して再認識",
-    category: "再生・認識",
-    defaults: ["Alt+R"],
+    label: tr("keyboardShortcuts.recognizeAsChunkLabel"),
+    category: "playback",
+    defaults: ["Alt+R", "Space+R"],
+  },
+  {
+    action: "splitAtPlayback",
+    label: tr("keyboardShortcuts.splitAtPlaybackLabel"),
+    category: "playback",
+    defaults: ["Space+S"],
   },
   {
     action: "reRecognizeSelection",
-    label: "選んだ文字を再認識（複数のチャンクなら丸ごと1つに結合）",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.reRecognizeSelectionLabel"),
+    category: "playback",
     defaults: [],
   },
   {
     action: "startRecognition",
-    label: "文字起こし開始",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.startRecognitionLabel"),
+    category: "playback",
     defaults: ["Ctrl+Shift+R"],
   },
-  { action: "stopRecognition", label: "文字起こしを停止", category: "再生・認識", defaults: [] },
-  { action: "reRecognizeSegments", label: "この発話（選んだ発話）を再認識", category: "再生・認識", defaults: [] },
+  { action: "stopRecognition", label: tr("keyboardShortcuts.stopRecognitionLabel"), category: "playback", defaults: [] },
+  { action: "reRecognizeSegments", label: tr("keyboardShortcuts.reRecognizeSegmentsLabel"), category: "playback", defaults: [] },
   {
     action: "reRecognizeChunks",
-    label: "区間ごと再認識（前後の区間を文脈に）",
-    category: "再生・認識",
+    label: tr("keyboardShortcuts.reRecognizeChunksLabel"),
+    category: "playback",
     defaults: [],
   },
-  { action: "trimBefore", label: "カーソルより前の音声を切り取る", category: "再生・認識", defaults: [] },
-  { action: "trimAfter", label: "カーソルより後ろの音声を切り取る", category: "再生・認識", defaults: [] },
-  { action: "cancelTrim", label: "音声の切り取りをやめる", category: "再生・認識", defaults: [] },
-  { action: "cancelReRecognition", label: "再認識を取り消す", category: "再生・認識", defaults: [] },
-  { action: "newRecording", label: "新しい文書で録音を始める", category: "再生・認識", defaults: [], when: "app" },
-  { action: "toggleRecording", label: "録音を始める / 止める", category: "再生・認識", defaults: [] },
-  { action: "pauseRecording", label: "録音を一時停止 / 再開", category: "再生・認識", defaults: [] },
-  { action: "openMiniWindow", label: "録音のミニウィンドウを開く", category: "再生・認識", defaults: [] },
-  { action: "stopPlayback", label: "再生を停止（位置を戻す）", category: "再生・認識", defaults: [] },
-  { action: "loopOff", label: "ループなしにする", category: "再生・認識", defaults: [] },
-  { action: "loopSegment", label: "発話ループにする", category: "再生・認識", defaults: [] },
-  { action: "loopRange", label: "A-B ループにする", category: "再生・認識", defaults: [] },
-  { action: "clearLoopPoints", label: "A・B を消す", category: "再生・認識", defaults: [] },
+  { action: "trimBefore", label: tr("keyboardShortcuts.trimBeforeLabel"), category: "playback", defaults: [] },
+  { action: "trimAfter", label: tr("keyboardShortcuts.trimAfterLabel"), category: "playback", defaults: [] },
+  { action: "cancelTrim", label: tr("keyboardShortcuts.cancelTrimLabel"), category: "playback", defaults: [] },
+  { action: "cancelReRecognition", label: tr("keyboardShortcuts.cancelReRecognitionLabel"), category: "playback", defaults: [] },
+  { action: "newRecording", label: tr("keyboardShortcuts.newRecordingLabel"), category: "playback", defaults: [], when: "app" },
+  { action: "reserveRecording", label: tr("common.reserveRecording"), category: "playback", defaults: [], when: "app" },
+  { action: "toggleRecording", label: tr("keyboardShortcuts.toggleRecordingLabel"), category: "playback", defaults: [] },
+  { action: "pauseRecording", label: tr("keyboardShortcuts.pauseRecordingLabel"), category: "playback", defaults: [] },
+  { action: "openMiniWindow", label: tr("keyboardShortcuts.openMiniWindowLabel"), category: "playback", defaults: [] },
+  { action: "stopPlayback", label: tr("keyboardShortcuts.stopPlaybackLabel"), category: "playback", defaults: [] },
+  { action: "loopOff", label: tr("keyboardShortcuts.loopOffLabel"), category: "playback", defaults: [] },
+  { action: "loopSegment", label: tr("keyboardShortcuts.loopSegmentLabel"), category: "playback", defaults: [] },
+  { action: "loopRange", label: tr("keyboardShortcuts.loopRangeLabel"), category: "playback", defaults: [] },
+  { action: "clearLoopPoints", label: tr("keyboardShortcuts.clearLoopPointsLabel"), category: "playback", defaults: [] },
   ...(
     [
-      ["boundaryEarlier", "境界を前へ動かす", ["↑"]],
-      ["boundaryLater", "境界を後ろへ動かす", ["↓"]],
-      ["boundaryEarlierFine", "境界を 10 ms 前へ動かす", ["Shift+↑"]],
-      ["boundaryLaterFine", "境界を 10 ms 後ろへ動かす", ["Shift+↓"]],
-      ["boundaryPrev", "前の境界へ", ["←", "Shift+Tab"]],
-      ["boundaryNext", "次の境界へ", ["→", "Tab"]],
-      ["boundaryPrevChunk", "前のチャンク境界へ", ["Shift+←"]],
-      ["boundaryNextChunk", "次のチャンク境界へ", ["Shift+→"]],
-      ["boundaryCommit", "境界を確定して前後を再認識", ["Enter"]],
+      ["timelinePrev", tr("keyboardShortcuts.timelinePrevLabel", { s: CURSOR_STEP }), ["↑"]],
+      ["timelineNext", tr("keyboardShortcuts.timelineNextLabel", { s: CURSOR_STEP }), ["↓"]],
+      ["timelinePrevFine", tr("keyboardShortcuts.timelinePrevFineLabel", { s: CURSOR_FINE }), ["Ctrl+↑"]],
+      ["timelineNextFine", tr("keyboardShortcuts.timelineNextFineLabel", { s: CURSOR_FINE }), ["Ctrl+↓"]],
+      ["timelinePrevSegment", tr("keyboardShortcuts.timelinePrevSegmentLabel"), ["Alt+↑"]],
+      ["timelineNextSegment", tr("keyboardShortcuts.timelineNextSegmentLabel"), ["Alt+↓"]],
+      ["timelinePrevChunk", tr("keyboardShortcuts.timelinePrevChunkLabel"), ["←"]],
+      ["timelineNextChunk", tr("keyboardShortcuts.timelineNextChunkLabel"), ["→"]],
+      ["timelineFirst", tr("keyboardShortcuts.timelineFirstLabel"), ["Ctrl+Home"]],
+      ["timelineLast", tr("keyboardShortcuts.timelineLastLabel"), ["Ctrl+End"]],
+      ["timelineExtendPrev", tr("keyboardShortcuts.timelineExtendPrevLabel", { s: CURSOR_STEP }), ["Shift+↑"]],
+      ["timelineExtendNext", tr("keyboardShortcuts.timelineExtendNextLabel", { s: CURSOR_STEP }), ["Shift+↓"]],
+      ["timelineExtendPrevFine", tr("keyboardShortcuts.timelineExtendPrevFineLabel", { s: CURSOR_FINE }), ["Ctrl+Shift+↑"]],
+      ["timelineExtendNextFine", tr("keyboardShortcuts.timelineExtendNextFineLabel", { s: CURSOR_FINE }), ["Ctrl+Shift+↓"]],
+      ["timelineExtendPrevSegment", tr("keyboardShortcuts.timelineExtendPrevSegmentLabel"), ["Alt+Shift+↑"]],
+      ["timelineExtendNextSegment", tr("keyboardShortcuts.timelineExtendNextSegmentLabel"), ["Alt+Shift+↓"]],
+      ["timelineExtendPrevChunk", tr("keyboardShortcuts.timelineExtendPrevChunkLabel"), ["Shift+←"]],
+      ["timelineExtendNextChunk", tr("keyboardShortcuts.timelineExtendNextChunkLabel"), ["Shift+→"]],
+      ["timelineExtendPrevWhole", tr("keyboardShortcuts.timelineExtendPrevWholeLabel"), ["Ctrl+Shift+←"]],
+      ["timelineExtendNextWhole", tr("keyboardShortcuts.timelineExtendNextWholeLabel"), ["Ctrl+Shift+→"]],
+      ["timelineExtendFirst", tr("keyboardShortcuts.timelineExtendFirstLabel"), ["Ctrl+Shift+Home"]],
+      ["timelineExtendLast", tr("keyboardShortcuts.timelineExtendLastLabel"), ["Ctrl+Shift+End"]],
+      ["timelineSegmentStart", tr("keyboardShortcuts.timelineSegmentStartLabel"), ["Home"]],
+      ["timelineSegmentEnd", tr("keyboardShortcuts.timelineSegmentEndLabel"), ["End"]],
+      ["timelinePrevPage", tr("keyboardShortcuts.timelinePrevPageLabel"), ["PageUp"]],
+      ["timelineNextPage", tr("keyboardShortcuts.timelineNextPageLabel"), ["PageDown"]],
+      ["timelineExtendSegmentStart", tr("keyboardShortcuts.timelineExtendSegmentStartLabel"), ["Shift+Home"]],
+      ["timelineExtendSegmentEnd", tr("keyboardShortcuts.timelineExtendSegmentEndLabel"), ["Shift+End"]],
+      ["timelineExtendPrevPage", tr("keyboardShortcuts.timelineExtendPrevPageLabel"), ["Shift+PageUp"]],
+      ["timelineExtendNextPage", tr("keyboardShortcuts.timelineExtendNextPageLabel"), ["Shift+PageDown"]],
+      ["timelinePrevGap", tr("keyboardShortcuts.timelinePrevGapLabel"), ["Shift+Tab"]],
+      ["timelineNextGap", tr("keyboardShortcuts.timelineNextGapLabel"), ["Tab"]],
+      ["timelineOpen", tr("keyboardShortcuts.timelineOpenLabel"), ["Enter"]],
+      ["timelineMerge", tr("keyboardShortcuts.timelineMergeLabel"), ["Shift+Enter"]],
+      ["timelineClear", tr("keyboardShortcuts.timelineClearLabel"), ["Delete"]],
+      ["timelineJoinPrev", tr("keyboardShortcuts.timelineJoinPrevLabel"), ["Backspace"]],
     ] as const
   ).map(
     ([action, label, defaults]): ShortcutDefinition => ({
       action,
       label,
-      category: "再生・認識",
+      category: "playback",
+      defaults,
+      when: "timeline",
+    }),
+  ),
+  ...(
+    [
+      ["boundaryEarlier", tr("keyboardShortcuts.boundaryEarlierShortcutActions"), ["↑"]],
+      ["boundaryLater", tr("keyboardShortcuts.boundaryLaterShortcutActions"), ["↓"]],
+      ["boundaryEarlierFine", tr("keyboardShortcuts.boundaryEarlierFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Ctrl+↑", "Shift+↑"]],
+      ["boundaryLaterFine", tr("keyboardShortcuts.boundaryLaterFineShortcutActions", { ms: BOUNDARY_FINE_MS }), ["Ctrl+↓", "Shift+↓"]],
+      ["boundaryPrev", tr("keyboardShortcuts.boundaryPrevShortcutActions"), ["Shift+Tab"]],
+      ["boundaryNext", tr("keyboardShortcuts.boundaryNextShortcutActions"), ["Tab"]],
+      ["boundaryPrevChunk", tr("keyboardShortcuts.boundaryPrevChunkShortcutActions"), ["Shift+←"]],
+      ["boundaryNextChunk", tr("keyboardShortcuts.boundaryNextChunkShortcutActions"), ["Shift+→"]],
+      ["boundaryCommit", tr("keyboardShortcuts.boundaryCommitShortcutActions"), ["Enter"]],
+    ] as const
+  ).map(
+    ([action, label, defaults]): ShortcutDefinition => ({
+      action,
+      label,
+      category: "playback",
       defaults,
       when: "boundary",
     }),
   ),
   {
     action: "findInText",
-    label: "本文内を検索",
-    category: "検索",
+    label: tr("common.findInText"),
+    category: "search",
     defaults: ["Ctrl+F"],
   },
   {
     action: "replaceInText",
-    label: "本文内を置換",
-    category: "検索",
+    label: tr("keyboardShortcuts.replaceInTextLabel"),
+    category: "search",
     defaults: ["Ctrl+H"],
   },
-  { action: "findNext", label: "次を検索", category: "検索", defaults: ["F3"] },
+  { action: "findNext", label: tr("keyboardShortcuts.findNextLabel"), category: "search", defaults: ["F3"] },
   {
     action: "findPrev",
-    label: "前を検索",
-    category: "検索",
+    label: tr("keyboardShortcuts.findPrevLabel"),
+    category: "search",
     defaults: ["Shift+F3"],
   },
   {
     action: "searchHistory",
-    label: "検索の一致を一覧",
-    category: "検索",
+    label: tr("keyboardShortcuts.searchHistoryLabel"),
+    category: "search",
     defaults: ["Ctrl+Shift+F"],
   },
-  { action: "replaceOne", label: "いまの一致を置換して次へ", category: "検索", defaults: [] },
-  { action: "replaceAll", label: "すべて置換", category: "検索", defaults: [] },
+  { action: "replaceOne", label: tr("keyboardShortcuts.replaceOneLabel"), category: "search", defaults: [] },
+  { action: "replaceAll", label: tr("keyboardShortcuts.replaceAllLabel"), category: "search", defaults: [] },
   {
     action: "openSettings",
-    label: "設定",
-    category: "表示",
+    label: tr("common.settings"),
+    category: "view",
     defaults: ["Ctrl+,"],
     when: "app",
   },
   {
     action: "shortcutList",
-    label: "ショートカット一覧",
-    category: "表示",
-    defaults: ["Ctrl+/"],
+    label: tr("keyboardShortcuts.shortcutListLabel"),
+    category: "view",
+    defaults: ["Ctrl+/", "F1"],
   },
   {
     action: "toggleTheme",
-    label: "ライト / ダークを切り替え",
-    category: "表示",
+    label: tr("keyboardShortcuts.toggleThemeLabel"),
+    category: "view",
     defaults: ["Ctrl+Shift+L"],
     when: "app",
   },
   {
     action: "focusMode",
-    label: "集中モード（本文だけにする）",
-    category: "表示",
-    defaults: ["Ctrl+Shift+M"],
+    label: tr("keyboardShortcuts.focusModeLabel"),
+    category: "view",
+    defaults: ["Ctrl+Shift+M", "F11"],
+  },
+  {
+    action: "togglePanel",
+    label: tr("keyboardShortcuts.togglePanelLabel"),
+    category: "view",
+    defaults: ["Ctrl+B"],
   },
   {
     action: "zoomIn",
-    label: "タイムラインを拡大",
-    category: "表示",
+    label: tr("keyboardShortcuts.zoomInLabel"),
+    category: "view",
     defaults: ["Ctrl+=", "Ctrl+;", "Ctrl++", "Ctrl+Shift++"],
   },
-  { action: "zoomOut", label: "タイムラインを縮小", category: "表示", defaults: ["Ctrl+-"] },
-  { action: "zoomReset", label: "タイムラインの拡大率を元に戻す", category: "表示", defaults: ["Ctrl+0"] },
-  { action: "bodyLarger", label: "本文の文字を大きくする", category: "表示", defaults: [] },
-  { action: "bodySmaller", label: "本文の文字を小さくする", category: "表示", defaults: [] },
-  { action: "openDictionaries", label: "辞書のライブラリ", category: "表示", defaults: [], when: "app" },
-  { action: "openBatch", label: "一括処理の画面", category: "表示", defaults: [], when: "app" },
+  { action: "zoomOut", label: tr("keyboardShortcuts.zoomOutLabel"), category: "view", defaults: ["Ctrl+-"] },
+  { action: "zoomReset", label: tr("keyboardShortcuts.zoomResetLabel"), category: "view", defaults: ["Ctrl+0"] },
+  { action: "toggleTimelineClock", label: tr("keyboardShortcuts.toggleTimelineClockLabel"), category: "view", defaults: [] },
+  { action: "bodyLarger", label: tr("keyboardShortcuts.bodyLargerLabel"), category: "view", defaults: [] },
+  { action: "bodySmaller", label: tr("keyboardShortcuts.bodySmallerLabel"), category: "view", defaults: [] },
+  { action: "openDictionaries", label: tr("keyboardShortcuts.openDictionariesLabel"), category: "view", defaults: [], when: "app" },
+  { action: "openBatch", label: tr("keyboardShortcuts.openBatchLabel"), category: "view", defaults: [], when: "app" },
 ];
 
 /** 変更できないキー（文字の入力・カーソルの移動・OS 標準の操作）。 */
 export const FIXED_SHORTCUTS: readonly {
   keys: string;
   label: string;
+  /** 何が起きるか・いつ使えるか。 */
+  note: string;
   category: ShortcutCategory;
 }[] = [
-  { keys: "↑↓←→ / Home / End / PageUp / PageDown", label: "カーソルの移動（Ctrl で語・文書の端、Shift で選択）", category: "編集" },
-  { keys: "Ctrl+C / Ctrl+X / Ctrl+V", label: "コピー / 切り取り / 貼り付け", category: "編集" },
-  { keys: "Ctrl+A（本文）", label: "本文の全文を選択", category: "編集" },
-  { keys: "Shift+Space（本文）", label: "空白を入力する", category: "編集" },
+  { keys: "↑↓←→ / Home / End / PageUp / PageDown", label: tr("keyboardShortcuts.fixedShortcutsLabel"), note: tr("shortcutNotes.fixedMove"), category: "edit" },
+  { keys: "Ctrl+C / Ctrl+X / Ctrl+V", label: tr("keyboardShortcuts.fixedShortcutsLabel2"), note: tr("shortcutNotes.fixedClipboard"), category: "edit" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys"), label: tr("keyboardShortcuts.fixedShortcutsLabel3"), note: tr("shortcutNotes.fixedSelectAll"), category: "edit" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys2"), label: tr("keyboardShortcuts.fixedShortcutsLabel4"), note: tr("shortcutNotes.fixedBlank"), category: "edit" },
   {
-    keys: "Backspace（段落の先頭）/ Delete（末尾）",
-    label: "前後の段落とつなげる（話者は前側）",
-    category: "編集",
+    keys: tr("keyboardShortcuts.fixedShortcutsKeys3"),
+    label: tr("keyboardShortcuts.fixedShortcutsLabel5"),
+    note: tr("shortcutNotes.fixedJoin"),
+    category: "edit",
   },
   {
     keys: "Esc",
-    label: "発話をまたぐ選択を解除 / 境界の調整を取消 / メニュー・検索バーを閉じる（入力は消えない）",
-    category: "編集",
+    label: tr("keyboardShortcuts.fixedShortcutsLabel6"),
+    note: tr("shortcutNotes.fixedEscape"),
+    category: "edit",
   },
   {
-    keys: "↑↓ / Enter / Tab / Esc（名前欄）",
-    label: "候補を選ぶ / 確定 / 候補で補って確定 / 取消",
-    category: "話者",
+    keys: tr("keyboardShortcuts.fixedShortcutsKeys4"),
+    label: tr("keyboardShortcuts.fixedShortcutsLabel7"),
+    note: tr("shortcutNotes.fixedName"),
+    category: "speaker",
   },
   {
-    keys: "Enter / Shift+Enter / Ctrl+Enter（検索バー）",
-    label: "次の一致（置換欄では置換）/ 前の一致 / すべて置換",
-    category: "検索",
+    keys: tr("keyboardShortcuts.fixedShortcutsKeys5"),
+    label: tr("keyboardShortcuts.fixedShortcutsLabel8"),
+    note: tr("shortcutNotes.fixedFind"),
+    category: "search",
   },
-  { keys: "Tab", label: "フォーカス移動", category: "表示" },
-  { keys: "Ctrl+ホイール", label: "タイムラインの拡大 / 縮小", category: "表示" },
+  { keys: "Tab", label: tr("keyboardShortcuts.fixedShortcutsLabel9"), note: tr("shortcutNotes.fixedTab"), category: "view" },
+  { keys: tr("keyboardShortcuts.fixedShortcutsKeys6"), label: tr("keyboardShortcuts.fixedShortcutsLabel10"), note: tr("shortcutNotes.fixedWheel"), category: "view" },
 ];
 
 /** OS・ブラウザの標準操作として残すキー。 */
 const RESERVED: Record<string, string> = {
-  "ctrl+c": "コピー",
-  "ctrl+v": "貼り付け",
-  "ctrl+x": "切り取り",
-  "ctrl+a": "すべて選択",
-  "ctrl+p": "印刷",
-  "ctrl+w": "ウィンドウを閉じる",
-  "ctrl+q": "終了",
-  "alt+f4": "ウィンドウを閉じる",
-  "alt+tab": "ウィンドウの切り替え",
-  enter: "改段落",
-  escape: "取り消し",
-  tab: "フォーカス移動",
-  "shift+tab": "フォーカス移動",
-  "shift+space": "空白の入力",
-  "ctrl+insert": "コピー",
-  "shift+insert": "貼り付け",
-  "shift+delete": "切り取り",
+  "ctrl+c": tr("common.copy"),
+  "ctrl+v": tr("common.paste"),
+  "ctrl+x": tr("common.cut"),
+  "ctrl+a": tr("common.selectAll"),
+  "ctrl+p": tr("keyboardShortcuts.reservedKctrlp"),
+  "ctrl+w": tr("keyboardShortcuts.reservedKctrlw"),
+  "ctrl+q": tr("common.exit"),
+  "alt+f4": tr("keyboardShortcuts.reservedKctrlw"),
+  "alt+tab": tr("keyboardShortcuts.reservedKalttab"),
+  enter: tr("keyboardShortcuts.reservedEnter"),
+  escape: tr("keyboardShortcuts.reservedEscape"),
+  tab: tr("keyboardShortcuts.fixedShortcutsLabel9"),
+  "shift+tab": tr("keyboardShortcuts.fixedShortcutsLabel9"),
+  "shift+space": tr("keyboardShortcuts.reservedKshiftspace"),
+  "ctrl+insert": tr("common.copy"),
+  "shift+insert": tr("common.paste"),
+  "shift+delete": tr("common.cut"),
 };
 
 /** 文字の編集とカーソルの移動に使うキー。Ctrl・Alt と組み合わせないと、操作には割り当てられない。 */
@@ -633,9 +794,13 @@ const KEY_NAMES: Record<string, string> = {
   pagedown: "PageDown",
 };
 
+/** Tab を押した。Linux の WebKit では、Shift+Tab の key が "Unidentified" になる。 */
+export const isTab = (event: Pick<KeyEventLike, "key" | "code">) =>
+  event.key === "Tab" || (event.key === "Unidentified" && event.code === "Tab");
+
 /** キー操作の表記（`Ctrl+Shift+R` など）。修飾キーだけのときは `null`。Mac の ⌘ は Ctrl と同じ扱い。 */
 export function comboFromEvent(event: KeyEventLike): string | null {
-  const raw = event.key;
+  const raw = isTab(event) ? "Tab" : event.key;
   if (
     [
       "Control",
@@ -740,36 +905,36 @@ export function bindingProblem(
   const inText = when === "text" || when === "caret" || when === "range";
   const usual = DEFINITIONS.get(action)?.defaults.some((k) => norm(k) === key) ?? false;
   const reserved = RESERVED[key];
-  // 改段落・境界の確定は Enter を使える。既定のキーには、いつでも戻せる。
-  if (reserved && !usual && !(key === "enter" && (inText || when === "boundary"))) {
-    return { message: `${combo} は「${reserved}」に使うため割り当てられません。` };
+  // 改段落・端の確定は Enter を使える。既定のキーには、いつでも戻せる。
+  if (reserved && !usual && !(key === "enter" && (inText || onTimeline(when)))) {
+    return { message: tr("keyboardShortcuts.bindingProblemMessage", { combo, reserved }) };
   }
   const parts = key.endsWith("++") ? [...key.slice(0, -2).split("+"), "+"] : key.split("+");
   const space = /^(shift\+)?space(\+|$)/.test(key);
-  if (space && (inText || when === "boundary")) {
-    return { message: "この操作には Space の組み合わせを使えません（Space は再生などの操作に使います）。" };
+  if (space && (inText || onTimeline(when))) {
+    return { message: tr("keyboardShortcuts.bindingProblemMessage2") };
   }
   const ctrl = parts.includes("ctrl");
   const base = parts[parts.length - 1] ?? "";
-  if (!usual && when !== "boundary" && !space && !parts.includes("alt")) {
+  if (!usual && !onTimeline(when) && !space && !parts.includes("alt")) {
     if (EDIT_KEYS.has(base) && !(inText && base === "enter") && (!ctrl || CTRL_EDIT_KEYS.has(base))) {
-      return { message: `${combo} は文字の編集とカーソルの移動に使うため割り当てられません。` };
+      return { message: tr("keyboardShortcuts.bindingProblemMessage3", { combo }) };
     }
     if (!ctrl && base.length === 1) {
       return {
-        message: `${combo} は文字の入力に使うため、Ctrl・Alt・Space のどれかと組み合わせてください。`,
+        message: tr("keyboardShortcuts.bindingProblemMessage4", { combo }),
       };
     }
   }
   const taken = SHORTCUT_ACTIONS.filter(
     (def) =>
       def.action !== action &&
-      overlaps(when, def.when ?? "editor") &&
+      overlaps(when, def.when ?? "editor", key) &&
       bindings[def.action].some((k) => norm(k) === key),
   );
   if (taken.length === 0) return null;
   return {
-    message: `${combo} は${taken.map((def) => `「${def.label}」`).join("")}に割り当て済みです。`,
+    message: tr("keyboardShortcuts.bindingProblemMessage5", { combo, list: taken.map((def) => tr("common.quoted", { text: def.label })).join("") }),
     taken: taken.map((def) => def.action),
   };
 }
@@ -865,7 +1030,7 @@ export function shortcutActionOf(
 /** 操作の表示用のキー（無ければ「なし」）。 */
 export function keysLabel(bindings: Bindings, action: ShortcutAction): string {
   const keys = bindings[action];
-  return keys.length === 0 ? "なし" : keys.join(" / ");
+  return keys.length === 0 ? tr("common.none") : keys.join(" / ");
 }
 
 /** 入力欄・編集中はグローバル Space 等を抑止する。 */
@@ -902,7 +1067,7 @@ export function isRedoableTarget(target: EventTarget | null): boolean {
 }
 
 const BROWSER_KEYS = new Set([
-  "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
+  "f1", "f6", "f11", "f12", "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
   "ctrl+shift+g", "ctrl+p", "ctrl+u", "ctrl+j", "f7", "alt+←", "alt+→",
   "ctrl+=", "ctrl+;", "ctrl++", "ctrl+shift++", "ctrl+-", "ctrl+0",
 ]);

@@ -6,7 +6,6 @@ import type {
 } from "@desktop-asr/contract";
 import { Minus, Plus } from "lucide-react";
 import {
-  useContext,
   memo,
   useEffect,
   useLayoutEffect,
@@ -23,52 +22,62 @@ import { type CaretTimeStore, useCaretPosition } from "../app/caretTime.ts";
 import { movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
-  adjacentBoundary,
-  boundaryKeyAction,
-  fineBoundaryStep,
   anchoredScroll,
-  nudgeBoundary,
   bandColor,
-  boundaryLockedBy,
   chunkEdgeRange,
   chunkEdgeStep,
   chunkIndexAt,
   type ChunkEdgeRange,
   formatDelta,
   formatPrecise,
-  nearestBoundary,
   samplesAtY,
-  timelineBoundaryStep,
-  type TimelineBoundary,
   clampZoom,
   pxPerSecond,
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
-  minorTickStepSeconds,
+  bandLanes,
+  formatClockTick,
   formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD as PAD,
   TIMELINE_ZOOM_PX_PER_SEC,
-  timelineBoundaries,
   timelineY,
   segmentAtTime,
   visibleRange,
 } from "../app/timelineView.ts";
-import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
+import { headingLine } from "../app/transcriptExport.ts";
+import type { EditMode } from "../app/timelineEdit.ts";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MenuItems } from "./PopoverButton.tsx";
+import { NewChunkPanel, NewChunkRange, useNewChunk, useNewChunkKeys } from "./TimelineNewChunk.tsx";
+import { GuideKeys, TimelineCursor, TimelineEditGuide, useTimelineEdit, type TimelineSelection } from "./TimelineEdit.tsx";
 import { TimelineTrim } from "./TimelineTrim.tsx";
+import { useRangeQueue } from "../app/useRangeQueue.ts";
+import { shortestChunk } from "../app/newChunk.ts";
+import editStyles from "./TimelineEdit.module.css";
+import { useFollowPlayback } from "../app/useFollowPlayback.ts";
 import styles from "./Timeline.module.css";
+import { CHUNK_EDGE_MS } from "../app/limits.ts";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
+import { tr } from "../i18n.ts";
 
-/** タイムラインの最小の幅（px）。拡大・縮小のボタンが並ぶ幅。 */
-const TIMELINE_MIN_WIDTH = 88;
+/** 時刻の数字の右の幅（px）: 目盛りの印 6 + 帯 12 + 右の余白 7。 */
+const BAND_AREA = 25;
 
 export interface TimelineProps {
   document: DocumentView | null;
   store: StreamStore;
+  /** 目盛りを録音時刻（実際の時刻）で出す。 */
+  clock?: boolean;
+  /** 録音を始めた時刻（その日の 0 時からの秒）。分からなければ null。 */
+  startClock?: number | null;
+  onToggleClock?: () => void;
+  /** 録音開始時刻を入れる所を開く（変えられないときは渡さない）。 */
+  onSetStart?: () => void;
   /** カーソル直後の文字が鳴り始める位置。 */
   caretTime: CaretTimeStore;
   zoom: number;
@@ -87,20 +96,66 @@ export interface TimelineProps {
   onMoveBoundary: (chunkId: string, edge: ChunkEdge, to: number) => Promise<string | null>;
   /** 発話境界（同じチャンクの隣り合う発話のあいだ）の時刻を直す（W1-3）。拒否されたら理由を返す。 */
   onMoveSegmentBoundary: (segmentId: string, to: number) => Promise<string | null>;
+  /** 文字の無い所に新しいチャンクを作る（`text` が無ければ認識して）。拒否されたら理由を返す。 */
+  onCreateChunk: (span: SampleSpan, text: string | null) => Promise<string | null>;
+  /** 作れない理由（録音中・読み取り専用など）と、認識だけができない理由。 */
+  createBlocked: string | null;
+  recognizeBlocked: string | null;
+  recognizing: boolean;
   /** 音声の前後を切り取れない理由（録音中・読み取り専用など）。 */
   trimBlocked: string | null;
   /** 残す範囲を決める（null は切り取りをやめる）。 */
   onTrim: (keep: SampleSpan | null) => void;
-  /** 境界から本文へ戻る（Esc）。 */
+  /** 編集する対象。 */
+  mode: EditMode;
+  onModeChange: (mode: EditMode) => void;
+  /** 再生している。 */
+  playing: boolean;
+  /** 鳴らす対象のセグメント。 */
+  playingSegmentId: string | null;
+  /** タイムライン編集で選んだ区間が変わった。 */
+  onSelectUnit: (selection: TimelineSelection) => void;
+  /** タイムライン編集から本文へ戻る。`segmentId` があれば、その先頭へ。 */
+  onExitTimeline: (segmentId: string | null) => void;
+  onMergeSelection: (selection: TimelineSelection) => void;
+  /** 範囲の中の文字を消す。 */
+  onClearRange: (span: SampleSpan) => void;
+  /** 範囲を 1 つのチャンクに切り出して認識する。拒否されたら理由を返す。 */
+  onRecut: (span: SampleSpan) => Promise<string | null>;
+  /** その時刻で、発話とチャンクを分ける。 */
+  onSplit: (at: number) => Promise<string | null>;
+  /** 頼んだ範囲が本文に入った。 */
+  onRegistered: (segmentId: string) => void;
+  /** 範囲を認識に出せない理由（読み取り専用・録音中など。ほかの認識の間は順番を待つ）。 */
+  rangeBlocked: string | null;
+  onCopySelection: (selection: TimelineSelection) => void;
+  /** 重ねて出したもの（新しいチャンク・切り取り）から本文へ戻る（Esc）。 */
   onExitBoundary: () => void;
-  /** 本文から境界へ移る直前。 */
+  /** 本文から、重ねて出すものへ移る直前。 */
   onEnterBoundary: () => void;
   apiRef?: RefObject<TimelineApi | null>;
 }
 
 /** 外から呼ぶ操作（ショートカット）。 */
 export interface TimelineApi {
+  /** タイムライン編集に入る・本文へ戻る。 */
+  enter: () => void;
+  exit: () => void;
+  /** 近くの端をつかむ（セグメント編集なら、タイムライン編集に入って）。 */
   focusNearestBoundary: () => void;
+  /** 前後のチャンクへ移り、その区間を返す。 */
+  step: (direction: -1 | 1) => TimelineSelection | null;
+  /** タイムライン編集で選んでいる区間。セグメント編集なら null。 */
+  selection: () => TimelineSelection | null;
+  /** タイムライン編集のカーソルの時刻。セグメント編集なら null。 */
+  cursor: () => number | null;
+  focusCursor: () => void;
+  /** 範囲を 1 つのチャンクに切り出し、順番に認識する。 */
+  recognize: (span: SampleSpan) => void;
+  /** 最後に頼んだ認識を取り消して、その範囲を選び直す。動いている認識を止める必要があれば "running"。 */
+  takeBack: () => "waiting" | "running" | null;
+  /** カーソルにいちばん近い、文字の無い所に新しいチャンクを作る範囲を出す。 */
+  openNewChunk: () => void;
   /** カーソルのあるチャンクの始まり・終わりを仮に動かす。離すまで決めない。 */
   nudgeChunkEdge: (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => void;
   /** 1 段ずつ拡大（1）・縮小（-1）する。0 なら既定の拡大率に戻す。 */
@@ -115,13 +170,10 @@ interface EdgeDraft extends ChunkEdgeRange {
   to: number;
 }
 
-interface BoundaryDraft {
-  key: string;
-  to: number;
-  original: number;
-}
 /** 表示範囲の外にも描いておく高さ（px）。 */
 const OVERSCAN = 400;
+/** つまみ（押しても、選んだりスクロールしたりしない）。 */
+const HANDLES = "[data-timeline-edge], [data-trim-edge], [data-new-chunk-edge]";
 /** これだけ動かしたらドラッグでスクロールとみなす（px）。 */
 const DRAG_THRESHOLD = 4;
 
@@ -136,6 +188,10 @@ export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
 export function Timeline({
   document,
   store,
+  clock = false,
+  startClock = null,
+  onToggleClock,
+  onSetStart,
   caretTime,
   zoom,
   onZoomChange,
@@ -148,16 +204,31 @@ export function Timeline({
   recognitionLocks,
   onMoveBoundary,
   onMoveSegmentBoundary,
+  onCreateChunk,
+  createBlocked,
+  recognizeBlocked,
+  recognizing,
   trimBlocked,
   onTrim,
+  mode,
+  onModeChange,
+  playing,
+  playingSegmentId,
+  onSelectUnit,
+  onExitTimeline,
+  onMergeSelection,
+  onClearRange,
+  onRecut,
+  onSplit,
+  onRegistered,
+  rangeBlocked,
+  onCopySelection,
   onExitBoundary,
   onEnterBoundary,
   apiRef,
 }: TimelineProps) {
-  const bindings = useContext(ShortcutBindingsContext);
-  const boundaryKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
-  const zoomInHint = useShortcutHint("拡大", "zoomIn");
-  const zoomOutHint = useShortcutHint("縮小", "zoomOut");
+  const zoomInHint = useShortcutHint(tr("timeline.zoomInHintUseShortcutHint"), "zoomIn");
+  const zoomOutHint = useShortcutHint(tr("timeline.zoomOutHintUseShortcutHint"), "zoomOut");
   const ownScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = outerScrollRef ?? ownScrollRef;
   const [view, setView] = useState({ top: 0, height: 600 });
@@ -174,6 +245,7 @@ export function Timeline({
     document?.audio?.totalSamples ?? 0,
     segments.at(-1)?.end ?? 0,
   );
+  const lanes = useMemo(() => bandLanes(segments, rate), [segments, rate]);
   const toY = (samples: number) => timelineY(samples, rate, pps);
   const height = toY(totalSamples) + PAD;
 
@@ -255,139 +327,128 @@ export function Timeline({
     [],
   );
 
-  // ---- 境界の修正（段階 6。発話境界は W1-3）----
   const chunks = document?.chunks ?? [];
-  const boundaries = useMemo(
-    () => timelineBoundaries(chunks, segments),
-    [chunks, segments],
-  );
-  // 描いている境界ごとに引くので、長い文書でも全件を探さないように表にしておく。
-  const boundaryByKey = useMemo(
-    () => new Map(boundaries.map((b) => [b.key, b] as const)),
-    [boundaries],
-  );
-  const boundaryOf = (key: string) => boundaryByKey.get(key);
-  const [draft, setDraft] = useState<BoundaryDraft | null>(null);
-  const [focused, setFocused] = useState<string | null>(null);
   const narrow = useNarrowWindow();
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
-  const handleRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pendingFocus = useRef<string | null>(null);
   const repeats = useRef(0);
-  const margin = Math.round(rate * 0.1);
-
-  const lockReason = (key: string) => {
-    const boundary = boundaryOf(key);
-    if (readOnly) return "読み取り専用です";
-    if (!boundary) return "この境界は動かせません";
-    return boundaryLockedBy(boundary, recognitionLocks)
-      ? "再認識中の区間に接する境界は動かせません"
-      : null;
-  };
-
-  const focusBoundary = (key: string) => {
-    const boundary = boundaryOf(key);
+  /** `from`〜`to` が見えるようにする（もう見えていれば動かさない）。 */
+  const reveal = (from: number, to: number) => {
     const el = scrollRef.current;
-    if (!boundary) return;
-    if (focused === null) onEnterBoundary();
-    setFocused(key);
-    pendingFocus.current = key;
-    if (el) {
-      const y = toY(boundary.at);
-      if (y < el.scrollTop + 16 || y > el.scrollTop + el.clientHeight - 16) {
-        el.scrollTop = Math.max(0, y - el.clientHeight / 2);
-      }
-    }
-    handleRefs.current.get(key)?.focus({ preventScroll: true });
-  };
-  // 表示範囲の外の境界は、スクロールして描かれてからフォーカスする。
-  useEffect(() => {
-    const id = pendingFocus.current;
-    if (!id) return;
-    const el = handleRefs.current.get(id);
     if (!el) return;
-    pendingFocus.current = null;
-    if (window.document.activeElement !== el) el.focus({ preventScroll: true });
-  });
-
-  const cancelDraft = () => {
-    setDraft(null);
-    setBoundaryError(null);
-  };
-
-  const commitDraft = async () => {
-    if (!draft) return;
-    const boundary = boundaryOf(draft.key);
-    if (!boundary || draft.to === draft.original) {
-      cancelDraft();
+    const [top, bottom] = [toY(from), toY(to)];
+    const room = Math.min(24, el.clientHeight / 4);
+    if (from === to) {
+      // カーソルは、本文と同じく見えなくなる分だけ送る。
+      if (top < el.scrollTop + room) el.scrollTop = Math.max(0, top - room);
+      else if (top > el.scrollTop + el.clientHeight - room) el.scrollTop = top - el.clientHeight + room;
       return;
     }
+    const fits = bottom - top <= el.clientHeight - room * 2;
+    if (top >= el.scrollTop + room && (!fits || bottom <= el.scrollTop + el.clientHeight - room)) {
+      if (top <= el.scrollTop + el.clientHeight - room) return;
+    }
+    el.scrollTop = Math.max(0, fits ? (top + bottom - el.clientHeight) / 2 : top - room);
+  };
+
+  // ---- 文字の無い所に新しいチャンクを作る ----
+  /** モードに入ったときに選ぶ所: 本文のカーソル、無ければ再生位置。 */
+  const startAt = () => {
+    const active = segments.find((s) => s.id === activeSegmentId);
+    return caretTime.get() ?? active?.start ?? store.get().playbackPosition;
+  };
+  const recognize = useRef((_span: SampleSpan): boolean => false);
+  const edit = useTimelineEdit({
+    mode,
+    document,
+    rate,
+    total: totalSamples,
+    readOnly,
+    locks: recognitionLocks,
+    reveal,
+    onMode: onModeChange,
+    onSelect: onSelectUnit,
+    onMoveEdge: onMoveBoundary,
+    onMoveInner: onMoveSegmentBoundary,
+    onExit: onExitTimeline,
+    onMerge: onMergeSelection,
+    onClear: onClearRange,
+    onCopy: onCopySelection,
+    onRecognize: (span) => recognize.current(span),
+    onSplit,
+    onCreateAt: (at) => {
+      const span = newChunk.spanAt(at);
+      if (span && recognize.current(span)) edit.moveTo(span.end);
+    },
+    page: () => ((scrollRef.current?.clientHeight ?? 0) * 0.9 * rate) / pps,
+    playhead: () => (playing ? store.get().playbackPosition : null),
+    onProblem: setBoundaryError,
+  });
+  /** 重ねて出したもの（新しいチャンクなど）を閉じた後の戻り先。 */
+  const leavePanel = () => {
+    if (mode === "timeline") edit.focusCursor();
+    else onExitBoundary();
+  };
+  const newChunk = useNewChunk({
+    document,
+    rate,
+    blocked: createBlocked,
+    recognizing,
+    onCreate: onCreateChunk,
+    // タイムライン編集では、作ったチャンクがそのまま選ばれる（同じ時刻のものを選び続ける）。
+    onCreated: (segmentId) => (mode === "timeline" ? edit.focusCursor() : onJumpToSegment(segmentId)),
+    onProblem: setBoundaryError,
+  });
+  const newChunkKeys = useNewChunkKeys(newChunk, { rate, pps, onExit: leavePanel });
+  /** 範囲を選んで、見える所へ出す。`near` なら、文字のある所からは近い所へ。 */
+  const openNewChunk = (at: number, near = false) => {
     setBoundaryError(null);
-    const problem =
-      boundary.kind === "chunk"
-        ? await onMoveBoundary(boundary.id, "end", draft.to)
-        : await onMoveSegmentBoundary(boundary.id, draft.to);
-    if (problem) setBoundaryError(problem);
-    else setDraft(null);
-  };
-
-  const startDraft = (key: string): BoundaryDraft | null => {
-    const reason = lockReason(key);
-    if (reason) {
-      setBoundaryError(reason);
-      return null;
+    onEnterBoundary();
+    const span = newChunk.open(at, near);
+    const el = scrollRef.current;
+    if (!span || !el) return;
+    const [top, bottom] = [toY(span.start), toY(span.end)];
+    if (top < el.scrollTop || bottom > el.scrollTop + el.clientHeight) {
+      el.scrollTop = Math.max(0, top - el.clientHeight / 4);
     }
-    if (draft?.key === key) return draft;
-    const boundary = boundaryOf(key);
-    if (!boundary) return null;
-    return { key, to: boundary.at, original: boundary.at };
   };
-
-  const onBoundaryKeyDown = (
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    key: string,
-  ) => {
-    const action = boundaryKeyAction(event.nativeEvent, bindings);
-    if (!action) return;
-    event.preventDefault();
-    event.stopPropagation();
-    switch (action.type) {
-      case "go": {
-        const id = adjacentBoundary(
-          boundaries,
-          key,
-          0,
-          action.direction,
-          action.chunkOnly ? "chunk" : undefined,
-        );
-        if (!id || id === key) return;
-        if (draft && draft.key !== id) cancelDraft();
-        focusBoundary(id);
-        return;
-      }
-      case "move": {
-        const base = startDraft(key);
-        const boundary = boundaryOf(key);
-        if (!base || !boundary) return;
-        repeats.current = event.repeat ? repeats.current + 1 : 0;
-        const step = action.fine
-          ? fineBoundaryStep(rate)
-          : timelineBoundaryStep(rate, pps, repeats.current);
-        setBoundaryError(null);
-        setDraft({
-          ...base,
-          to: nudgeBoundary(boundary, base.to, action.direction * step, margin),
-        });
-        return;
-      }
-      case "commit":
-        // 押し続けても、結果を待つ間に同じ移動を重ねて送らない。
-        if (!event.repeat) void commitDraft();
-        return;
-      case "cancel":
-        if (draft || boundaryError) cancelDraft();
-        else onExitBoundary();
+  const queue = useRangeQueue({
+    segments,
+    total: totalSamples,
+    blocked: rangeBlocked,
+    busy: recognizing,
+    onSend: onRecut,
+    onDone: (span, segmentId) => {
+      if (segmentId) return onRegistered(segmentId);
+      // 文字が出なかった。次の範囲へ進んでいなければ、手で打つ欄を出す（進んでいれば、お知らせだけ）。
+      const here = edit.active && edit.atNow() === span.end && !edit.selectionNow().ranged;
+      if (here && !playing && queue.waiting.length === 0) newChunk.typeIn(span);
+    },
+    onProblem: setBoundaryError,
+  });
+  recognize.current = (span) => {
+    if (recognizeBlocked) {
+      setBoundaryError(recognizeBlocked);
+      return false;
     }
+    if (rangeBlocked) {
+      setBoundaryError(rangeBlocked);
+      return false;
+    }
+    if (span.end - span.start < shortestChunk(rate)) {
+      setBoundaryError(tr("timelineEdit.tooShort", { seconds: shortestChunk(rate) / rate }));
+      return false;
+    }
+    queue.add(span);
+    return true;
+  };
+  /** ドラッグで範囲を引いている（引き始めの時刻）。セグメント編集では Shift を押しながら。 */
+  const drawing = useRef<number | null>(null);
+  const drawn = useRef(false);
+  const extending = useRef(false);
+  const drawRange = (from: number, to: number) => {
+    if (mode !== "timeline" && !edit.enter(from)) return;
+    if (!drawn.current) edit.moveTo(from);
+    edit.moveTo(to, true);
   };
 
   // ---- ドラッグでスクロール（少し動かしてから。動かさずに離したらクリックとして扱う）----
@@ -396,16 +457,36 @@ export function Timeline({
   const [dragging, setDragging] = useState(false);
   const onDragPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
-    if ((event.target as HTMLElement).closest("[data-boundary-id], [data-trim-edge]")) return;
+    if ((event.target as HTMLElement).closest(HANDLES)) return;
     const el = scrollRef.current;
     if (!el) return;
     dragMoved.current = false;
     drag.current = { id: event.pointerId, y: event.clientY, top: el.scrollTop };
+    // 本文と同じく、タイムライン編集ではそのままのドラッグで選ぶ（スクロールはホイールで）。
+    drawing.current = event.shiftKey || mode === "timeline" ? sampleAt(event.clientY) : null;
+    extending.current = event.shiftKey;
+    if (event.shiftKey) {
+      // 本文の選択を広げない。離した後のクリックでも移らない。
+      event.preventDefault();
+      el.setPointerCapture(event.pointerId);
+      dragMoved.current = true;
+    }
   };
   const onDragPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     const el = scrollRef.current;
     if (!d || !el || d.id !== event.pointerId) return;
+    if (drawing.current !== null) {
+      // 少し動かすまではクリック（Shift なら、今のカーソルから広げる）とみなす。
+      if (Math.abs(event.clientY - d.y) < DRAG_THRESHOLD && !drawn.current) return;
+      if (!drawn.current) {
+        dragMoved.current = true;
+        el.setPointerCapture(event.pointerId);
+      }
+      drawRange(drawing.current, sampleAt(event.clientY));
+      drawn.current = true;
+      return;
+    }
     const dy = event.clientY - d.y;
     if (!dragMoved.current) {
       if (Math.abs(dy) < DRAG_THRESHOLD) return;
@@ -420,6 +501,15 @@ export function Timeline({
     if (!d || d.id !== event.pointerId) return;
     drag.current = null;
     setDragging(false);
+    if (drawing.current !== null) {
+      if (!drawn.current && extending.current && event.type !== "pointercancel") {
+        if (mode === "timeline") edit.moveTo(sampleAt(event.clientY), true);
+        else edit.enter(sampleAt(event.clientY));
+      }
+      if (drawn.current || extending.current) edit.focusCursor();
+      drawing.current = null;
+      drawn.current = false;
+    }
     if (scrollRef.current?.hasPointerCapture(event.pointerId)) {
       scrollRef.current.releasePointerCapture(event.pointerId);
     }
@@ -430,6 +520,31 @@ export function Timeline({
       dragMoved.current = false;
     }, 0);
   };
+
+  // 再生中に選び始めた・選び直した範囲は、選び終わる（認識に出す・外す）まで見える所に置いておく。
+  const ranged = edit.selection?.ranged ? `${edit.selection.start}-${edit.selection.end}` : null;
+  const rangeAtPlay = useRef<string | null>(null);
+  const wasPlaying = useRef(false);
+  if (playing !== wasPlaying.current) {
+    wasPlaying.current = playing;
+    rangeAtPlay.current = ranged;
+  }
+  useFollowPlayback({
+    scrollRef,
+    store,
+    segments,
+    rate,
+    pps,
+    playing,
+    target: playingSegmentId,
+    held: () =>
+      drag.current !== null ||
+      edgeRef.current !== null ||
+      edit.grip !== null ||
+      newChunk.draft !== null ||
+      menu !== null ||
+      (ranged !== null && ranged !== rangeAtPlay.current),
+  });
 
   /** 画面の y（px）の時刻。 */
   const sampleAt = (clientY: number) => {
@@ -445,30 +560,6 @@ export function Timeline({
     if (span) onTrim(trimTarget(document, span));
   };
 
-  const onBoundaryMouseDown = (
-    event: React.MouseEvent<HTMLButtonElement>,
-    key: string,
-  ) => {
-    event.preventDefault();
-    event.stopPropagation();
-    focusBoundary(key);
-    const base = startDraft(key);
-    const boundary = boundaryOf(key);
-    const el = scrollRef.current;
-    if (!base || !boundary || !el) return;
-    setBoundaryError(null);
-    setDraft(base);
-    const move = (e: globalThis.MouseEvent) => {
-      setDraft({ ...base, to: nudgeBoundary(boundary, sampleAt(e.clientY), 0, margin) });
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  };
-
   // Space+↑↓（終わり）・Shift+Space+↑↓（始まり）: 押している間は仮に動かし、Space を離したら決める。
   // キーは描き直しより速く続くことがあるので、今の値は ref に持つ。
   const edgeRef = useRef<EdgeDraft | null>(null);
@@ -478,7 +569,7 @@ export function Timeline({
     setEdgeDraft(next);
   };
   const nudgeChunkEdge = (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => {
-    if (readOnly) return setBoundaryError("読み取り専用です");
+    if (readOnly) return setBoundaryError(tr("common.isReadOnly"));
     let current = edgeRef.current;
     if (current && current.edge !== edge) {
       void commitChunkEdge();
@@ -486,9 +577,10 @@ export function Timeline({
     }
     if (!current) {
       const active = segments.find((s) => s.id === activeSegmentId);
-      const index = chunkIndexAt(chunks, caretTime.get() ?? active?.start ?? 0);
+      const at = edit.active ? edit.atNow() : (caretTime.get() ?? active?.start ?? 0);
+      const index = chunkIndexAt(chunks, at);
       const range = chunkEdgeRange(chunks, segments, index, edge, rate, totalSamples);
-      if (!range) return setBoundaryError("動かせるチャンクがありません");
+      if (!range) return setBoundaryError(tr("timeline.nudgeChunkEdgeSetBoundaryError"));
       current = { ...range, to: range.at };
     }
     repeats.current = repeat ? repeats.current + 1 : 0;
@@ -496,11 +588,7 @@ export function Timeline({
     const to = current.to + direction * chunkEdgeStep(rate, repeats.current);
     setBoundaryError(null);
     showEdge({ ...current, to: Math.min(max, Math.max(min, to)) });
-    const el = scrollRef.current;
-    const y = toY(to);
-    if (el && (y < el.scrollTop + 24 || y > el.scrollTop + el.clientHeight - 24)) {
-      el.scrollTop = Math.max(0, y - el.clientHeight / 2);
-    }
+    reveal(to, to);
   };
   const commitChunkEdge = async () => {
     const moved = edgeRef.current;
@@ -512,28 +600,38 @@ export function Timeline({
     // 結果を待つ間に次の端を動かし始めていたら、その表示を残す。
     if (!edgeRef.current) setEdgeDraft(null);
   };
-  // 動かせなかった理由は、しばらくしたら消す（境界を選んでいる間は残す）。
+  // 動かせなかった理由は、しばらくしたら消す。
   useEffect(() => {
-    if (!boundaryError || focused) return;
+    if (!boundaryError) return;
     const timer = window.setTimeout(() => setBoundaryError(null), 5000);
     return () => window.clearTimeout(timer);
-  }, [boundaryError, focused]);
+  }, [boundaryError]);
 
-  // Alt+B（ショートカットから呼ぶ）: 今の発話（無ければ再生位置）にいちばん近い境界へ。
-  // チャンク境界を優先する（無ければ発話境界）。←→ で発話境界にも移れる。
-  const focusNearest = () => {
-    const active = segments.find((s) => s.id === activeSegmentId);
-    const id = nearestBoundary(
-      boundaries,
-      active ? active.end : store.get().playbackPosition,
-      "chunk",
-    );
-    if (id) focusBoundary(id);
-    else setBoundaryError("動かせる境界がありません");
-  };
   if (apiRef) {
     apiRef.current = {
-      focusNearestBoundary: focusNearest,
+      enter: () => {
+        edit.enter(startAt());
+      },
+      exit: edit.exit,
+      focusNearestBoundary: () => edit.holdNearest(startAt()),
+      cursor: () => (mode === "timeline" ? edit.atNow() : null),
+      step: edit.step,
+      selection: () => (mode === "timeline" ? edit.selectionNow() : null),
+      focusCursor: edit.focusCursor,
+      recognize: (span) => {
+        if (recognize.current(span)) edit.moveTo(span.end);
+      },
+      takeBack: () => {
+        const back = queue.takeBack();
+        if (!back) return null;
+        edit.select(back.span);
+        return back.running ? "running" : "waiting";
+      },
+      openNewChunk: () => {
+        if (edit.active) return openNewChunk(edit.atNow(), true);
+        const active = segments.find((s) => s.id === activeSegmentId);
+        openNewChunk(caretTime.get() ?? active?.end ?? store.get().playbackPosition, true);
+      },
       nudgeChunkEdge,
       zoomBy: (step) =>
         zoomRef.current(step === 0 ? TIMELINE_DEFAULT_ZOOM : currentZoom.current + step),
@@ -547,28 +645,32 @@ export function Timeline({
   const fromSample = Math.max(0, ((view.top - overscan - PAD) / pps) * rate);
   const toSample = ((view.top + view.height + overscan - PAD) / pps) * rate;
   const [first, last] = visibleRange(segments, fromSample, toSample);
-  // 目盛り: 数字つきの主目盛りと、拡大に応じて細かくなる目盛り（整数の刻みで数えて誤差をためない）。
+  // 目盛りは数字と短い印だけ（整数の刻みで数えて誤差をためない）。
   const step = tickStepSeconds(pps);
-  const minor = minorTickStepSeconds(pps);
-  const fine = minor ?? step;
-  const ticks: { t: number; major: boolean }[] = [];
+  const ticks: number[] = [];
   const endSec = Math.min(toSample, totalSamples) / rate;
-  const perMajor = Math.round(step / fine);
-  for (let i = Math.max(0, Math.floor(fromSample / rate / fine)); i * fine <= endSec; i += 1) {
-    ticks.push({ t: i * fine, major: i % perMajor === 0 });
-  }
+  // 録音時刻では、切りのよい時刻に目盛りが来るように、始まりの分だけずらす。
+  const origin = clock ? startClock : null;
+  const shift = origin ?? 0;
+  const firstTick = Math.max(Math.ceil(shift / step), Math.floor((fromSample / rate + shift) / step));
+  for (let i = firstTick; i * step - shift <= endSec; i += 1) ticks.push(i * step);
+  const tickText = (at: number) => (origin === null ? formatTick(at, step) : formatClockTick(at, step));
+  /** 帯・右クリックに出す時刻（表示に合わせる）。 */
+  const timeText = (samples: number) =>
+    origin === null ? formatShort(samples, rate) : formatClockTick(origin + samples / rate, 1);
+  const needsStart = clock && origin === null && Boolean(document?.audio);
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
-  const compact = narrow && focused === null && draft === null && edgeDraft === null;
-  // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は右に寄せ、数字と帯のあいだを詰める。
-  const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
-  const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 31);
-  const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
+  const compact =
+    narrow && mode !== "timeline" && edgeDraft === null && newChunk.draft === null;
+  // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は数字のすぐ右に置く。
+  const labelWidth = tickText(totalSamples / rate).length * 6 + 8;
+  const width = labelWidth + BAND_AREA;
 
   return (
     <aside
-      className={[styles.timeline, compact ? styles.compact : ""].filter(Boolean).join(" ")}
+      className={[styles.timeline, compact ? styles.compact : "", mode === "timeline" ? styles.editing : ""].filter(Boolean).join(" ")}
       style={{ "--tl-w": `${width}px`, "--tl-label": `${labelWidth}px` } as React.CSSProperties}
-      aria-label="タイムライン"
+      aria-label={tr("timeline.label")}
       data-focus-hide
     >
       <div className={styles.head}>
@@ -576,6 +678,7 @@ export function Timeline({
           <IconButton
             icon={Minus}
             label={zoomOutHint}
+            tip={SHORTCUT_NOTES.zoomOut}
             size={14}
             className={styles.zoomButton}
             disabled={zoom <= 0}
@@ -584,12 +687,24 @@ export function Timeline({
           <IconButton
             icon={Plus}
             label={zoomInHint}
+            tip={SHORTCUT_NOTES.zoomIn}
             size={14}
             className={styles.zoomButton}
             disabled={zoom >= TIMELINE_ZOOM_PX_PER_SEC.length - 1}
             onClick={() => zoomTo(zoom + 1)}
           />
         </div>
+        {needsStart && !compact && (
+          <button
+            type="button"
+            className={styles.needsStart}
+            disabled={!onSetStart}
+            title={tr("timeline.buttonTitle")}
+            onClick={onSetStart}
+          >
+            {tr("timeline.text")}
+          </button>
+        )}
       </div>
       <div
         ref={scrollRef}
@@ -615,11 +730,25 @@ export function Timeline({
         <div
           className={styles.track}
           style={{ height }}
+          onClickCapture={(event) => {
+            // タイムライン編集では、押した所へカーソルを移す（本文へは移らない）。
+            if (mode !== "timeline" || (event.target as HTMLElement).closest(HANDLES)) return;
+            event.stopPropagation();
+            const at = Math.min(totalSamples, sampleAt(event.clientY));
+            edit.moveTo(at);
+            edit.focusCursor();
+            if (!playing) onSeek(at);
+          }}
+          onDoubleClick={(event) => {
+            if ((event.target as HTMLElement).closest(HANDLES)) return;
+            // 本文の語と同じく、2 回押したらその 1 つ（チャンク・文字の無い所）を選ぶ。
+            const at = sampleAt(event.clientY);
+            if (mode === "timeline" || edit.enter(at)) edit.selectAt(at);
+            edit.focusCursor();
+          }}
           onClick={(event) => {
             if (event.target !== event.currentTarget) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            const y = event.clientY - rect.top - PAD;
-            const samples = Math.max(0, Math.min(totalSamples, (y / pps) * rate));
+            const samples = Math.min(totalSamples, sampleAt(event.clientY));
             // その時刻の発話（あいだなら次の発話）へ本文を移し、再生位置もそこへ。
             const hit = segmentAtTime(segments, samples);
             if (hit) onJump(segments[hit.index]!.id, samples);
@@ -627,14 +756,14 @@ export function Timeline({
           }}
         >
           {!compact &&
-            ticks.map(({ t, major }) => (
+            ticks.map((t) => (
               <div
                 key={t}
-                className={major ? styles.tick : styles.minorTick}
-                style={{ top: toY(t * rate) }}
+                className={styles.tick}
+                style={{ top: toY((t - shift) * rate) }}
                 aria-hidden="true"
               >
-                {major && <span className={styles.tickLabel}>{formatTick(t, step)}</span>}
+                <span className={styles.tickLabel}>{tickText(t)}</span>
               </div>
             ))}
           <Bands
@@ -647,64 +776,10 @@ export function Timeline({
             names={names}
             activeSegmentId={activeSegmentId}
             selectedSegments={selectedSegments}
+            lanes={lanes}
+            origin={origin}
             onJump={onJump}
           />
-          {boundaries.map((boundary) => {
-            const { key } = boundary;
-            const isDraft = draft?.key === key;
-            const at = isDraft ? draft.to : boundary.at;
-            if (!isDraft && focused !== key && (at < fromSample || at > toSample)) {
-              return null;
-            }
-            const reason = lockReason(key);
-            const label = boundary.kind === "chunk" ? "チャンク境界" : "発話境界";
-            return (
-              <button
-                key={key}
-                ref={(el) => {
-                  if (el) handleRefs.current.set(key, el);
-                  else handleRefs.current.delete(key);
-                }}
-                type="button"
-                data-boundary-id={key}
-                className={[
-                  styles.boundary,
-                  boundary.kind === "segment" ? styles.segmentBoundary : "",
-                  focused === key ? styles.boundaryFocused : "",
-                  isDraft ? styles.boundaryDraft : "",
-                  reason ? styles.boundaryLocked : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                style={{ top: toY(at) }}
-                tabIndex={focused === key ? 0 : -1}
-                title={
-                  reason ??
-                  `${label} ${formatPrecise(at, rate)}（ドラッグ${boundaryKeys && `か ${boundaryKeys} `}で動かし、${bindings.boundaryCommit[0] ?? "Enter"} で確定）`
-                }
-                aria-label={`${label} ${formatPrecise(at, rate)}`}
-                onFocus={() => setFocused(key)}
-                onBlur={(event) => {
-                  const next = event.relatedTarget as HTMLElement | null;
-                  if (!next?.dataset.boundaryId) setFocused(null);
-                }}
-                onMouseDown={(event) => onBoundaryMouseDown(event, key)}
-                onClick={(event) => event.stopPropagation()}
-                onKeyDown={(event) => onBoundaryKeyDown(event, key)}
-              />
-            );
-          })}
-          {draft && (
-            <span
-              className={styles.draftTime}
-              style={{ top: toY(draft.to) }}
-              aria-live="polite"
-            >
-              {formatPrecise(draft.to, rate)}
-              <br />
-              {formatDelta(draft.to - draft.original, rate)}
-            </span>
-          )}
           {edgeDraft && (
             <>
               <div className={styles.edgeLine} style={{ top: toY(edgeDraft.to) }} aria-hidden="true" />
@@ -723,10 +798,28 @@ export function Timeline({
               sampleAt={sampleAt}
               blocked={trimBlocked}
               onTrim={onTrim}
-              onExit={onExitBoundary}
+              onExit={leavePanel}
             />
           )}
-          <CaretLine store={caretTime} toY={toY} rate={rate} />
+          <NewChunkRange
+            control={newChunk}
+            rate={rate}
+            toY={toY}
+            sampleAt={sampleAt}
+            onKeyDown={newChunkKeys}
+          />
+          {/* 編集する位置を示す線は 1 本だけ。セグメント編集では本文のカーソル、タイムライン編集では選んだ所。 */}
+          {mode === "segment" && <CaretLine store={caretTime} toY={toY} rate={rate} />}
+          {[...(queue.running && !queue.running.accepted ? [queue.running] : []), ...queue.waiting].map((span) => (
+            <div
+              key={`${span.start}-${span.end}`}
+              className={editStyles.waiting}
+              style={{ top: toY(span.start), height: Math.max(2, toY(span.end) - toY(span.start)) }}
+              data-timeline-waiting=""
+              aria-hidden="true"
+            />
+          ))}
+          <TimelineCursor control={edit} rate={rate} total={totalSamples} toY={toY} sampleAt={sampleAt} />
           <Playhead store={store} toY={toY} />
         </div>
       </div>
@@ -734,63 +827,103 @@ export function Timeline({
         <CaretMenu
           x={menu.x}
           y={menu.y}
-          label={trimBlocked ?? `${formatShort(menu.at, rate)} の位置`}
+          label={trimBlocked ?? tr("timeline.label4", { timeText: timeText(menu.at) })}
           onClose={() => setMenu(null)}
         >
           <MenuItems
             close={() => setMenu(null)}
             items={[
               {
+                key: "new-chunk",
+                label: tr("timelineNewChunk.menuLabel"),
+                note: createBlocked
+                  ? undefined
+                  : newChunk.canCreateAt(menu.at)
+                    ? tr("timelineNewChunk.menuNote")
+                    : tr("timelineNewChunk.notEmpty"),
+                disabled: createBlocked !== null || !newChunk.canCreateAt(menu.at),
+                onSelect: () => openNewChunk(menu.at),
+              },
+              {
                 key: "before",
-                label: "ここより前を切り取る",
-                note: "保存すると廃棄。それまでは元に戻せます",
+                divided: true,
+                label: tr("timeline.beforeLabel"),
+                note: tr("timeline.beforeNote"),
                 disabled: trimBlocked !== null,
                 onSelect: () => trimAt("start", menu.at),
               },
               {
                 key: "after",
-                label: "ここより後ろを切り取る",
-                note: "保存すると廃棄。それまでは元に戻せます",
+                label: tr("timeline.afterLabel"),
+                note: tr("timeline.beforeNote"),
                 disabled: trimBlocked !== null,
                 onSelect: () => trimAt("end", menu.at),
               },
               {
                 key: "cancel",
-                label: "切り取りをやめる",
+                label: tr("timeline.cancelLabel"),
                 disabled: trimBlocked !== null || !document?.trim,
                 onSelect: () => onTrim(null),
               },
+              ...(onToggleClock
+                ? [
+                    {
+                      key: "clock",
+                      label: clock ? tr("timeline.clockLabel") : tr("timeline.clockLabel2"),
+                      note: startClock === null ? tr("timeline.clockNote") : undefined,
+                      divided: true,
+                      onSelect: onToggleClock,
+                    },
+                  ]
+                : []),
             ]}
           />
         </CaretMenu>
+      )}
+      {newChunk.draft && (
+        <NewChunkPanel
+          control={newChunk}
+          rate={rate}
+          recognizeBlocked={recognizeBlocked}
+          onKeyDown={newChunkKeys}
+          onExit={leavePanel}
+        />
       )}
       {edgeDraft && (
         <div className={styles.guide} role="status" aria-live="polite">
           <p className={styles.guideHead}>
             <span className={styles.guideChunk}>
-              チャンクの{edgeDraft.edge === "start" ? "開始" : "終了"}
+              {tr("timeline.text3", { value: edgeDraft.edge === "start" ? tr("timeline.text2") : tr("common.exit") })}
             </span>
             <span className={styles.guideTime}>{formatPrecise(edgeDraft.to, rate)}</span>
             <span className={styles.guideDelta}>{formatDelta(edgeDraft.to - edgeDraft.at, rate)}</span>
           </p>
           <dl className={styles.guideKeys}>
-            <dt>↑ ↓</dt>
-            <dd>前 / 後ろへ 50 ms ずつ（押し続けると速く）</dd>
-            <dt>離す</dt>
-            <dd>確定して再認識</dd>
+            <GuideKeys
+              actions={
+                edgeDraft.edge === "start"
+                  ? ["chunkStartEarlier", "chunkStartLater"]
+                  : ["chunkEndEarlier", "chunkEndLater"]
+              }
+              text={tr("timeline.text4", { ms: CHUNK_EDGE_MS })}
+            />
+            <dt>{tr("timeline.text5")}</dt>
+            <dd>{tr("timeline.text6")}</dd>
             <dt>Esc</dt>
-            <dd>やめる</dd>
+            <dd>{tr("common.quit")}</dd>
           </dl>
         </div>
       )}
-      {!edgeDraft && (boundaryError || focusedBoundary) && (
-        <BoundaryGuide
-          boundary={focusedBoundary}
-          draft={draft?.key === focusedBoundary?.key ? draft : null}
-          error={boundaryError}
-          locked={focusedBoundary ? lockReason(focusedBoundary.key) : null}
-          rate={rate}
-        />
+      {!edgeDraft && !newChunk.draft && (boundaryError || edit.active) && (
+        <div className={styles.guide} role="status" aria-live="polite">
+          {boundaryError && <p className={styles.guideError}>{boundaryError}</p>}
+          <TimelineEditGuide
+            control={edit}
+            rate={rate}
+            playing={playing}
+            queue={{ running: queue.running !== null, waiting: queue.waiting.length }}
+          />
+        </div>
       )}
     </aside>
   );
@@ -806,6 +939,8 @@ const Bands = memo(function Bands({
   names,
   activeSegmentId,
   selectedSegments,
+  lanes,
+  origin,
   onJump,
 }: {
   segments: DocumentView["segments"];
@@ -817,8 +952,13 @@ const Bands = memo(function Bands({
   names: ReadonlyMap<string, string>;
   activeSegmentId: string | null;
   selectedSegments: ReadonlySet<string>;
+  lanes: ReadonlyMap<string, 0 | 1>;
+  /** 録音時刻で出すときの、録音を始めた時刻（秒）。 */
+  origin: number | null;
   onJump: (segmentId: string, start: number) => void;
 }) {
+  const timeText = (samples: number) =>
+    origin === null ? formatShort(samples, rate) : formatClockTick(origin + samples / rate, 1);
   return (
     <>
       {segments.slice(first, last).map((segment) => {
@@ -829,6 +969,8 @@ const Bands = memo(function Bands({
           segment.id === activeSegmentId ? styles.active : "",
           selectedSegments.has(segment.id) ? styles.selected : "",
           segment.locked ? styles.locked : "",
+          lanes.has(segment.id) ? styles.half : "",
+          lanes.get(segment.id) === 1 ? styles.second : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -846,11 +988,14 @@ const Bands = memo(function Bands({
                 "--band-color": bandColor(segment, colors),
               } as CSSProperties
             }
-            aria-label={`${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`}
+            aria-label={`${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`}
             title={[
-              `${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`,
-              segment.heading ? `■ ${segment.heading}` : "",
-              segment.note ? `※ ${segment.note}` : "",
+              `${primarySpeakerLabel(segment, names)} ${timeText(segment.start)}〜${timeText(segment.end)}`,
+              segment.heading
+                ? headingLine(segment.heading, segment.note)
+                : segment.note
+                  ? `※${segment.note}`
+                  : "",
             ]
               .filter(Boolean)
               .join("\n")}
@@ -893,7 +1038,7 @@ function CaretLine({
   );
 }
 
-/** 再生位置の横線。画面は動かさない（見たい所は利用者が動かす）。 */
+/** 再生位置の横線。 */
 function Playhead({
   store,
   toY,
@@ -925,55 +1070,4 @@ function useNarrowWindow(): boolean {
     return () => media.removeEventListener("change", update);
   }, [query]);
   return narrow;
-}
-
-/**
- * 境界を選んでいるあいだの案内（本文の上に重ねる）。どの境界か・動かした量・使えるキーを示す。
- */
-function BoundaryGuide({
-  boundary,
-  draft,
-  error,
-  locked,
-  rate,
-}: {
-  boundary: TimelineBoundary | null;
-  draft: BoundaryDraft | null;
-  error: string | null;
-  locked: string | null;
-  rate: number;
-}) {
-  const chunk = boundary?.kind !== "segment";
-  return (
-    <div className={styles.guide} role="status" aria-live="polite">
-      {boundary && (
-        <p className={styles.guideHead}>
-          <span className={chunk ? styles.guideChunk : styles.guideSegment}>
-            {chunk ? "チャンク境界" : "発話境界"}
-          </span>
-          <span className={styles.guideTime}>
-            {formatPrecise(draft ? draft.to : boundary.at, rate)}
-          </span>
-          {draft && draft.to !== draft.original && (
-            <span className={styles.guideDelta}>
-              {formatDelta(draft.to - draft.original, rate)}
-            </span>
-          )}
-        </p>
-      )}
-      {(error ?? locked) && <p className={styles.guideError}>{error ?? locked}</p>}
-      {boundary && !locked && (
-        <dl className={styles.guideKeys}>
-          <dt>↑ ↓</dt>
-          <dd>動かす（Shift で 10 ms ずつ）</dd>
-          <dt>← →</dt>
-          <dd>隣の境界へ（Shift でチャンク境界だけ）</dd>
-          <dt>Enter</dt>
-          <dd>{chunk ? "確定して前後を再認識" : "確定（時刻だけ直す）"}</dd>
-          <dt>Esc</dt>
-          <dd>{draft ? "動かすのをやめる" : "本文へ戻る"}</dd>
-        </dl>
-      )}
-    </div>
-  );
 }

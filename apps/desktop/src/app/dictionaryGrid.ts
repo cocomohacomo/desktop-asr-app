@@ -1,5 +1,6 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
 import { dictionaryTermProblem } from "./dictionaryCsv.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * まとめて編集のグリッド（1 行 1 語。列は用語・読み・カテゴリ・表示ゆらぎ）。
@@ -95,7 +96,7 @@ export function rowProblems(rows: readonly GridRow[]): Map<number, string> {
     if (isBlank(row)) return;
     const term = row.term.trim();
     if (!term) {
-      problems.set(i, "用語が空です");
+      problems.set(i, tr("dictionaryGrid.rowProblemsSet"));
       return;
     }
     const validationProblem = dictionaryTermProblem({
@@ -110,9 +111,9 @@ export function rowProblems(rows: readonly GridRow[]): Map<number, string> {
       return;
     }
     const seen = first.get(term);
-    if (seen !== undefined) problems.set(i, `${seen + 1} 行目と同じ用語です`);
+    if (seen !== undefined) problems.set(i, tr("dictionaryGrid.rowProblemsSet2", { seen: seen + 1 }));
     else first.set(term, i);
-    if (splitAliases(row.aliases).includes(term)) problems.set(i, "表示ゆらぎに用語と同じ表記があります");
+    if (splitAliases(row.aliases).includes(term)) problems.set(i, tr("dictionaryGrid.rowProblemsSet3"));
   });
   return problems;
 }

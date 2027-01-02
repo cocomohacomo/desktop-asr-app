@@ -5,7 +5,7 @@
   flex: 0 0 auto;
   flex-direction: column;
   /* 幅と数字の欄は Timeline.tsx が目盛りの文字数から決める（--tl-w・--tl-label）。帯は右端から 7px（引出線の水平部分と同じ）。 */
-  width: var(--tl-w, 88px);
+  width: var(--tl-w, 63px);
   min-height: 0;
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -14,9 +14,14 @@
   color: var(--text-secondary);
 }
 
+/* タイムライン編集モード: 編集する側を枠で示す。 */
+.editing {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 .head {
   flex: 0 0 auto;
-  padding: 6px 4px;
+  padding: 6px 2px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -24,11 +29,28 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
+}
+
+.needsStart {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 3px 2px;
+  border: 1px solid var(--state-warning);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--state-warning);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.25;
+  cursor: pointer;
 }
 
 .zoomButton {
-  width: calc(26px + var(--icon-grow) / 2);
+  flex: 0 1 calc(26px + var(--icon-grow) / 2);
+  min-width: 0;
+  padding: 0;
   height: calc(24px + var(--icon-grow) / 2);
   border-color: var(--border-subtle);
   background: var(--bg-panel);
@@ -60,13 +82,22 @@
   cursor: pointer;
 }
 
+/* 時刻の数字と、帯へ向けた短い印。 */
 .tick {
   position: absolute;
-  right: 0;
   left: 0;
+  width: calc(var(--tl-label, 38px) + 3px);
   height: 0;
-  border-top: 1px solid var(--border-subtle);
   pointer-events: none;
+}
+
+.tick::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  border-top: 1px solid var(--border-strong);
+  content: "";
 }
 
 .tickLabel {
@@ -84,7 +115,7 @@
 /* セグメントの帯（話者の色）。 */
 .band {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 19px);
+  left: calc(var(--tl-w, 63px) - 19px);
   width: 12px;
   padding: 0;
   border: none;
@@ -98,11 +129,28 @@
   opacity: 1;
 }
 
+/* 同じ時間に重なる発話は、帯の幅を左右に分ける。 */
+.half {
+  width: 5.5px;
+}
+
+.half.second {
+  margin-left: 6.5px;
+}
+
 .active {
-  left: calc(var(--tl-w, 88px) - 22px);
+  left: calc(var(--tl-w, 63px) - 22px);
   width: 18px;
   opacity: 1;
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);
+}
+
+.active.half {
+  width: 8px;
+}
+
+.active.half.second {
+  margin-left: 10px;
 }
 
 .selected {
@@ -121,7 +169,7 @@
 .playhead {
   position: absolute;
   right: 0;
-  left: var(--tl-label, 40px);
+  left: var(--tl-label, 38px);
   height: 0;
   border-top: 2px solid var(--state-playing);
   pointer-events: none;
@@ -131,7 +179,7 @@
 .caretLine {
   position: absolute;
   right: 0;
-  left: var(--tl-label, 40px);
+  left: var(--tl-label, 38px);
   height: 0;
   border-top: 1px solid var(--accent);
   pointer-events: none;
@@ -158,72 +206,6 @@
   z-index: 3;
 }
 
-/* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
-.boundary {
-  position: absolute;
-  left: calc(var(--tl-w, 88px) - 31px);
-  width: 29px;
-  height: 9px;
-  margin-top: -5px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: ns-resize;
-  z-index: 2;
-}
-
-.boundary::after {
-  content: "";
-  position: absolute;
-  top: 4px;
-  right: 0;
-  left: 0;
-  height: 1px;
-  background: var(--text-muted);
-  opacity: 0.55;
-}
-
-.boundary:hover::after {
-  height: 2px;
-  opacity: 1;
-}
-
-.boundary:focus-visible {
-  outline: none;
-}
-
-.boundaryFocused::after,
-.boundary:focus-visible::after {
-  top: 3px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--focus-ring);
-  opacity: 1;
-}
-
-.boundaryDraft::after {
-  top: 3px;
-  height: 3px;
-  background: var(--state-warning);
-  opacity: 1;
-}
-
-.boundaryLocked {
-  cursor: not-allowed;
-}
-
-/* 発話境界（W1-3）: 帯の幅だけの点線。チャンク境界より控えめにする。 */
-.segmentBoundary {
-  left: calc(var(--tl-w, 88px) - 23px);
-  width: 20px;
-}
-
-.segmentBoundary::after {
-  height: 0;
-  border-top: 1px dashed var(--text-muted);
-  background: transparent;
-}
-
 .draftTime {
   position: absolute;
   left: 2px;
@@ -238,16 +220,6 @@
   color: var(--text-primary);
   pointer-events: none;
   z-index: 3;
-}
-
-/* 細かい目盛り（数字なし）。拡大すると細かくなる。帯の左に短く引く。 */
-.minorTick {
-  position: absolute;
-  left: calc(var(--tl-w, 88px) - 35px);
-  width: 12px;
-  height: 0;
-  border-top: 1px solid var(--border-subtle);
-  pointer-events: none;
 }
 
 /* コンパクト表示（狭いウィンドウ）: 帯の幅だけにして、セグメントと話者の色だけを出す。 */
@@ -270,7 +242,8 @@
 }
 
 .compact .zoomButton {
-  width: calc(20px + var(--icon-grow) / 2);
+  /* 帯の幅（24px）からはみ出さない。 */
+  width: min(24px, calc(20px + var(--icon-grow) / 2));
   height: calc(20px + var(--icon-grow) / 2);
 }
 
@@ -283,26 +256,7 @@
   left: 0;
 }
 
-/* 境界は見せないが、Alt+B でフォーカスできるよう残す（フォーカスすると通常の幅に戻る）。 */
-.compact .boundary {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.segmentBoundary.boundaryFocused::after,
-.segmentBoundary:focus-visible::after {
-  height: 3px;
-  border-top: none;
-  background: var(--focus-ring);
-}
-
-.segmentBoundary.boundaryDraft::after {
-  height: 3px;
-  border-top: none;
-  background: var(--state-warning);
-}
-
-/* 境界を選んでいるあいだの案内: タイムラインの右（本文の上）に重ねる。 */
+/* 端を動かす・区間を選んでいるあいだの案内: タイムラインの右（本文の上）に重ねる。 */
 .guide {
   position: absolute;
   bottom: 12px;
@@ -326,8 +280,7 @@
   margin: 0 0 6px;
 }
 
-.guideChunk,
-.guideSegment {
+.guideChunk {
   padding: 1px 6px;
   border-radius: 999px;
   font-size: var(--type-meta-size);
@@ -337,11 +290,6 @@
 .guideChunk {
   background: var(--accent-soft);
   color: var(--accent-strong);
-}
-
-.guideSegment {
-  background: var(--bg-surface);
-  color: var(--text-secondary);
 }
 
 .guideTime {
@@ -379,12 +327,19 @@
   margin: 0;
 }
 
+/* 下の中央に浮く再生バーと重なる幅では、その上に出す。 */
+@media (max-width: 1300px) {
+  .guide {
+    bottom: 80px;
+  }
+}
+
 /* スマホの幅: タイムラインの右に収まらないので、画面の下に重ねる。 */
 @media (max-width: 600px) {
   .guide {
     position: fixed;
     right: 8px;
-    bottom: 40px;
+    bottom: 104px;
     left: 8px;
     width: auto;
   }

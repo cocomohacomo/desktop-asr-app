@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_UI_PREFS, parseUiPrefs } from "./uiPrefs.ts";
+import { DEFAULT_UI_PREFS, parseUiPrefs, sideWidth } from "./uiPrefs.ts";
 import { appearanceAttrs } from "./appearance.ts";
 
 describe("parseUiPrefs", () => {
@@ -33,6 +33,39 @@ describe("parseUiPrefs", () => {
     expect(scale('{"buttonSize":"small"}')).toBe("1");
     expect(scale('{"buttonSize":"large"}')).toBe("2");
     expect(scale('{"buttonSize":"huge","iconSize":"small"}')).toBe("1.5");
+  });
+
+  it("前の既定のままのクイックメニューだけを、新しい既定へ移す", () => {
+    const old = {
+      left: ["home", "save", "undo", "redo", "copyAll"],
+      center: ["documentName", "projectInfo", "saveState"],
+      right: ["findInText", "exportText", "openSettings"],
+    };
+    const center = (saved: unknown) => parseUiPrefs(JSON.stringify(saved)).quick.center;
+    expect(center({ quick: old })).toEqual(["documentName", "saveState"]);
+    expect(center({ quick: { ...old, left: ["home"] } })).toEqual(old.center);
+    // 新しい既定になった後に、自分で戻した割り付けは変えない。
+    expect(center({ quick: old, quickRev: 2 })).toEqual(old.center);
+  });
+
+  it("開いたままにしていたサイドメニューは、ピン留めにする", () => {
+    const menu = (saved: unknown) => parseUiPrefs(JSON.stringify({ sideMenu: saved })).sideMenu;
+    expect(menu({ open: true })).toMatchObject({ open: true, pinned: true, width: 304 });
+    expect(menu({ open: false })).toMatchObject({ pinned: false });
+    expect(menu({ open: true, pinned: false, width: 9999 })).toMatchObject({ pinned: false, width: 640 });
+  });
+
+  it("「戻る」「進む」の秒数は 1 秒が既定で、前の版の保存にも入る", () => {
+    const sec = (assist: unknown) => parseUiPrefs(JSON.stringify({ assist })).assist.seekSec;
+    expect(sec({ rewindSec: 3 })).toBe(1);
+    expect(sec({ seekSec: 5 })).toBe(5);
+    expect(sec({ seekSec: 0 })).toBe(0.1);
+  });
+
+  it("サイドメニューのパネルは、覚えた幅が狭くてもカードが 2 列入る幅にする", () => {
+    expect(sideWidth(304, "medium")).toBeGreaterThan(sideWidth(304, "small"));
+    expect(sideWidth(304, "large")).toBeGreaterThan(sideWidth(304, "medium"));
+    expect(sideWidth(500, "large")).toBe(500);
   });
 
   it("テーマは明るさに合わせて選ぶ", () => {

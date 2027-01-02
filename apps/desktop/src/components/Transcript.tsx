@@ -54,6 +54,7 @@ import { useCaretKeeper } from "../app/useCaretKeeper.ts";
 import { useInputGuard } from "../app/useInputGuard.ts";
 import { useNameEditing } from "../app/useNameEditing.ts";
 import { useFollowTail } from "../app/useFollowTail.ts";
+import { useRowHeights } from "../app/useRowHeights.ts";
 import { useTextReveal, type ShownPartials } from "../app/useTextReveal.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
 import type { CaretGoal } from "../app/verticalCaret.ts";
@@ -65,6 +66,7 @@ import {
   type TranscriptActions,
 } from "./TranscriptParagraph.tsx";
 import styles from "./Transcript.module.css";
+import { tr } from "../i18n.ts";
 
 const REJECTED: CommandResult = { status: "rejected", code: "PendingEdit", message: "" };
 
@@ -73,6 +75,8 @@ export interface TranscriptApi {
   history: (direction: HistoryDirection) => void;
   /** いまの選択と、同じ段落の中で選んでいる文字（段落をまたぐ選択・選択なしなら空）。本文の外なら null。 */
   selection: () => (BodySelection & { text: string }) | null;
+  /** 本文で最後に選んでいた所（フォーカスがほかへ移っていてもよい）。 */
+  lastSelection: () => BodySelection | null;
   /** 選択を置いて本文にフォーカスを移す。 */
   select: (selection: BodySelection, reveal?: boolean) => void;
   /** 選択・キャレットだけを戻す（画面は動かさない）。 */
@@ -249,14 +253,16 @@ export function Transcript({
     target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
   useFollowTail(bodyRef, tailRef, Boolean(partial ?? listening));
+  useRowHeights(bodyRef);
 
-  const { textHost, restorePoints, lastCaret } = useBodySelection({
+  const { textHost, restorePoints, carry, lastCaret, lastSelection } = useBodySelection({
     bodyRef,
     crossSelection,
+    segments: document?.segments,
     readOnly,
     holding,
   });
-  useCaretKeeper({ bodyRef, document, holding, restore: restorePoints });
+  useCaretKeeper({ bodyRef, holding, lastSelection, carry, restore: restorePoints });
   useInputGuard(bodyRef, (text) => editing.editSelection(text));
 
   const caret = useCaretOperation({
@@ -305,6 +311,7 @@ export function Transcript({
         }
         return { ...points, text: singleLine(hostTexts(root).map((n) => n.data).join("")) };
       },
+      lastSelection: () => lastSelection.current,
       restore: restorePoints,
       caretPosition: editing.caretPosition,
       rememberForUndo: () => {
@@ -347,7 +354,8 @@ export function Transcript({
     request: nameEditRequest,
     updates,
     textHost,
-    lastCaret,
+    lastSelection,
+    restore: restorePoints,
     onClose: () => setSelected(new Set()),
     onRevert: (back) => editing.runHistory("undo", back),
   });
@@ -493,7 +501,7 @@ export function Transcript({
   };
 
   return (
-    <section className={styles.pane} aria-label="文字起こし">
+    <section className={styles.pane} aria-label={tr("common.transcription")}>
       <div
         className={[
           styles.body,
@@ -568,7 +576,7 @@ export function Transcript({
           >
             {showSpeakers && (
               <span className={styles.speakerLabel}>
-                <span className={styles.speaker}>認識途中</span>
+                <span className={styles.speaker}>{tr("transcript.text")}</span>
                 <span className={styles.speakerSep} aria-hidden>
                   {" : "}
                 </span>
@@ -590,10 +598,10 @@ export function Transcript({
           <div ref={tailRef} className={styles.listening}>
             <span className={styles.listeningDot} aria-hidden />
             {listening === "preparing"
-              ? "録音しています。文字は音声認識の準備ができてから出ます。"
+              ? tr("transcript.text2")
               : segments.length === 0
-                ? "聞き取っています。文字は話の区切りごとに出ます。"
-                : "聞き取り中"}
+                ? tr("transcript.text3")
+                : tr("transcript.text4")}
           </div>
         )}
         {document && document.segments.length === 0 && !partial && empty}

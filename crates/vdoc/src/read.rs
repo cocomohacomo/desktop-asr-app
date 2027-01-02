@@ -4,6 +4,7 @@
 //! サイズ・圧縮率）→ Manifest（形式・版）→ 全エントリの展開（CRC・サイズ・SHA-256）→
 //! JSON（深さ・文字列長・形）→ 参照整合性（ID・話者・文字時刻・時間範囲・音声長）。
 
+use messages::tr;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
@@ -110,19 +111,16 @@ impl FileStamp {
 /// 指紋を取れない: ZIP として読めなければ「.vdoc でない」、それ以外は入出力の失敗。
 fn stamp_error(e: &std::io::Error) -> VdocError {
     if e.kind() == std::io::ErrorKind::InvalidData {
-        VdocError::new(
-            VdocErrorKind::NotVdoc,
-            format!(".vdoc（ZIP）として読めません: {e}"),
-        )
+        VdocError::new(VdocErrorKind::NotVdoc, tr!("vdocRead.stampError", e = e))
     } else {
-        VdocError::io("ファイルを開けません", e)
+        VdocError::io(tr!("vdocRead.stampError2"), e)
     }
 }
 
 fn invalid_zip(reason: &str) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        format!("ZIP として読めません: {reason}"),
+        tr!("vdocRead.invalidZip", reason = reason),
     )
 }
 
@@ -159,7 +157,7 @@ fn central_directory_start(file: &mut File, len: u64) -> std::io::Result<u64> {
     let max_window = EOCD_LEN + usize::from(u16::MAX);
     let window = usize::try_from(len).map_or(max_window, |len| len.min(max_window));
     if window < EOCD_LEN {
-        return Err(invalid_zip("短すぎます"));
+        return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart")));
     }
     let mut tail = vec![0_u8; window];
     let tail_pos = len - window as u64;
@@ -171,7 +169,7 @@ fn central_directory_start(file: &mut File, len: u64) -> std::io::Result<u64> {
             tail[i..i + 4] == EOCD_SIG
                 && i as u64 + EOCD_LEN as u64 + le_u16(&tail, i + 20) == window as u64
         })
-        .ok_or_else(|| invalid_zip("終端の記録（EOCD）がありません"))?;
+        .ok_or_else(|| invalid_zip(tr!("vdocRead.centralDirectoryStart2")))?;
     let eocd = &tail[eocd_in_tail..];
     let eocd_pos = tail_pos + eocd_in_tail as u64;
     let (mut entries, mut dir_size, mut dir_offset) =
@@ -181,23 +179,23 @@ fn central_directory_start(file: &mut File, len: u64) -> std::io::Result<u64> {
     if zip64 {
         let locator_pos = eocd_pos
             .checked_sub(ZIP64_LOCATOR_LEN as u64)
-            .ok_or_else(|| invalid_zip("ZIP64 の位置の記録がありません"))?;
+            .ok_or_else(|| invalid_zip(tr!("vdocRead.centralDirectoryStart3")))?;
         let mut locator = [0_u8; ZIP64_LOCATOR_LEN];
         read_at(file, locator_pos, &mut locator)?;
         if locator[..4] != ZIP64_LOCATOR_SIG {
-            return Err(invalid_zip("ZIP64 の位置の記録がありません"));
+            return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart3")));
         }
         let record_pos = le_u64(&locator, 8);
         if record_pos
             .checked_add(ZIP64_EOCD_LEN as u64)
             .is_none_or(|end| end > locator_pos)
         {
-            return Err(invalid_zip("ZIP64 の終端の記録の位置が範囲外です"));
+            return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart4")));
         }
         let mut record = [0_u8; ZIP64_EOCD_LEN];
         read_at(file, record_pos, &mut record)?;
         if record[..4] != ZIP64_EOCD_SIG {
-            return Err(invalid_zip("ZIP64 の終端の記録がありません"));
+            return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart5")));
         }
         entries = le_u64(&record, 32);
         dir_size = le_u64(&record, 40);
@@ -205,14 +203,14 @@ fn central_directory_start(file: &mut File, len: u64) -> std::io::Result<u64> {
         dir_end = record_pos;
     }
     if dir_size > MAX_DIRECTORY_BYTES {
-        return Err(invalid_zip("中央ディレクトリが大きすぎます"));
+        return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart6")));
     }
     let start = dir_end
         .checked_sub(dir_size)
-        .ok_or_else(|| invalid_zip("中央ディレクトリの大きさが範囲外です"))?;
+        .ok_or_else(|| invalid_zip(tr!("vdocRead.centralDirectoryStart7")))?;
     // 記録された位置は、前に付いたデータの分だけ実際より小さいことはあっても大きくはない。
     if dir_offset > start || (entries == 0) != (dir_size == 0) {
-        return Err(invalid_zip("中央ディレクトリの位置・件数が合いません"));
+        return Err(invalid_zip(tr!("vdocRead.centralDirectoryStart8")));
     }
     Ok(start)
 }
@@ -281,7 +279,7 @@ fn zip_error(context: &str, error: &zip::result::ZipError) -> VdocError {
 /// エントリ名の検査（Zip Slip・絶対パス・ドライブ・制御文字を拒否）。
 pub(crate) fn check_name(raw: &[u8], limits: &Limits) -> VdocResult<String> {
     let Ok(name) = std::str::from_utf8(raw) else {
-        return unsafe_("エントリ名が UTF-8 ではありません。");
+        return unsafe_(tr!("vdocRead.checkName"));
     };
     let bad = name.is_empty()
         || raw.len() > limits.max_name_bytes
@@ -293,7 +291,10 @@ pub(crate) fn check_name(raw: &[u8], limits: &Limits) -> VdocResult<String> {
             .split('/')
             .any(|c| c.is_empty() || c == "." || c == ".." || c.ends_with([' ', '.']));
     if bad {
-        return unsafe_(format!("安全でないエントリ名です: {name:?}"));
+        return unsafe_(tr!(
+            "vdocRead.checkName2",
+            name = format_args!("{:?}", name)
+        ));
     }
     Ok(name.to_owned())
 }
@@ -305,7 +306,7 @@ pub(crate) fn check_json_shape(bytes: &[u8], limits: &Limits, name: &str) -> Vdo
         if in_string {
             string_len += 1;
             if string_len > limits.max_string_bytes {
-                return unsafe_(format!("{name}: 文字列が長すぎます。"));
+                return unsafe_(tr!("vdocRead.checkJsonShape", name = name));
             }
             if escaped {
                 escaped = false;
@@ -324,7 +325,7 @@ pub(crate) fn check_json_shape(bytes: &[u8], limits: &Limits, name: &str) -> Vdo
             b'[' | b'{' => {
                 depth += 1;
                 if depth > limits.max_json_depth {
-                    return unsafe_(format!("{name}: 入れ子が深すぎます。"));
+                    return unsafe_(tr!("vdocRead.checkJsonShape2", name = name));
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
@@ -338,8 +339,12 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8], limits: &Limits, name: &str) ->
     crate::progress::check()?;
     check_json_shape(bytes, limits, name)?;
     crate::progress::check()?;
-    serde_json::from_slice(bytes)
-        .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name} の形が不正です: {e}")))
+    serde_json::from_slice(bytes).map_err(|e| {
+        VdocError::new(
+            VdocErrorKind::Schema,
+            tr!("vdocRead.parseJson", name = name, e = e),
+        )
+    })
 }
 
 /// 「Major.Minor」を読む。
@@ -368,47 +373,44 @@ struct Container {
 
 impl Container {
     fn open(path: &Path, limits: &Limits) -> VdocResult<Self> {
-        let file = File::open(path).map_err(|e| VdocError::io("ファイルを開けません", &e))?;
+        let file = File::open(path).map_err(|e| VdocError::io(tr!("vdocRead.stampError2"), &e))?;
         let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| match e {
-            zip::result::ZipError::Io(io) => VdocError::io("ファイルを読めません", &io),
-            other => VdocError::new(
-                VdocErrorKind::NotVdoc,
-                format!(".vdoc（ZIP）として読めません: {other}"),
-            ),
+            zip::result::ZipError::Io(io) => VdocError::io(tr!("vdocRead.open"), &io),
+            other => VdocError::new(VdocErrorKind::NotVdoc, tr!("vdocRead.open2", other = other)),
         })?;
         if zip.len() > limits.max_entries {
-            return unsafe_(format!("エントリが多すぎます（{} 件）。", zip.len()));
+            return unsafe_(tr!("vdocRead.open3", count = zip.len()));
         }
         let mut entries = HashMap::new();
         let mut folded = HashSet::new();
         for index in 0..zip.len() {
             let f = zip
                 .by_index_raw(index)
-                .map_err(|e| zip_error("エントリを読めません", &e))?;
+                .map_err(|e| zip_error(tr!("vdocRead.open4"), &e))?;
             let name = check_name(f.name_raw(), limits)?;
             if !folded.insert(name.to_lowercase()) {
-                return unsafe_(format!("エントリ名が重複しています: {name}"));
+                return unsafe_(tr!("vdocRead.open5", name = name));
             }
             if f.encrypted() {
-                return unsafe_(format!("暗号化されたエントリは扱えません: {name}"));
+                return unsafe_(tr!("vdocRead.open6", name = name));
             }
             if f.is_dir() || f.is_symlink() {
-                return unsafe_(format!("フォルダ・リンクのエントリは扱えません: {name}"));
+                return unsafe_(tr!("vdocRead.open7", name = name));
             }
             let compression = match f.compression() {
                 CompressionMethod::Stored => Compression::Stored,
                 CompressionMethod::Deflated => Compression::Deflated,
-                other => return unsafe_(format!("対応していない圧縮方式です（{other}）: {name}")),
+                other => return unsafe_(tr!("vdocRead.open8", other = other, name = name)),
             };
             let size = f.size();
             if compression == Compression::Stored && f.compressed_size() != size {
-                return corrupt(format!("無圧縮エントリの大きさが合いません: {name}"));
+                return corrupt(tr!("vdocRead.open9", name = name));
             }
             if compression == Compression::Deflated
                 && size > limits.ratio_floor_bytes
                 && size / f.compressed_size().max(1) > limits.max_ratio
             {
-                return unsafe_(format!("圧縮率が異常です（展開爆弾の疑い）: {name}"));
+                return unsafe_(tr!("vdocRead.open10", name = name));
             }
             entries.insert(
                 name,
@@ -429,12 +431,12 @@ impl Container {
         if let Some(max) = keep
             && info.size > max
         {
-            return unsafe_(format!("{name} が大きすぎます（{} バイト）。", info.size));
+            return unsafe_(tr!("vdocRead.digest", name = name, size = info.size));
         }
         let mut f = self
             .zip
             .by_index(info.index)
-            .map_err(|e| zip_error(&format!("{name} を読めません"), &e))?;
+            .map_err(|e| zip_error(&tr!("vdocRead.digest2", name = name), &e))?;
         let mut hasher = Sha256::new();
         let mut kept = keep.map(|_| Vec::with_capacity(usize::try_from(info.size).unwrap_or(0)));
         let mut buffer = vec![0u8; 1 << 16];
@@ -448,7 +450,7 @@ impl Container {
             }
             total += n as u64;
             if total > info.size {
-                return corrupt(format!("{name} の大きさが宣言と違います。"));
+                return corrupt(tr!("vdocRead.digest3", name = name));
             }
             hasher.update(&buffer[..n]);
             crate::progress::advance(n as u64);
@@ -458,7 +460,7 @@ impl Container {
             }
         }
         if total != info.size {
-            return corrupt(format!("{name} の大きさが宣言と違います。"));
+            return corrupt(tr!("vdocRead.digest3", name = name));
         }
         Ok(Digested {
             sha256: hex(&hasher.finalize()),
@@ -489,21 +491,21 @@ fn check_expanded_totals<'a>(
     for (name, size) in entries {
         if name == MANIFEST {
             if size > MAX_MANIFEST_BYTES {
-                return unsafe_("Manifest が大きすぎます。");
+                return unsafe_(tr!("vdocRead.checkExpandedTotals"));
             }
             continue;
         }
         if Some(name) == audio_entry {
             if size > limits.max_audio_bytes {
-                return unsafe_("音声が大きすぎます。");
+                return unsafe_(tr!("vdocRead.checkExpandedTotals2"));
             }
             continue;
         }
-        non_audio_total = non_audio_total
-            .checked_add(size)
-            .ok_or_else(|| VdocError::new(VdocErrorKind::Unsafe, "展開後の合計が大きすぎます。"))?;
+        non_audio_total = non_audio_total.checked_add(size).ok_or_else(|| {
+            VdocError::new(VdocErrorKind::Unsafe, tr!("vdocRead.checkExpandedTotals3"))
+        })?;
         if non_audio_total > limits.max_total_bytes {
-            return unsafe_("音声以外の展開後の合計が大きすぎます。");
+            return unsafe_(tr!("vdocRead.checkExpandedTotals4"));
         }
     }
     Ok(())
@@ -513,40 +515,43 @@ fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> 
     if manifest.format != FORMAT_NAME {
         return fail(
             VdocErrorKind::NotVdoc,
-            format!("形式が .vdoc ではありません: {:?}", manifest.format),
+            tr!(
+                "vdocRead.checkManifest",
+                format = format_args!("{:?}", manifest.format)
+            ),
         );
     }
     let Some((major, _)) = parse_version(&manifest.format_version) else {
         return fail(
             VdocErrorKind::Schema,
-            format!("版の形式が不正です: {:?}", manifest.format_version),
+            tr!(
+                "vdocRead.checkManifest2",
+                format_version = format_args!("{:?}", manifest.format_version)
+            ),
         );
     };
     if major != FORMAT_MAJOR {
         return fail(
             VdocErrorKind::UnsupportedVersion,
-            format!(
-                "この .vdoc の版（{}）には対応していません。新しいアプリで開いてください。",
-                manifest.format_version
+            tr!(
+                "vdocRead.checkManifest3",
+                format_version = manifest.format_version
             ),
         );
     }
     let mut listed = HashSet::new();
     for entry in &manifest.entries {
         if entry.path == MANIFEST || !listed.insert(entry.path.as_str()) {
-            return corrupt(format!("Manifest のエントリが不正です: {}", entry.path));
+            return corrupt(tr!("vdocRead.checkManifest4", path = entry.path));
         }
         let Some(info) = container.entries.get(&entry.path) else {
-            return corrupt(format!("{} がありません。", entry.path));
+            return corrupt(tr!("vdocRead.checkManifest5", path = entry.path));
         };
         if info.size != entry.size || info.compression != entry.compression {
-            return corrupt(format!(
-                "{} の大きさ・圧縮方式が Manifest と違います。",
-                entry.path
-            ));
+            return corrupt(tr!("vdocRead.checkManifest6", path = entry.path));
         }
         if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return corrupt(format!("{} のチェックサムの形式が不正です。", entry.path));
+            return corrupt(tr!("vdocRead.checkManifest7", path = entry.path));
         }
     }
     if let Some(stray) = container
@@ -554,11 +559,11 @@ fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> 
         .keys()
         .find(|n| *n != MANIFEST && !listed.contains(n.as_str()))
     {
-        return unsafe_(format!("Manifest に無いエントリがあります: {stray}"));
+        return unsafe_(tr!("vdocRead.checkManifest8", stray = stray));
     }
     for required in REQUIRED {
         if !listed.contains(required) {
-            return corrupt(format!("必須のエントリ {required} がありません。"));
+            return corrupt(tr!("vdocRead.checkManifest9", required = required));
         }
     }
     Ok(())
@@ -594,7 +599,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let stamp = FileStamp::of(path).map_err(|e| stamp_error(&e))?;
     let mut container = Container::open(path, limits)?;
     if !container.entries.contains_key(MANIFEST) {
-        return fail(VdocErrorKind::NotVdoc, "manifest.json がありません。");
+        return fail(VdocErrorKind::NotVdoc, tr!("vdocRead.openWithLimits"));
     }
     let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
     let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
@@ -614,7 +619,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         limits,
     )?;
     let Some(project_id) = Id16::parse(&project.project_id) else {
-        return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
+        return fail(VdocErrorKind::Reference, tr!("vdocRead.openWithLimits2"));
     };
     crate::recovery_binding::validate_project_identity(&project.extra, &project_id.to_string())?;
     check_settings(&project.asr_settings)?;
@@ -693,7 +698,7 @@ fn check_project_metadata(project: &ProjectFile) -> VdocResult<()> {
         .or_else(|message| {
             fail(
                 VdocErrorKind::Schema,
-                format!("メタ情報が不正です: {message}"),
+                tr!("vdocRead.checkProjectMetadata", message = message),
             )
         })
 }
@@ -703,15 +708,15 @@ fn check_settings(settings: &crate::ProjectSettings) -> VdocResult<()> {
     let bad = |message: &str| {
         fail(
             VdocErrorKind::Schema,
-            format!("ASR 設定が不正です: {message}"),
+            tr!("vdocRead.checkSettings", message = message),
         )
     };
     if settings.dictionaries.len() > crate::MAX_PROJECT_DICTIONARIES {
-        return bad("辞書が多すぎます。");
+        return bad(tr!("vdocRead.checkSettings2"));
     }
     if let Some(known) = &settings.known_speakers {
         if known.len() > crate::MAX_PROJECT_DICTIONARIES {
-            return bad("既知話者が多すぎます。");
+            return bad(tr!("vdocRead.checkSettings3"));
         }
         let mut seen = HashSet::new();
         for person in known {
@@ -720,11 +725,11 @@ fn check_settings(settings: &crate::ProjectSettings) -> VdocResult<()> {
                     || text.chars().count() > 64
                     || text.chars().any(char::is_control)
                 {
-                    return bad("既知話者の ID・名前が不正です。");
+                    return bad(tr!("vdocRead.checkSettings4"));
                 }
             }
             if !seen.insert(person.id.as_str()) {
-                return bad("同じ既知話者が 2 回あります。");
+                return bad(tr!("vdocRead.checkSettings5"));
             }
         }
     }
@@ -732,11 +737,11 @@ fn check_settings(settings: &crate::ProjectSettings) -> VdocResult<()> {
     for dictionary in &settings.dictionaries {
         for text in [&dictionary.id, &dictionary.name] {
             if text.is_empty() || text.chars().count() > 64 || text.chars().any(char::is_control) {
-                return bad("辞書の ID・名前が不正です。");
+                return bad(tr!("vdocRead.checkSettings6"));
             }
         }
         if !seen.insert(dictionary.id.as_str()) {
-            return bad("同じ辞書が 2 回あります。");
+            return bad(tr!("vdocRead.checkSettings7"));
         }
     }
     Ok(())
@@ -757,17 +762,17 @@ fn read_history(
         .filter(|e| e.path.starts_with(BLOB_PREFIX))
     {
         if blob_sha(&entry.path) != Some(entry.sha256.as_str()) {
-            return corrupt(format!("{} の名前と中身が合いません。", entry.path));
+            return corrupt(tr!("vdocRead.readHistory", path = entry.path));
         }
         if entry.size > limits.max_entry_bytes {
-            return unsafe_(format!("{} が大きすぎます。", entry.path));
+            return unsafe_(tr!("vdocRead.readHistory2", path = entry.path));
         }
         *total += entry.size;
         if *total > limits.max_total_bytes {
-            return unsafe_("展開後の合計が大きすぎます。");
+            return unsafe_(tr!("vdocRead.checkExpandedTotals3"));
         }
         if container.digest(&entry.path, None)?.sha256 != entry.sha256 {
-            return corrupt(format!("{} のチェックサムが合いません。", entry.path));
+            return corrupt(tr!("vdocRead.readHistory3", path = entry.path));
         }
         blobs.insert(entry.sha256.clone());
     }
@@ -819,7 +824,7 @@ pub fn load_revision_with_limits(
 ) -> VdocResult<RestoredRevision> {
     let mut container = Container::open(path, limits)?;
     if !container.entries.contains_key(MANIFEST) {
-        return fail(VdocErrorKind::NotVdoc, "manifest.json がありません。");
+        return fail(VdocErrorKind::NotVdoc, tr!("vdocRead.openWithLimits"));
     }
     let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
     let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
@@ -833,7 +838,7 @@ pub fn load_revision_with_limits(
     if manifest.entry(REVISIONS).is_none() {
         return fail(
             VdocErrorKind::Reference,
-            "このファイルには保存履歴がありません。",
+            tr!("vdocRead.loadRevisionWithLimits"),
         );
     }
     let file: RevisionsFile = parse_json(
@@ -847,7 +852,7 @@ pub fn load_revision_with_limits(
     let Some(revision) = history.get(id) else {
         return fail(
             VdocErrorKind::Reference,
-            format!("保存履歴 {id} がありません。"),
+            tr!("vdocRead.loadRevisionWithLimits2", id = id),
         );
     };
     let mut read = |name: &str| -> VdocResult<Vec<u8>> {
@@ -892,19 +897,16 @@ fn audio_entry(
         .map(str::to_owned);
     let entry = manifest.entry(&meta.entry);
     let (Some(extension), Some(entry)) = (extension, entry) else {
-        return corrupt(format!("音声 {} がありません。", meta.entry));
+        return corrupt(tr!("vdocRead.audioEntry", entry = meta.entry));
     };
     if entry.compression != Compression::Stored || !entry.required {
-        return corrupt("音声は必須・無圧縮のエントリでなければなりません。");
+        return corrupt(tr!("vdocRead.audioEntry2"));
     }
     if entry.size > limits.max_audio_bytes {
-        return unsafe_("音声が大きすぎます。");
+        return unsafe_(tr!("vdocRead.checkExpandedTotals2"));
     }
     if meta.sample_rate != project.sample_rate || meta.channels == 0 {
-        return fail(
-            VdocErrorKind::Reference,
-            "音声の形式が文書の時間軸と合いません。",
-        );
+        return fail(VdocErrorKind::Reference, tr!("vdocRead.audioEntry3"));
     }
     let Digested {
         sha256,
@@ -913,10 +915,10 @@ fn audio_entry(
         ..
     } = container.digest(&meta.entry, None)?;
     if sha256 != entry.sha256 {
-        return corrupt(format!("{} のチェックサムが合いません。", meta.entry));
+        return corrupt(tr!("vdocRead.audioEntry4", entry = meta.entry));
     }
     let Some(offset) = start else {
-        return corrupt("音声の位置を決められません。");
+        return corrupt(tr!("vdocRead.audioEntry5"));
     };
     Ok(AudioEntry {
         meta: meta.clone(),
@@ -939,10 +941,10 @@ fn unknown_entries(
             continue;
         }
         if entry.size > limits.max_entry_bytes {
-            return unsafe_(format!("{} が大きすぎます。", entry.path));
+            return unsafe_(tr!("vdocRead.readHistory2", path = entry.path));
         }
         if container.digest(&entry.path, None)?.sha256 != entry.sha256 {
-            return corrupt(format!("{} のチェックサムが合いません。", entry.path));
+            return corrupt(tr!("vdocRead.readHistory3", path = entry.path));
         }
         unknown.push(entry.clone());
     }
@@ -990,7 +992,7 @@ fn verified(
     total: &mut u64,
 ) -> VdocResult<Vec<u8>> {
     let Some(entry) = manifest.entry(name) else {
-        return corrupt(format!("必須のエントリ {name} がありません。"));
+        return corrupt(tr!("vdocRead.verified", name = name));
     };
     let Digested {
         sha256,
@@ -999,11 +1001,11 @@ fn verified(
         ..
     } = container.digest(name, Some(limits.max_entry_bytes))?;
     if sha256 != entry.sha256 {
-        return corrupt(format!("{name} のチェックサムが合いません。"));
+        return corrupt(tr!("vdocRead.verified2", name = name));
     }
     *total += size;
     if *total > limits.max_total_bytes {
-        return unsafe_("展開後の合計が大きすぎます。");
+        return unsafe_(tr!("vdocRead.checkExpandedTotals3"));
     }
     Ok(bytes.unwrap_or_default())
 }

@@ -4,6 +4,7 @@
 //! 別々の時計で動くので、届いた長さの差を見て時間軸をそろえる。片方を使えなくなっても
 //! もう片方で録音を続け、使えないほうは無音で埋めながら裏で開き直す。
 
+use messages::tr;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -146,7 +147,7 @@ impl Lane {
         }
         let reason = match read {
             SourceRead::Ok => return None,
-            SourceRead::Ended => "入力が終わりました".to_owned(),
+            SourceRead::Ended => tr!("audioMeeting.poll").to_owned(),
             SourceRead::Failed(reason) => reason,
         };
         if let Some(mut source) = self.source.take() {
@@ -204,9 +205,10 @@ impl Lane {
         }
         Some(SourceNotice {
             kind: SourceNoticeKind::Restored,
-            message: format!(
-                "{}をまた録音できるようになりました（{name}）。",
-                self.input.label
+            message: tr!(
+                "audioMeeting.takeReopened",
+                label = self.input.label,
+                name = name
             ),
         })
     }
@@ -271,7 +273,7 @@ impl MeetingSource {
             notices: VecDeque::new(),
             drop_reported: false,
             stopping: false,
-            name: format!("Web会議（{}）", names.join(" ＋ ")),
+            name: tr!("audioMeeting.open", join = names.join(" ＋ ")),
         };
         for i in 0..2 {
             if source.lanes[i].source.is_none() {
@@ -289,9 +291,11 @@ impl MeetingSource {
         let lane = &mut self.lanes[index];
         self.notices.push_back(SourceNotice {
             kind: SourceNoticeKind::Lost,
-            message: format!(
-                "{}を録音できません（{reason}）。{other}だけで録音を続け、使えるようになったら自動で戻します。",
-                lane.input.label
+            message: tr!(
+                "audioMeeting.lost",
+                label = lane.input.label,
+                reason = reason,
+                other = other
             ),
         });
         lane.reopen();
@@ -304,10 +308,10 @@ impl MeetingSource {
             if missing > 0 && !std::mem::replace(&mut self.drop_reported, true) {
                 self.notices.push_back(SourceNotice {
                     kind: SourceNoticeKind::Dropped,
-                    message: format!(
-                        "処理が追いつかず、{}の入力が {:.2} 秒分欠けました（無音で埋めて時間を保っています）。以後の欠落も同様に埋めます。",
-                        lane.input.label,
-                        seconds(missing)
+                    message: tr!(
+                        "audioMeeting.reportDrops",
+                        label = lane.input.label,
+                        seconds = format_args!("{:.2}", seconds(missing))
                     ),
                 });
             }

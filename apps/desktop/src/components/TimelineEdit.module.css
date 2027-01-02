@@ -1,0 +1,164 @@
+/* タイムライン編集モード: 選んだ区間と、編集する位置を示すカーソル。 */
+.range {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-right: 3px solid var(--accent);
+  background: var(--accent);
+  opacity: 0.16;
+  pointer-events: none;
+}
+
+.queue {
+  margin: 0 0 4px;
+  color: var(--accent);
+}
+
+/* 文字起こしの順番を待っている範囲。 */
+.waiting {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border: 1px solid var(--accent);
+  background: repeating-linear-gradient(135deg, var(--accent) 0 1px, transparent 1px 6px);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* 選んだチャンクの端のつまみ（線は出さず、載せたときだけ見せる）。 */
+.edge {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 11px;
+  margin-top: -6px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 3;
+}
+
+.edge:hover::after {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  left: 0;
+  border-top: 2px dashed var(--accent);
+  content: "";
+}
+
+.cursor {
+  --cursor-color: var(--accent);
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  outline: none;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* 高さの無い要素なので、フォーカスの枠は上下 2 本の線に見える。フォーカスは「▶」の点滅で示す。 */
+.cursor:focus-visible {
+  outline: none;
+}
+
+.held {
+  --cursor-color: var(--state-warning);
+}
+
+/* 「▶」と細い線 1 本。点滅するのは「▶」だけで、線は点いたまま位置を示す。 */
+.line {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--cursor-color);
+}
+
+.line::before {
+  position: absolute;
+  top: -6px;
+  left: 0;
+  border: 6px solid transparent;
+  border-right-width: 0;
+  border-left: 10px solid var(--cursor-color);
+  content: "";
+}
+
+.cursor:focus .line::before {
+  animation: blink 1.06s step-end infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor:focus .line::before {
+    animation: none;
+  }
+}
+
+.time {
+  position: absolute;
+  top: 8px;
+  left: 1px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--cursor-color);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+
+.span {
+  font-family: var(--type-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.delta {
+  font-family: var(--type-mono);
+  color: var(--state-playing);
+}
+
+.keys {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.keys dt {
+  font-family: var(--type-mono);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.keys dd {
+  margin: 0;
+}

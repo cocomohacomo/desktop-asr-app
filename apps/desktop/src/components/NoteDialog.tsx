@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./NoteDialog.module.css";
+import { tr } from "../i18n.ts";
 
 export interface NoteDialogProps {
   /** 対象の発話の先頭（本文の抜き出し）と時刻。 */
@@ -9,6 +10,8 @@ export interface NoteDialogProps {
   heading: string;
   note: string;
   onSave: (heading: string, note: string) => void;
+  /** 見出しとメモを消す（まだ付いていなければ渡さない）。 */
+  onDelete?: () => void;
   onCancel: () => void;
 }
 
@@ -16,7 +19,7 @@ const HEADING_MAX = 120;
 const NOTE_MAX = 2000;
 
 /** 発話の見出し（議題の区切り）とメモ（要調査など）を直す。空にすると外す。 */
-export function NoteDialog({ excerpt, heading, note, onSave, onCancel }: NoteDialogProps) {
+export function NoteDialog({ excerpt, heading, note, onSave, onDelete, onCancel }: NoteDialogProps) {
   const undoKey = useShortcutKeys("undo");
   const [h, setH] = useState(heading);
   const [n, setN] = useState(note);
@@ -24,21 +27,23 @@ export function NoteDialog({ excerpt, heading, note, onSave, onCancel }: NoteDia
   const noteTooLong = [...n].length > NOTE_MAX;
   return (
     <ConfirmDialog
-      title="見出し・メモ"
-      body={`対象: ${excerpt}`}
-      confirmLabel="保存"
+      title={tr("noteDialog.title")}
+      body={tr("noteDialog.body", { excerpt })}
+      confirmLabel={tr("common.save")}
       confirmDisabled={headingTooLong || noteTooLong}
+      secondaryLabel={tr("common.delete")}
+      onSecondary={onDelete}
       onCancel={onCancel}
       onConfirm={() => onSave(h.replace(/[\r\n]+/g, " ").trim(), n.trim())}
     >
       <label className={styles.field}>
-        <span className={styles.label}>見出し（この発話の前に区切りを入れます）</span>
+        <span className={styles.label}>{tr("noteDialog.text")}</span>
         <input
           data-autofocus
           className={styles.input}
           value={h}
           maxLength={HEADING_MAX + 20}
-          placeholder="例: 議題 2 予算"
+          placeholder={tr("noteDialog.placeholder")}
           onChange={(e) => setH(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing && !headingTooLong && !noteTooLong) {
@@ -47,20 +52,20 @@ export function NoteDialog({ excerpt, heading, note, onSave, onCancel }: NoteDia
             }
           }}
         />
-        {headingTooLong && <span className={styles.error}>{HEADING_MAX} 文字までです。</span>}
+        {headingTooLong && <span className={styles.error}>{tr("noteDialog.text2", { headingMax: HEADING_MAX })}</span>}
       </label>
       <label className={styles.field}>
-        <span className={styles.label}>メモ（※ で本文に出ます。書き出し・コピーにも入れられます）</span>
+        <span className={styles.label}>{tr("noteDialog.text3")}</span>
         <textarea
           className={styles.textarea}
           value={n}
           rows={3}
-          placeholder="例: 固有名詞を要確認"
+          placeholder={tr("noteDialog.placeholder2")}
           onChange={(e) => setN(e.target.value)}
         />
-        {noteTooLong && <span className={styles.error}>{NOTE_MAX} 文字までです。</span>}
+        {noteTooLong && <span className={styles.error}>{tr("noteDialog.text4", { noteMax: NOTE_MAX })}</span>}
       </label>
-      <p className={styles.hint}>空にすると外します。「元に戻す」{undoKey}で戻せます。</p>
+      <p className={styles.hint}>{tr("noteDialog.text5", { undoKey })}</p>
     </ConfirmDialog>
   );
 }

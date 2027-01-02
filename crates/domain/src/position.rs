@@ -1,5 +1,6 @@
 //! 本文上の論理位置。
 
+use messages::tr;
 use std::sync::Arc;
 
 use crate::error::{DomainResult, ErrorKind, fail};
@@ -50,14 +51,17 @@ pub fn locate(
     let Some(index) = document.index_of(position.segment) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("発話がありません: {}", position.segment),
+            tr!("domainPosition.locate", segment = position.segment),
         );
     };
     let segment = Arc::clone(&document.segments()[index]);
     if position.offset > segment.len() {
         return fail(
             ErrorKind::InvalidPosition,
-            format!("位置が発話の範囲外です: {position:?}"),
+            tr!(
+                "domainPosition.locate2",
+                position = format_args!("{:?}", position)
+            ),
         );
     }
     Ok((index, segment))
@@ -71,10 +75,7 @@ pub fn locate_range(
     let (first, _) = locate(document, range.start)?;
     let (last, _) = locate(document, range.end)?;
     if first > last || (first == last && range.start.offset > range.end.offset) {
-        return fail(
-            ErrorKind::InvalidRange,
-            "範囲の開始が終了より後ろにあります。",
-        );
+        return fail(ErrorKind::InvalidRange, tr!("domainPosition.locateRange"));
     }
     Ok((first, last))
 }

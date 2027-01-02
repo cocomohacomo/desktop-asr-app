@@ -6,6 +6,7 @@
 //! 保存や読み込みの失敗を調べるのに要るので、ファイルの場所は書く。
 //! 1 MB を超えたら `desktop-asr.log.1` へ回す（1 世代だけ残す）。
 
+use messages::tr;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,18 +46,19 @@ pub fn init(data_dir: Option<&Path>) {
 /// 異常終了の場所と、コードに書かれた文面。組み立てた文面には、文字列の区切りの誤りのように本文が
 /// そのまま入ることがあるので書かない。
 fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
-    let place = info
-        .location()
-        .map_or_else(|| "場所は不明".to_owned(), ToString::to_string);
+    let place = info.location().map_or_else(
+        || tr!("shellApplog.panicLine").to_owned(),
+        ToString::to_string,
+    );
     let text = info
         .payload()
         .downcast_ref::<&'static str>()
         .copied()
-        .unwrap_or("文面は省略");
+        .unwrap_or(tr!("shellApplog.str"));
     let thread = std::thread::current();
     format!(
         "panic: {place}（{}）: {text}",
-        thread.name().unwrap_or("名前の無いスレッド")
+        thread.name().unwrap_or(tr!("shellApplog.str2"))
     )
 }
 

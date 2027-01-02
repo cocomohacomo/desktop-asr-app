@@ -1,6 +1,7 @@
 import type { LeftoverView, RecoveryView } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import styles from "./RecoverySummary.module.css";
+import { tr } from "../i18n.ts";
 
 export interface RecoverySummaryProps {
   recoveries: RecoveryView[];
@@ -23,19 +24,19 @@ export function RecoverySummary({
 
   const parts: string[] = [];
   if (recoveryCount > 0) {
-    parts.push(`残った録音・編集 ${recoveryCount} 件`);
+    parts.push(tr("recoverySummary.push", { recoveryCount }));
   }
   if (leftoverCount > 0) {
-    parts.push(`残った一時ファイル ${leftoverCount} 件`);
+    parts.push(tr("recoverySummary.push2", { leftoverCount }));
   }
 
   return (
-    <section className={styles.bar} aria-label="復旧データの要約">
+    <section className={styles.bar} aria-label={tr("recoverySummary.label")}>
       <p className={styles.text}>
-        {parts.join(" · ")} · 一覧はホームで確認
+        {tr("recoverySummary.text", { list: parts.join(" · ") })}
       </p>
       <Button variant="primary" onClick={onGoHome}>
-        ホームで確認
+        {tr("recoverySummary.text2")}
       </Button>
     </section>
   );

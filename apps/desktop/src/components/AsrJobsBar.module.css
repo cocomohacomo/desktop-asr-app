@@ -21,6 +21,21 @@
   background: color-mix(in srgb, var(--state-warning) 12%, var(--bg-surface));
 }
 
+/* 本文の下に出すとき。幅が足りなければ折り返す（途中で切らない）。 */
+.bottom {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 36px;
+  padding: 4px var(--space-3);
+  border-top: 1px solid var(--state-warning);
+  border-bottom: 0;
+}
+
+.bottom .text {
+  overflow: visible;
+  white-space: normal;
+}
+
 .text {
   margin: 0;
   min-width: 0;

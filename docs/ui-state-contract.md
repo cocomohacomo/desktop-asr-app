@@ -105,7 +105,7 @@ interface RecognitionLock {
 
 契約 v0.8.0: `MergeChunks` は音声認識が使え文書に音声があれば、結合した範囲を再認識する（再認識と同じロック・通知。Undo のラベルは「Chunk結合・再認識」で 1 回で戻る）。使えなければ構造だけを結合する（ADR-0002 I-14）。
 
-契約 v0.5.0: 再認識は `RequestReRecognition { chunkIds }`（隣接するChunk。離れていれば `ChunksNotAdjacent`）と `ReRecognizeRange { from, to }`（波形で選んだ範囲。Chunkはその境界で分かれる）で始める。受理すると `StatusChanged`（`asr.stage` =「再認識中」）、`RecognitionLockChanged`、`DocumentPatch`（`SegmentView.locked`、対象Chunkの `state` = `recognizing`）が届く。ロック中の範囲に触れる編集・Undo・Redo・再生は `Locked` で拒否し、範囲を鳴らしていた再生は止める。録音中・ほかの認識中は `Locked`。途中の Partial・Final は表示しない。完了すると、ロックを外した後に置き換えの `DocumentPatch`・`UndoStateChanged`（ラベル「再認識」/「Chunk分割・再認識」）・`FinalCommitted`・`Notice`（`reRecognitionDone`）。取り消し（`CancelJob`、ロックは `cancelling`）・失敗では文書は変わらず `Notice`（`reRecognitionCancelled` / `reRecognitionFailed`）。再認識したSegmentの話者は未割り当て（ADR-0002 I-11〜I-13）。
+契約 v0.5.0: 再認識は `RequestReRecognition { chunkIds }`（隣接するChunk。離れていれば `ChunksNotAdjacent`）と `ReRecognizeRange { from, to }`（波形で選んだ範囲。Chunkはその境界で分かれる）で始める。受理すると `StatusChanged`（`asr.stage` =「再認識中」）、`RecognitionLockChanged`、`DocumentPatch`（`SegmentView.locked`、対象Chunkの `state` = `recognizing`）が届く。ロック中の範囲に触れる編集・Undo・Redo・再生は `Locked` で拒否し、範囲を鳴らしていた再生は止める。録音中・ほかの認識中は `Locked`。途中の Partial・Final は表示しない。置き換えるのは対象の文字だけで、前後は聞かせるだけにする。文字が出なければ変えずに `Notice`（`chunkNotHeard`）を出す（ADR-0002 I-12・I-29）。完了すると、ロックを外した後に置き換えの `DocumentPatch`・`UndoStateChanged`（ラベル「再認識」/「Chunk分割・再認識」）・`FinalCommitted`・`Notice`（`reRecognitionDone`）。取り消し（`CancelJob`、ロックは `cancelling`）・失敗では文書は変わらず `Notice`（`reRecognitionCancelled` / `reRecognitionFailed`）。再認識したSegmentの話者は未割り当て（ADR-0002 I-11〜I-13）。
 
 ### 3.5 FeatureStates の対象
 
@@ -152,7 +152,7 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 | `Left / EditAssist` | 今の認識（録音・認識の状態、認識済み Chunk の進み、`PartialView` の末尾または直近の確定の 1 行抜粋）、確認（`SegmentView.suggestions`・`autoReplaced`・話者なしの `speakerSpans`・`locked` の件数、`TermSuggested` の候補）、選んだ発話の操作、話者別（`SpeakerView` ごとの発話・長さ）⇔ チャンク別（`ChunkView[]` のツリー: 番号、時間範囲、`state`、`representativeSpeaker`、開くとその Chunk の `SegmentView`） | 「次へ」・発話 → 本文のその発話へ移動（UI内）、`MergeSegments`、`SetLoopSegment`＋`SetPlaybackMode`（試聴）、`EnrollVoiceprint`、`AssignSpeaker`、`AddDictionaryTerm`、話者の管理（`SpeakerManager` のコマンド）、Chunk の `MergeChunks`・`RequestReRecognition` |
 | `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
 | `Right / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
-| `Overlay / SettingsPanel` | §APP-15（右上の歯車から開く） | §APP-15 |
+| `Overlay / SettingsPanel` | §APP-15（上部の「設定」から開く） | §APP-15 |
 
 Mock: `idle`。
 
@@ -265,6 +265,18 @@ Mock: `saving`。
 ### APP-13 Dictionary Library（P1）
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
+
+契約 v0.66.0: 段落の連結でChunkをつなげない（ADR-0002 I-24 の改訂。v0.62.0 を取り消す）。`JoinParagraph` は段落の印と話者だけを変え、発話のID・Chunk・文字は変えず、再認識もしない。`RequestReRecognition`・`MergeChunks`・`RecutChunk` の結果は、置き換える本文の話者を引き継ぐ（I-13）。形の変更はない。
+
+契約 v0.65.0: 範囲の切り出しと、範囲の文字の消去。`RecutChunk { baseDocRevision, from, to }` は `[from, to)`（0.5 秒以上）をちょうど1つのChunkに切り出し、その音を認識して中の文字を差し替える（ADR-0002 I-28）。発話の無い所も既存のChunkに掛かる所も含められる。`RecognitionLockChanged`・`CancelJob` は再認識と同じ。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`ClearRange { baseDocRevision, from, to }` は、時刻がその中の文字だけを消す（音声は残す）。消す文字が無ければ拒否する。どちらも元に戻すのは1回。
+
+契約 v0.64.0: 時刻で分ける。`SplitAt { baseDocRevision, at }` は、その時刻にいちばん近い文字の間で、発話とChunkを2つに分ける（ADR-0002 I-27）。結果と元に戻し方は `SplitSegment` と同じ。分けられる文字が無ければ `SplitAtEdge` で断る。
+
+契約 v0.63.0: 文字の無い所の新しいChunkと、録音の開始・終了時刻。`CreateChunk { baseDocRevision, from, to, text? }` は、発話の無い `[from, to)`（0.5 秒以上）に新しいChunkを作る（ADR-0002 I-26）。`text` が無ければその範囲を認識し（`RecognitionLockChanged`・`CancelJob` は再認識と同じ）、出た発話を時刻順の位置に入れる。文字が出なければ何も変えず、`Notice` `chunkNotHeard`（info）を出す。`text` があれば認識せず、その文字の発話を入れる。発話に掛かる範囲・短すぎる範囲は `NoValidTime` で拒否する。先の方だけを作った文書でも `StartRecognition` で残りを始められ、作った所は無音として渡す。`ProjectMetadataView` に `recordedEndAt` を足し、`recordedAt` とともに録音の開始・停止でコアが入れる（入っている時刻は変えない）。
+
+契約 v0.62.0: 段落の連結でChunkもつなげる（ADR-0002 I-24）。`JoinParagraph` は、つなぎ目の両側の発話が別のChunkなら両側の発話とChunkを1つにして裏で再認識する。発話の結合で ID が変わる（つなぎ目の前側の位置に新しい発話が入る）。片側だけを手で直してあれば、もう片側の文字だけを認識し直す（分割も同じ）。手で直した・確認済みの文字を残したときは、文書ごとに1回 `Notice` `editedTextKept`（info）を出す（`BreakParagraph`・`SplitSegment` も同じ）。
+
+契約 v0.61.0: ファイル名の変更。`RenameProject { name }` で、開いている .vdoc の名前を同じ場所のまま変える（拡張子は無くてよい。中身・未保存の変更・保存履歴は変わらない）。結果は `ProjectChanged` と `RecentProjectsChanged`。まだ保存していない文書では、表示と保存するときの名前だけが変わる。同じ名前のファイルがあれば `FileAccess`（置き換えない）、使えない名前は `InvalidSetting`、録音中・認識中・指示したバックアップの作成中と読み取り専用は `Locked`、保存中は `Saving`。
 
 契約 v0.60.0: 認識経過表示。`SetLivePartials { enabled }` で、話している途中の文字を出すかをアプリ共通に決める（`AsrSettingsView.livePartials`、既定は無効。`ExportSettings` にも入る）。無効の間は途中の文字を計算せず、`PartialUpdated` は届かない。録音・認識の途中でもすぐ効き、エンジンは作り直さない。無効にしたとき途中の文字が出ていれば `PartialCleared` を送る。確定した本文の届き方は変わらない。
 

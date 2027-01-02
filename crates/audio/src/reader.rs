@@ -5,6 +5,7 @@
 //! - [`FileAudio`] は取り込んだ音声ファイル（symphonia）。続きの位置なら順に、離れた位置ならシークして読む。
 //! - 4 GB を超える WAV（RF64）は `rf64` で読む。
 
+use messages::tr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -60,8 +61,7 @@ pub struct JournalAudio {
 impl JournalAudio {
     /// 完全なブロックだけを索引する（書きかけの末尾は読まない）。
     pub fn open(path: &Path) -> Result<Self, AudioError> {
-        let mut file =
-            File::open(path).map_err(|e| AudioError::io("録音ファイルを開けません", &e))?;
+        let mut file = File::open(path).map_err(|e| AudioError::io(tr!("audioReader.open"), &e))?;
         let (format, blocks) = index_blocks(&mut file)?;
         let frames = blocks
             .last()
@@ -197,7 +197,7 @@ impl MediaSource for Measured {
 }
 
 /// 形式を判別する。長さは、ファイルに書かれているときだけ入る（推定値は入らない）。
-fn probe_format(
+pub(crate) fn probe_format(
     media: Box<dyn MediaSource>,
     extension: Option<&str>,
 ) -> Result<Box<dyn FormatReader>, SymphoniaError> {
@@ -235,7 +235,7 @@ fn probe_format(
     format
 }
 
-fn is_end_of_file(error: &SymphoniaError) -> bool {
+pub(crate) fn is_end_of_file(error: &SymphoniaError) -> bool {
     matches!(error, SymphoniaError::IoError(e) if e.kind() == io::ErrorKind::UnexpectedEof)
 }
 
@@ -248,7 +248,7 @@ fn decode_error(context: &str, e: &SymphoniaError) -> AudioError {
 
 impl FileAudio {
     pub fn open(path: &Path) -> Result<Self, AudioError> {
-        let file = File::open(path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+        let file = File::open(path).map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?;
         let extension = path.extension().and_then(|e| e.to_str());
         Self::from_media(Box::new(file), extension)
     }
@@ -259,31 +259,31 @@ impl FileAudio {
         extension: Option<&str>,
     ) -> Result<Self, AudioError> {
         let mut format = probe_format(media, extension)
-            .map_err(|e| decode_error("音声の形式を判別できません", &e))?;
+            .map_err(|e| decode_error(tr!("audioReader.fromMedia"), &e))?;
         let track = format
             .default_track(TrackType::Audio)
-            .ok_or_else(|| AudioError::Format("音声トラックがありません。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioReader.fromMedia2").into()))?;
         let params = track
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or_else(|| AudioError::Format("音声の形式が不明です。".into()))?
+            .ok_or_else(|| AudioError::Format(tr!("audioReader.fromMedia3").into()))?
             .clone();
         let rate = params
             .sample_rate
-            .ok_or_else(|| AudioError::Format("サンプルレートが不明です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioReader.fromMedia4").into()))?;
         let channels = params
             .channels
             .as_ref()
             .map(symphonia::core::audio::Channels::count)
             .and_then(|c| u16::try_from(c).ok())
             .filter(|c| *c > 0)
-            .ok_or_else(|| AudioError::Format("チャンネル数が不明です。".into()))?;
+            .ok_or_else(|| AudioError::Format(tr!("audioReader.fromMedia5").into()))?;
         let (id, time_base, known) = (track.id, track.time_base, track.num_frames);
         let matroska = format.format_info().format == FORMAT_ID_MKV;
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
-            .map_err(|e| decode_error("この形式はデコードできません", &e))?;
+            .map_err(|e| decode_error(tr!("audioReader.fromMedia6"), &e))?;
         let frames = match known {
             Some(n) => n,
             // 長さが書かれていない形式は、デコードせずにパケットの長さを数える。
@@ -324,7 +324,7 @@ impl FileAudio {
     fn reader(&mut self) -> Result<&mut Box<dyn FormatReader>, AudioError> {
         self.format
             .as_mut()
-            .ok_or_else(|| AudioError::Format("音声を開き直せませんでした。".into()))
+            .ok_or_else(|| AudioError::Format(tr!("audioReader.reader").into()))
     }
 
     /// 同じ音声を先頭から開き直す。
@@ -336,10 +336,10 @@ impl FileAudio {
         let mut stream = format.into_inner();
         stream
             .seek(SeekFrom::Start(0))
-            .map_err(|e| AudioError::io("音声をシークできません", &e))?;
+            .map_err(|e| AudioError::io(tr!("audioReader.reopen"), &e))?;
         self.format = Some(
             probe_format(Box::new(stream), self.extension.as_deref())
-                .map_err(|e| decode_error("音声をシークできません", &e))?,
+                .map_err(|e| decode_error(tr!("audioReader.reopen"), &e))?,
         );
         Ok(())
     }
@@ -406,7 +406,7 @@ impl FileAudio {
             {
                 Ok(false)
             }
-            Err(e) => Err(decode_error("音声をシークできません", &e)),
+            Err(e) => Err(decode_error(tr!("audioReader.reopen"), &e)),
         }
     }
 
@@ -450,7 +450,7 @@ impl FileAudio {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(e) if is_end_of_file(&e) => break,
-                Err(e) => return Err(decode_error("音声をシークできません", &e)),
+                Err(e) => return Err(decode_error(tr!("audioReader.reopen"), &e)),
             }
         }
         self.skipped = Some(skipped);
@@ -513,9 +513,10 @@ impl FileAudio {
                 Err(e) if (self.counted || self.is_mpeg()) && is_end_of_file(&e) => {
                     return Ok(false);
                 }
-                Err(e) => return Err(decode_error("音声を読めません", &e)),
+                Err(e) => return Err(decode_error(tr!("audioReader.decodeNext"), &e)),
             };
-            if packet.track_id != self.track {
+            // 中身の無いパケットは、音声が始まるまでの間を表す（`extract`）。
+            if packet.track_id != self.track || packet.data.is_empty() {
                 continue;
             }
             let at = self.ts_to_frame(packet.pts);
@@ -536,7 +537,7 @@ impl FileAudio {
                     self.before = Before::Damage;
                     continue;
                 }
-                Err(e) => return Err(decode_error("音声をデコードできません", &e)),
+                Err(e) => return Err(decode_error(tr!("audioReader.decodeNext2"), &e)),
             }
             let channels = usize::from(self.channels);
             let expected = self
@@ -643,9 +644,11 @@ impl AudioReader for FileAudio {
                     self.note_missing(at, self.frames - at, self.frames - at);
                     self.before = Before::Audio;
                 }
-                if self.counted || self.is_mpeg() {
+                let rounded = at < self.frames && self.frames - at <= u64::from(self.rate) / 50;
+                if self.counted || self.is_mpeg() || rounded {
                     // 数えた長さには、途中で切れた最後のパケットも入る。書かれた長さより早く終わる
-                    // こともある。どちらも無音で長さをそろえる。
+                    // こともある。時刻の刻みの粗い動画から取り出した音声は、丸めの分だけ足りないことがある。
+                    // どれも無音で長さをそろえる。
                     let rest = usize::try_from(self.frames.saturating_sub(at))
                         .unwrap_or(usize::MAX)
                         .min(max - read);
@@ -668,7 +671,7 @@ impl AudioReader for FileAudio {
     }
 }
 
-fn ts_to_frame(ts: Timestamp, time_base: Option<TimeBase>, rate: u32) -> u64 {
+pub(crate) fn ts_to_frame(ts: Timestamp, time_base: Option<TimeBase>, rate: u32) -> u64 {
     let ts = u64::try_from(ts.get()).unwrap_or(0);
     match time_base {
         Some(tb) => {
@@ -700,7 +703,7 @@ fn count_frames(
             Ok(None) => return Ok(end),
             // 最後のパケットが途中で切れている: 読める所までを長さとする。
             Err(e) if is_end_of_file(&e) => return Ok(end),
-            Err(e) => return Err(decode_error("音声の長さを調べられません", &e)),
+            Err(e) => return Err(decode_error(tr!("audioReader.countFrames"), &e)),
         }
     }
 }
@@ -725,7 +728,7 @@ pub fn open_audio(path: &Path) -> Result<Box<dyn AudioReader>, AudioError> {
     {
         Ok(Box::new(JournalAudio::open(path)?))
     } else {
-        let file = File::open(path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+        let file = File::open(path).map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?;
         open_media(Box::new(file), path.extension().and_then(|e| e.to_str()))
     }
 }
@@ -811,7 +814,7 @@ impl Seek for SliceFile {
             SeekFrom::End(d) => self.slice.len.checked_add_signed(d),
             SeekFrom::Current(d) => self.position.checked_add_signed(d),
         }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "範囲の前へは移れません"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, tr!("audioReader.seek")))?;
         self.file
             .seek(SeekFrom::Start(self.slice.offset + target))?;
         self.position = target;
@@ -830,32 +833,37 @@ impl MediaSource for SliceFile {
 
 /// 読み出し元を開く。
 pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioError> {
-    let Some(slice) = source.slice else {
+    if source.slice.is_none() {
         return open_audio(&source.path);
-    };
+    }
+    open_media(source_media(source)?, source.extension())
+}
+
+/// 読み出し元のバイト列。
+pub(crate) fn source_media(source: &AudioSource) -> Result<Box<dyn MediaSource>, AudioError> {
     let mut file =
-        File::open(&source.path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+        File::open(&source.path).map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?;
+    let Some(slice) = source.slice else {
+        return Ok(Box::new(file));
+    };
     let size = file
         .metadata()
-        .map_err(|e| AudioError::io("音声ファイルを開けません", &e))?
+        .map_err(|e| AudioError::io(tr!("audioReader.open2"), &e))?
         .len();
     if slice
         .offset
         .checked_add(slice.len)
         .is_none_or(|end| end > size)
     {
-        return Err(AudioError::Format(
-            "音声の位置がファイルの外を指しています。".into(),
-        ));
+        return Err(AudioError::Format(tr!("audioReader.openSource").into()));
     }
     file.seek(SeekFrom::Start(slice.offset))
-        .map_err(|e| AudioError::io("音声ファイルを読めません", &e))?;
-    let media = SliceFile {
+        .map_err(|e| AudioError::io(tr!("audioReader.openSource2"), &e))?;
+    Ok(Box::new(SliceFile {
         file,
         slice,
         position: 0,
-    };
-    open_media(Box::new(media), source.extension())
+    }))
 }
 
 /// 先頭から順に読む（取り込み時の ASR 供給・ハッシュ計算用）。
@@ -935,7 +943,7 @@ fn has_all_mpeg_bytes(file: &mut File) -> io::Result<bool> {
 /// MP3 は途中が壊れているだけでも書かれた長さより早く終わるので、データが全部あれば取り込める。
 pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
     let file = File::open(path)
-        .map_err(|e| ProbeError::Unreadable(format!("音声ファイルを開けません: {e}")))?;
+        .map_err(|e| ProbeError::Unreadable(tr!("audioReader.probeFile", e = e)))?;
     let extension = path.extension().and_then(|e| e.to_str());
     let mut audio = open_media(Box::new(file), extension).map_err(|e| match e {
         AudioError::Io { message, .. } => ProbeError::Unreadable(message),
@@ -945,7 +953,7 @@ pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
     })?;
     let frames = audio.frames();
     if frames == 0 {
-        return Err(ProbeError::Broken("音声が空です。".into()));
+        return Err(ProbeError::Broken(tr!("audioReader.probeFile2").into()));
     }
     let mut scratch = Vec::new();
     let tail = frames.saturating_sub(PROBE_FRAMES as u64);
@@ -953,7 +961,7 @@ pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
         scratch.clear();
         let read = audio
             .read_at(start, PROBE_FRAMES, &mut scratch)
-            .map_err(|e| ProbeError::Broken(format!("音声をデコードできません: {e}")))?;
+            .map_err(|e| ProbeError::Broken(tr!("audioReader.probeFile3", e = e)))?;
         let rest = (start, frames - start);
         let ended = read == 0 || (!audio.length_counted() && audio.damaged().contains(&rest));
         if ended {
@@ -962,10 +970,7 @@ pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
             {
                 break;
             }
-            return Err(ProbeError::Broken(
-                "音声の途中から先を読めません（ファイルが途中で切れている可能性があります）。"
-                    .into(),
-            ));
+            return Err(ProbeError::Broken(tr!("audioReader.probeFile4").into()));
         }
     }
     Ok(AudioProbe {

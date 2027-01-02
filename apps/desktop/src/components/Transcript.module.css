@@ -14,7 +14,8 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 12px 0 24px;
+  padding: 12px 0 var(--under-player, 24px);
+  scroll-padding-bottom: var(--under-player, 0);
   background: var(--bg-panel);
   font-family: var(--type-body);
   font-size: var(--type-body-size);
@@ -22,11 +23,14 @@
   color: var(--state-final);
 }
 
-/* 段落: 名前の幅だけ 2 行目以降を字下げする（名前の列と本文の列）。 */
+/* 段落: 名前の幅だけ 2 行目以降を字下げする（名前の列と本文の列）。grid にしない: WebKitGTK（Linux）では、
+   中の行のまとまり（`.lineBlock`）の高さが後から決まったときに grid の行の高さが古いまま残り、次の段落が
+   本文に重なる。 */
 .paragraph {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  /* 1 行目どうしをそろえる（行の高さは同じ）。baseline だと、行のまとまりのある長い段落では名前が段落の下へ行く。 */
+  align-items: flex-start;
   /* 段落のあいだは行間に合わせる（1 行の余白と同じだけ空ける）。 */
   margin: 0 0 calc((var(--line-height) - 1) * 1em);
   /* 左は引出線の終わりに話者名をつける（余白なし）。 */
@@ -51,11 +55,8 @@
   content-visibility: visible;
 }
 
-.noGutter .paragraph {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 .speakerLabel {
+  flex: none;
   display: inline-flex;
   align-items: baseline;
   max-width: 14em;
@@ -94,6 +95,7 @@
 }
 
 .paragraphText {
+  flex: 1 1 0;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -376,10 +378,12 @@
   z-index: 3;
 }
 
-/* 見出し（議題の区切り）。段落の 2 列にまたがる。 */
+/* 見出し（議題の区切り）。段落の上に 1 行で出す（押せるのは文字の所だけ）。 */
+.headingRow {
+  flex: 0 0 100%;
+}
+
 .heading {
-  grid-column: 1 / -1;
-  justify-self: start;
   margin: calc((var(--line-height) - 1) * 0.6em) 0 0.35em;
   padding: 0 0 0 10px;
   border: 0;
@@ -392,6 +396,12 @@
   line-height: 1.4;
   text-align: start;
   cursor: pointer;
+}
+
+/* 見出しに続けて出すメモ。 */
+.headingNote {
+  font-weight: 400;
+  white-space: pre-line;
 }
 
 .heading:hover {

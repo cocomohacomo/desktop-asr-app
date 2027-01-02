@@ -65,6 +65,16 @@ pub enum Command {
         base_doc_revision: u64,
         at: TextPos,
     },
+    /// 鳴らしている位置 `at` で分ける（ADR-0002 I-27）。発話の途中なら、時刻がいちばん近い文字の前で
+    /// `SplitSegment` と同じように発話と Chunk を分ける。発話の間なら Chunk だけを分ける。
+    /// 両側に文字が残らない位置なら `SplitAtEdge`。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    SplitAt {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        at: SamplePos,
+    },
     /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
     /// 発話の先頭（offset 0）なら分割せず、その発話から新しい段落にする。1 つの Undo 単位。
     /// 時刻が無く分割できない位置では、発話を分けずに `SegmentView.paragraphStarts` へ加える。
@@ -81,7 +91,8 @@ pub enum Command {
         speakers: Option<BreakSpeakers>,
     },
     /// 段落（`segmentIds`、文書順）を前の段落へつなげる（段落の先頭の Backspace・末尾の Delete）。
-    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。発話は結合しない。1 つの Undo 単位。
+    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。発話・Chunk・文字は変えず、
+    /// 再認識もしない。
     #[serde(rename_all = "camelCase")]
     JoinParagraph {
         #[ts(type = "number")]
@@ -237,6 +248,13 @@ pub enum Command {
     /// `path` へ保存し、以後そのファイルを開いているものとする（既にあれば置き換える）。
     SaveAs {
         path: String,
+    },
+    /// 開いている .vdoc のファイル名を変える（同じ場所のまま。中身と未保存の変更は変わらない）。
+    /// `name` は拡張子なしでよい。まだ保存していなければ、表示と保存するときの名前だけが変わる。
+    /// 同じ名前のファイルがあれば `FileAccess`、使えない名前は `InvalidSetting`、
+    /// 録音中・認識中は `Locked`、保存中は `Saving`。
+    RenameProject {
+        name: String,
     },
     /// 閉じて空のプロジェクトにする。
     #[serde(rename_all = "camelCase")]
@@ -407,6 +425,38 @@ pub enum Command {
         base_doc_revision: u64,
         from: TextPos,
         to: TextPos,
+    },
+    /// 発話の無い `[from, to)` に新しい Chunk を作る（ADR-0002 I-26）。`text` が無ければ、その範囲の音を
+    /// 認識してできた発話を時刻順の位置に入れる。文字が出なければ何も変えず `chunkNotHeard` で知らせる。
+    /// `text` があれば、認識せずにその文字の発話を入れる。発話に掛かる範囲は拒否する。
+    #[serde(rename_all = "camelCase")]
+    CreateChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
+        text: Option<String>,
+    },
+    /// 時刻 `[from, to)` をちょうど 1 つの Chunk に切り出し、その音を認識して中の文字を差し替える
+    /// （ADR-0002 I-28）。発話の無い所も、既存の Chunk に掛かる所も含められる。外の文字は残す。
+    /// 文字が出なければ何も変えず `chunkNotHeard` で知らせる。
+    #[serde(rename_all = "camelCase")]
+    RecutChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
+    },
+    /// 時刻が `[from, to)` の中の文字を消す（音声は残す）。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    ClearRange {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: SamplePos,
+        to: SamplePos,
     },
     /// 音声の前後を切り取り、`keep` だけを残す（`None` なら切り取りをやめる）。元に戻せる。
     /// 次の保存で、範囲の外の音声と本文を廃棄し、時刻を数え直す（保存履歴は新しく始める）。

@@ -690,16 +690,18 @@ export function handleSettingsCommand(
       };
     }
     const current = bundle.terms.get(command.dictionaryId) ?? [];
-    const next: DictionaryTerm[] = [
-      ...current,
-      {
-        term: command.term,
-        reading: null,
-        aliases: command.alias ? [command.alias] : [],
-        boost: null,
-        category: null,
-      },
-    ];
+    const { term, alias } = command;
+    // 同じ用語があれば、誤りだけを加える（コアと同じ）。
+    const next: DictionaryTerm[] = current.some((t) => t.term === term)
+      ? current.map((t) =>
+          t.term === term && alias && !t.aliases.includes(alias)
+            ? { ...t, aliases: [...t.aliases, alias] }
+            : t,
+        )
+      : [
+          ...current,
+          { term, reading: null, aliases: alias ? [alias] : [], boost: null, category: null },
+        ];
     bundle.terms.set(command.dictionaryId, next);
     bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
     mutators.emitAll([
@@ -840,7 +842,7 @@ export function handleSettingsCommand(
           type: "Notice",
           level: "info",
           code: "audioExported",
-          message: `音声を書き出しました: ${command.path}`,
+          message: `音声をエクスポートしました: ${command.path}`,
         },
       ]);
     }, 300);
@@ -853,7 +855,7 @@ export function handleSettingsCommand(
         type: "Notice",
         level: "info",
         code: "settingsExported",
-        message: `設定を書き出しました: ${command.path}`,
+        message: `設定をエクスポートしました: ${command.path}`,
       },
     ]);
     return { status: "accepted" };
@@ -865,7 +867,7 @@ export function handleSettingsCommand(
         type: "Notice",
         level: "info",
         code: "keyBindingsExported",
-        message: `キーの割り当てを書き出しました: ${command.path}`,
+        message: `キーの割り当てをエクスポートしました: ${command.path}`,
       },
     ]);
     return { status: "accepted" };

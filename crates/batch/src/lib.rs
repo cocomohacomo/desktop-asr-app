@@ -10,6 +10,8 @@
 //!
 //! 認識そのもの（エンジン・文書の組み立て）はこのクレートの外（`app-core`）で行う。
 
+use messages::tr;
+
 mod db;
 pub mod identity;
 pub mod publish;
@@ -36,7 +38,7 @@ impl std::error::Error for BatchError {}
 
 impl From<rusqlite::Error> for BatchError {
     fn from(e: rusqlite::Error) -> Self {
-        Self(format!("バッチの記録を読み書きできません: {e}"))
+        Self(tr!("batch.batchErrorFrom", e = e))
     }
 }
 

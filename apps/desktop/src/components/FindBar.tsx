@@ -1,10 +1,12 @@
 import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-react";
-import { useEffect, type RefObject } from "react";
+import { useContext, useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
 import { matchParts, type TextMatch } from "../app/findInText.ts";
-import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
+import { ShortcutBindingsContext, useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
+import { SHORTCUT_NOTES } from "../app/shortcutNotes.ts";
+import { tr } from "../i18n.ts";
 
 export interface FindBarProps {
   query: string;
@@ -82,7 +84,7 @@ export function highlightRegistry(): { highlights: HighlightRegistry; Highlight:
 const MAX_HIGHLIGHTS = 2000;
 
 /**
- * 本文内の検索（v3.0 §5.6）。Ctrl+F とヘッダーの検索ボタンの両方から開く。
+ * 本文内の検索（v3.0 §5.6）。Ctrl+F とクイックメニューの検索ボタンの両方から開く。
  * Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じて一致を選ぶ。一覧ボタンで一致を時刻つきで並べる。
  * 一致は CSS Custom Highlight で塗る（本文の DOM は変えない）。
  */
@@ -108,9 +110,11 @@ export function FindBar({
   onReplaceAll,
   replaceBlocked = null,
 }: FindBarProps) {
-  const prevHint = useShortcutHint("前を検索", "findPrev");
-  const nextHint = useShortcutHint("次を検索", "findNext");
-  const replaceHint = useShortcutHint("置換", "replaceInText");
+  const prevHint = useShortcutHint(tr("findBar.prevHintUseShortcutHint"), "findPrev");
+  const listHint = useShortcutHint(tr("findBar.label2"), "searchHistory");
+  const nextHint = useShortcutHint(tr("findBar.nextHintUseShortcutHint"), "findNext");
+  const replaceHint = useShortcutHint(tr("findBar.replaceHintUseShortcutHint"), "replaceInText");
+  const bindings = useContext(ShortcutBindingsContext);
   const nextKey = useShortcutKeys("findNext");
   useEffect(() => {
     const reg = highlightRegistry();
@@ -135,7 +139,7 @@ export function FindBar({
     <div
       className={styles.wrap}
       role="search"
-      aria-label="本文内を検索"
+      aria-label={tr("common.findInText")}
       data-shortcut-context="find"
     >
     <div className={styles.bar}>
@@ -144,8 +148,8 @@ export function FindBar({
         className={styles.input}
         data-find-input
         value={query}
-        placeholder="本文内を検索"
-        aria-label="検索する文字"
+        placeholder={tr("common.findInText")}
+        aria-label={tr("findBar.label")}
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
@@ -163,24 +167,27 @@ export function FindBar({
         {query === ""
           ? ""
           : matches.length === 0
-            ? "なし"
+            ? tr("common.none")
             : `${index >= 0 ? index + 1 : "-"} / ${matches.length}`}
       </span>
       <IconButton
         icon={ChevronUp}
         label={prevHint}
+        tip={SHORTCUT_NOTES.findPrev}
         disabled={matches.length === 0}
         onClick={() => onStep(-1)}
       />
       <IconButton
         icon={ChevronDown}
         label={nextHint}
+        tip={SHORTCUT_NOTES.findNext}
         disabled={matches.length === 0}
         onClick={() => onStep(1)}
       />
       <IconButton
         icon={List}
-        label="一致の一覧"
+        label={listHint}
+        tip={SHORTCUT_NOTES.searchHistory}
         pressed={listOpen}
         aria-expanded={listOpen}
         onClick={onToggleList}
@@ -189,20 +196,21 @@ export function FindBar({
         <IconButton
           icon={Replace}
           label={replaceHint}
+          tip={SHORTCUT_NOTES.replaceInText}
           pressed={replaceOpen}
           aria-expanded={replaceOpen}
           onClick={onToggleReplace}
         />
       )}
-      <IconButton icon={X} label="閉じる（Esc）" onClick={() => onClose(false)} />
+      <IconButton icon={X} label={tr("findBar.label3")} onClick={() => onClose(false)} />
     </div>
     {replaceOpen && (
-      <div className={styles.bar} aria-label="置換">
+      <div className={styles.bar} aria-label={tr("findBar.replaceHintUseShortcutHint")}>
         <input
           className={styles.input}
           value={replacement}
-          placeholder="置換後（空で削除）"
-          aria-label="置き換える文字"
+          placeholder={tr("findBar.placeholder")}
+          aria-label={tr("findBar.label4")}
           data-replace-input
           disabled={Boolean(replaceBlocked)}
           onChange={(event) => onReplacement?.(event.target.value)}
@@ -221,30 +229,32 @@ export function FindBar({
         />
         <IconButton
           icon={Replace}
-          label="置換して次へ（Enter）"
+          label={tr("findBar.label5", { keys: ["Enter", ...bindings.replaceOne].join(" / ") })}
+          tip={SHORTCUT_NOTES.replaceOne}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceOne?.()}
         />
         <IconButton
           icon={ReplaceAll}
-          label={`すべて置換（Ctrl+Enter・${matches.length} 件を 1 回で元に戻せます）`}
+          label={tr("findBar.label6", { keys: ["Ctrl+Enter", ...bindings.replaceAll].join(" / "), count: matches.length })}
+          tip={SHORTCUT_NOTES.replaceAll}
           disabled={matches.length === 0 || Boolean(replaceBlocked)}
           onClick={() => onReplaceAll?.()}
         />
-        <label className={styles.register} title="誤って認識された表記として辞書に足し、次の認識から置き換わるようにします">
+        <label className={styles.register} title={tr("findBar.title")}>
           <input
             type="checkbox"
             checked={registerTerm}
             disabled={Boolean(replaceBlocked) || replacement.trim() === ""}
             onChange={(event) => onRegisterTerm?.(event.target.checked)}
           />
-          辞書にも登録
+          {tr("findBar.text")}
         </label>
         {replaceBlocked && <span className={styles.count}>{replaceBlocked}</span>}
       </div>
     )}
     {listOpen && query !== "" && (
-      <ol className={styles.list} aria-label="一致の一覧">
+      <ol className={styles.list} aria-label={tr("findBar.label2")}>
         {results.slice(0, MAX_LIST).map((r, i) => (
           <li key={i}>
             <button
@@ -263,9 +273,9 @@ export function FindBar({
             </button>
           </li>
         ))}
-        {results.length === 0 && <li className={styles.empty}>一致なし</li>}
+        {results.length === 0 && <li className={styles.empty}>{tr("findBar.text2")}</li>}
         {results.length > MAX_LIST && (
-          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（「次を検索」{nextKey}で順に移れます）</li>
+          <li className={styles.empty}>{tr("findBar.text3", { count: results.length - MAX_LIST, nextKey })}</li>
         )}
       </ol>
     )}

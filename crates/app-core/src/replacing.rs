@@ -7,6 +7,7 @@
 //! 作ったときに開いたまま書く。場所でしか書けない相手（Windows の AAC）のためにも、書き終えたら、その場所に
 //! あるのが作ったファイルのままかを確かめ、違えば置き換えず、消しもしない。
 
+use messages::tr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -89,9 +90,7 @@ impl Temp {
         if self.is_mine(Handle::from_file(file)).unwrap_or(true) {
             Ok(())
         } else {
-            Err(io::Error::other(
-                "書いている間に、一時ファイルがほかのファイルに置き換えられました",
-            ))
+            Err(io::Error::other(tr!("appReplacing.sync")))
         }
     }
 }

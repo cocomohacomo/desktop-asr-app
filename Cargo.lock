@@ -6,6 +6,7 @@ version = 4
 name = "aac-encoder"
 version = "0.1.0"
 dependencies = [
+ "messages",
  "windows 0.61.3",
 ]
 
@@ -83,11 +84,13 @@ dependencies = [
  "asr-adapter",
  "audio",
  "batch",
+ "chrono",
  "contract",
  "domain",
  "editing",
  "events",
  "fs4",
+ "messages",
  "os-process",
  "rand",
  "same-file",
@@ -112,6 +115,7 @@ dependencies = [
  "events",
  "fs4",
  "libloading",
+ "messages",
  "rand",
  "serde",
  "serde_json",
@@ -295,6 +299,7 @@ dependencies = [
  "crc32fast",
  "flac-codec",
  "futures",
+ "messages",
  "pulseaudio",
  "realfft",
  "rtrb",
@@ -364,6 +369,7 @@ name = "batch"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "messages",
  "rand",
  "rusqlite",
  "same-file",
@@ -931,6 +937,7 @@ dependencies = [
  "audio",
  "contract",
  "domain",
+ "messages",
  "serde",
  "startup-splash",
  "sysinfo",
@@ -1050,6 +1057,7 @@ name = "domain"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "messages",
  "rand",
  "unicode-segmentation",
 ]
@@ -1095,6 +1103,7 @@ name = "editing"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "messages",
  "rand",
 ]
 
@@ -1208,6 +1217,7 @@ name = "events"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "messages",
 ]
 
 [[package]]
@@ -2346,6 +2356,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "messages"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3816,6 +3833,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 name = "store"
 version = "0.1.0"
 dependencies = [
+ "messages",
  "rand",
  "rusqlite",
  "serde",
@@ -4939,6 +4957,7 @@ dependencies = [
  "audio",
  "domain",
  "flac-codec",
+ "messages",
  "rand",
  "rusty_mp3",
  "serde",

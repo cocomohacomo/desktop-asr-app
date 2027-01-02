@@ -1,0 +1,198 @@
+/* クイックメニュー（APP-01 v5.1）。ウィンドウのタイトルバーを兼ねる。 */
+.header {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  align-items: center;
+  gap: 20px;
+  height: var(--layout-editor-header-height);
+  padding-left: 8px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.header button {
+  border-radius: 8px;
+}
+
+/* 左・中央・右の置き場所。中央は、左右に余裕があれば窓の真ん中に来る。 */
+.place {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
+}
+
+.right {
+  justify-content: flex-end;
+}
+
+.right > [role="group"][aria-label="ウィンドウ"] {
+  margin-left: 8px;
+}
+
+.item {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.item[hidden] {
+  display: none;
+}
+
+.shrink {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+/* 保存と、保存のしかたの ▾ を 1 つのボタンに見せる。 */
+.split {
+  display: flex;
+  align-items: stretch;
+  border-radius: 8px;
+}
+
+.split:hover {
+  background: var(--bg-hover);
+}
+
+.split button:hover:not(:disabled) {
+  background: var(--bg-pressed);
+}
+
+.split button.more {
+  width: calc(18px + var(--icon-grow) / 2);
+  height: auto;
+}
+
+/* 名前の無いボタン（▾・＋・…）も、名前つきのボタンと高さとアイコンの位置をそろえる。 */
+.header[data-command-labels="all"] :is(.more, [data-add] button, [data-more] button) {
+  height: calc(36px + var(--icon-grow));
+  padding-bottom: calc(2px + 1.2 * (10px + var(--icon-grow) / 8));
+}
+
+.project {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  /* ボタンの大きさ（小・中・大）に合わせて 13・16・19px。 */
+  font-size: calc(var(--type-ui-size) + var(--icon-grow) * 3 / 8);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.projectButton {
+  max-width: 100%;
+  overflow: hidden;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.projectButton:hover {
+  background: var(--bg-hover);
+}
+
+.rename {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.renameInput {
+  box-sizing: content-box;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--focus-ring);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.renameInput:focus {
+  outline: none;
+}
+
+.renameInput[aria-invalid="true"] {
+  border-color: var(--state-error);
+}
+
+.extension {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.renameProblem {
+  position: fixed;
+  top: calc(var(--layout-editor-header-height) + 4px);
+  z-index: 60;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 6px 10px;
+  border: 1px solid var(--state-error);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 14%);
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  white-space: normal;
+}
+
+.save {
+  /* ボタンの大きさに合わせて 12・14・16px（進み具合の表示も同じ）。 */
+  --save-size: calc(var(--type-meta-size) + var(--icon-grow) / 4);
+
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  align-items: center;
+  gap: calc(4px + var(--icon-grow) / 8);
+  font-size: var(--save-size);
+  color: var(--text-secondary);
+}
+
+.dot {
+  flex: none;
+  width: calc(7px + var(--icon-grow) / 8);
+  height: calc(7px + var(--icon-grow) / 8);
+  border-radius: 50%;
+  background: var(--state-success);
+}
+
+.dirty .dot,
+.saving .dot {
+  background: var(--state-warning);
+}
+
+.failed {
+  color: var(--state-error);
+}
+
+.failed .dot {
+  background: var(--state-error);
+}
+
+/* 狭い窓: 保存の状態は印だけにする（失敗は文字も残す）。 */
+.header[data-tight] .save:not(.failed) .saveText {
+  display: none;
+}

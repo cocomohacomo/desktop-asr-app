@@ -3,6 +3,7 @@
 //! 入出力の失敗を、利用者が対処を選べる種類に分ける。文言にはファイルの中身（本文）を入れず、
 //! OS の説明だけを添える。
 
+use messages::tr;
 use std::io;
 
 /// 失敗の種類。
@@ -50,11 +51,11 @@ impl StorageProblem {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Full => "空き容量が足りません",
-            Self::Denied => "書き込みの権限がありません",
-            Self::Busy => "他のプログラムが使用中です",
-            Self::Missing => "保存先が見つかりません",
-            Self::Other => "読み書きに失敗しました",
+            Self::Full => tr!("vdocStorageError.str"),
+            Self::Denied => tr!("vdocStorageError.str2"),
+            Self::Busy => tr!("vdocStorageError.str3"),
+            Self::Missing => tr!("vdocStorageError.str4"),
+            Self::Other => tr!("vdocStorageError.str5"),
         }
     }
 }
@@ -84,10 +85,9 @@ pub const RETRY_DELAYS_MS: [u64; 3] = [10, 40, 160];
 pub fn single_file_limit(written: u64) -> Option<&'static str> {
     const LIMIT: u64 = 1 << 32;
     // 書き込みはまとめて行うので、限界の少し手前で止まる。
-    (LIMIT - (2 << 20)..LIMIT).contains(&written).then_some(
-        "保存先に 4 GB を超えるファイルを置けません。FAT32 形式の USB メモリなどは 1 つのファイルが 4 GB までです。\
-         NTFS か exFAT 形式の保存先を選んでください",
-    )
+    (LIMIT - (2 << 20)..LIMIT)
+        .contains(&written)
+        .then_some(tr!("vdocStorageError.limit"))
 }
 
 /// 分類した説明（種類の文言と OS の説明）。

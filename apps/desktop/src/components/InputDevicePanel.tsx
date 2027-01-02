@@ -10,6 +10,7 @@ import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { Button } from "./Button.tsx";
 import { RecordingSourcePicker, activeSource } from "./RecordingSourcePicker.tsx";
 import styles from "./InputDevicePanel.module.css";
+import { tr } from "../i18n.ts";
 
 export interface InputDevicePanelProps {
   inputDevices: InputDevicesView | null;
@@ -32,7 +33,7 @@ function LevelMeters({
   const store = useStreamStore(backend);
   const levels = useStreamValue(store, (v) => v.inputLevels);
   return (
-    <ul className={styles.meters} aria-label="入力レベル">
+    <ul className={styles.meters} aria-label={tr("inputDevicePanel.levelMetersLabel")}>
       {channels.map((channel, i) => {
         const pct = Math.round((levels[i] ?? 0) * 100);
         const name = names?.[i] ?? `ch ${channel + 1}`;
@@ -42,7 +43,7 @@ function LevelMeters({
             <span
               className={styles.meter}
               role="meter"
-              aria-label={`${name}の入力レベル`}
+              aria-label={tr("inputDevicePanel.levelMetersLabel2", { name })}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={pct}
@@ -67,7 +68,7 @@ function shape(channels: number | null, rate: number | null): string {
     channels !== null ? `${channels} ch` : null,
     rate !== null ? `${rate / 1000} kHz` : null,
   ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : "形式を取得できません";
+  return parts.length > 0 ? parts.join(" · ") : tr("inputDevicePanel.shape");
 }
 
 /** UX-06: 録音の入力デバイスの選択と診断（APP-14 音声入力デバイス）。 */
@@ -101,7 +102,7 @@ export function InputDevicePanel({
     (total !== null ? Array.from({ length: total }, (_, i) => i) : [0]);
 
   return (
-    <section className={styles.panel} aria-label="音声入力デバイス">
+    <section className={styles.panel} aria-label={tr("inputDevicePanel.label")}>
       <RecordingSourcePicker
         inputDevices={inputDevices}
         onCommand={onCommand}
@@ -110,12 +111,12 @@ export function InputDevicePanel({
       />
       {inputDevices?.error && (
         <p className={styles.error} role="alert">
-          入力デバイスを取得できません: {inputDevices.error}
+          {tr("inputDevicePanel.text", { error: inputDevices.error })}
         </p>
       )}
       {inputDevices?.selectedMissing && (
         <p className={styles.error} role="alert">
-          選んだ入力デバイスが見つかりません。接続を確かめるか、別のデバイスを選んでください。このままでは録音を始められません。
+          {tr("inputDevicePanel.text2")}
         </p>
       )}
       {error && (
@@ -125,17 +126,17 @@ export function InputDevicePanel({
       )}
       {active && (
         <p className={styles.meta}>
-          {active.name}: {shape(active.channels, active.sampleRate)}（認識は 16 kHz に変換）
+          {tr("inputDevicePanel.text3", { name: active.name, shape: shape(active.channels, active.sampleRate) })}
         </p>
       )}
       {meeting && (
         <p className={styles.meta}>
-          左のチャンネルに自分のマイク、右に PC の音を分けて録り、別々に文字にします。マイクの声は話者「マイク」に、PC の音は声で話者を分けます。
+          {tr("inputDevicePanel.text4")}
         </p>
       )}
       {total !== null && total > 1 && (
         <fieldset className={styles.channels}>
-          <legend className={styles.legend}>使うチャンネル</legend>
+          <legend className={styles.legend}>{tr("inputDevicePanel.text5")}</legend>
           {Array.from({ length: total }, (_, channel) => (
             <label key={channel} className={styles.channel}>
               <input
@@ -157,7 +158,7 @@ export function InputDevicePanel({
         <div className={styles.row}>
           <Button
             aria-pressed={testing}
-            title="録音せずに入力レベルを表示します"
+            title={tr("inputDevicePanel.title")}
             disabled={!inputDevices || Boolean(inputDevices.error)}
             onClick={() =>
               void onCommand({
@@ -166,7 +167,7 @@ export function InputDevicePanel({
               }).then(report)
             }
           >
-            {testing ? "確認を止める" : "入力レベルを確認"}
+            {testing ? tr("inputDevicePanel.text6") : tr("inputDevicePanel.text7")}
           </Button>
         </div>
       )}
@@ -174,10 +175,10 @@ export function InputDevicePanel({
         <LevelMeters
           backend={backend}
           channels={used}
-          names={meeting ? ["マイク", "PC の音"] : undefined}
+          names={meeting ? [tr("common.microphone"), tr("common.pcAudio")] : undefined}
         />
       )}
-      <p className={styles.meta}>次の録音から使います。</p>
+      <p className={styles.meta}>{tr("inputDevicePanel.text8")}</p>
     </section>
   );
 }

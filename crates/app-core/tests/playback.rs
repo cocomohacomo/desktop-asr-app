@@ -262,14 +262,7 @@ fn segment_loop_follows_the_caret() {
         segments,
         ..
     } = setup("loop");
-    // キャレットが無いと発話ループは始められない。
-    assert_eq!(
-        handle.execute(Command::SetLoop {
-            mode: LoopMode::Segment
-        }),
-        CommandResult::Accepted
-    );
-    assert_eq!(playback_state(&events).loop_mode, LoopMode::Segment);
+    // はじめは発話のくり返し。キャレットが無いと始められない。
     assert_eq!(
         reject_code(&handle.execute(Command::SetPlaybackMode {
             mode: PlaybackMode::Playing
@@ -398,6 +391,9 @@ fn play_from_text_starts_at_the_char_and_loops_the_segment() {
 #[test]
 fn stop_and_seek_while_stopped_move_the_shown_position() {
     let Setup { handle, stream, .. } = setup("resting");
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Off,
+    });
     let mode = |mode| handle.execute(Command::SetPlaybackMode { mode });
     assert_eq!(mode(PlaybackMode::Playing), CommandResult::Accepted);
     let seen = positions(&stream, Duration::from_millis(300));
@@ -479,10 +475,6 @@ fn removing_the_playing_segment_keeps_playback() {
         playback_state(&events).segment_id,
         Some(segments[1].clone())
     );
-    handle.execute(Command::SetLoop {
-        mode: LoopMode::Segment,
-    });
-    playback_state(&events);
     handle.execute(Command::SetPlaybackMode {
         mode: PlaybackMode::Playing,
     });
@@ -540,6 +532,10 @@ fn normal_playback_pauses_resumes_and_ends() {
         segments,
         ..
     } = setup("normal");
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Off,
+    });
+    playback_state(&events);
     handle.execute(Command::SetLoopSegment {
         segment_id: segments[0].clone(),
     });
@@ -659,4 +655,54 @@ fn ab_loop_repeats_between_the_points() {
     handle.execute(Command::SetPlaybackMode {
         mode: PlaybackMode::Stop,
     });
+}
+
+/// はじめは発話のくり返し。A-B の点を消すと、発話のくり返しに戻る。
+#[test]
+fn loop_starts_with_and_returns_to_the_segment() {
+    let Setup {
+        handle,
+        events,
+        stream,
+        segments,
+        ..
+    } = setup("returns");
+    handle.execute(Command::SetLoopSegment {
+        segment_id: segments[0].clone(),
+    });
+    assert_eq!(playback_state(&events).loop_mode, LoopMode::Segment);
+    let points = |a: Option<u64>, b: Option<u64>| {
+        handle.execute(Command::SetLoopPoints {
+            a: a.map(contract::SamplePos),
+            b: b.map(contract::SamplePos),
+        });
+    };
+    points(Some(30_000), Some(34_000));
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Range,
+    });
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Playing,
+    });
+    let playing = |e: &CoreEvent| matches!(e, CoreEvent::PlaybackStateChanged { playback } if playback.mode == PlaybackMode::Playing);
+    wait_for(&events, playing);
+    // キャレットの発話が動いても、始めた区間を続ける。
+    handle.execute(Command::SetLoopSegment {
+        segment_id: segments[1].clone(),
+    });
+    let _ = positions(&stream, Duration::from_millis(50));
+    let seen = positions(&stream, Duration::from_millis(400));
+    assert!(
+        seen.iter().all(|p| (30_000..34_000).contains(p)),
+        "{seen:?}"
+    );
+    wait_for(&events, playing);
+    points(None, None);
+    assert_eq!(playback_state(&events).loop_mode, LoopMode::Segment);
+    let _ = positions(&stream, Duration::from_millis(100));
+    let seen = positions(&stream, Duration::from_millis(400));
+    assert!(
+        seen.iter().all(|p| (20_000..28_000).contains(p)),
+        "{seen:?}"
+    );
 }

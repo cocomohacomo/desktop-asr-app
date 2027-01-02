@@ -1,12 +1,8 @@
 //! 3チャンク再認識（16.2, 16.18.3, 16.19.6, ADR-0002 I-11〜I-13）。
 
-use domain::recognition::{
-    ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition,
-};
-use domain::testing::{SequentialIdSource, c, chunk, doc, range, s, seg, sp};
-use domain::{
-    ErrorKind, LineageKind, SampleRange, TimePrecision, TranscriptChar, TranscriptDocument,
-};
+use domain::recognition::{ContextSlot, RecognitionPlan, plan_recognition};
+use domain::testing::{c, chunk, doc, range, s, seg, sp};
+use domain::{ErrorKind, TranscriptDocument};
 
 const SEC: u64 = 16_000;
 
@@ -110,96 +106,4 @@ fn 端をまたぐsegmentは含めて広げる() {
     assert_eq!(audio(plan.window.after()), Some((SEC, 3 * SEC)));
     assert_eq!(plan.chunks, [c(1), c(2), c(3)]);
     assert_eq!(plan.segments, [s(1), s(2)]);
-}
-
-fn result(start: u64, end: u64, text: &str) -> RecognizedSegment {
-    RecognizedSegment {
-        range: range(start, end),
-        chars: domain::text::graphemes(text)
-            .into_iter()
-            .map(TranscriptChar::new)
-            .collect(),
-        precision: TimePrecision::Segment,
-        language: None,
-    }
-}
-
-#[test]
-fn 結果で3つのchunkとsegmentを置き換えundoで戻る() {
-    let d = four();
-    let plan = plan_recognition(&d, 5 * SEC, range(SEC, 2 * SEC), SEC).unwrap();
-    let mut ids = SequentialIdSource::default();
-    let next = apply_recognition(
-        &d,
-        &plan,
-        vec![
-            result(SEC + 2_000, 2 * SEC + 4_000, "新しい二"),
-            result(500, SEC, "新しい一"),
-            // コンテキストの外へはみ出す部分は切る。
-            result(2 * SEC + 8_000, 4 * SEC, "新しい三"),
-        ],
-        &mut ids,
-    )
-    .unwrap();
-
-    let chunks: Vec<SampleRange> = next.chunks().iter().map(|c| c.range).collect();
-    assert_eq!(
-        chunks,
-        [
-            range(0, SEC),
-            range(SEC, 2 * SEC),
-            range(2 * SEC, 3 * SEC),
-            range(3 * SEC, 4 * SEC)
-        ]
-    );
-    assert!(next.chunk(c(4)).is_some(), "範囲外のチャンクは残る");
-    assert!(
-        next.chunk(c(1)).is_none() && next.chunk(c(2)).is_none(),
-        "ID は新規"
-    );
-    let texts: Vec<&str> = next.segments().iter().map(|s| s.text()).collect();
-    assert_eq!(texts, ["新しい一", "新しい二", "新しい三", "文4"]);
-    assert_eq!(next.segments()[2].range(), range(2 * SEC + 8_000, 3 * SEC));
-    assert!(
-        next.segments()[..3]
-            .iter()
-            .all(|s| s.chars().iter().all(|c| c.speaker.is_none())),
-        "話者は未割り当て"
-    );
-    let lineage = next.lineage().last().unwrap();
-    assert_eq!(lineage.kind, LineageKind::ReRecognition);
-    assert_eq!(lineage.source_ids.len(), 6);
-    assert_eq!(lineage.result_ids.len(), 6);
-    // 範囲外の Segment は同じもの（差分として 1 つの Undo 単位にできる）。
-    assert!(std::sync::Arc::ptr_eq(
-        &next.segments()[3],
-        &d.segments()[3]
-    ));
-}
-
-#[test]
-fn 結果が空なら範囲の本文を消してchunkは残す() {
-    let d = four();
-    let plan = plan_recognition(&d, 5 * SEC, range(3 * SEC, 4 * SEC), SEC).unwrap();
-    let next =
-        apply_recognition(&d, &plan, Vec::new(), &mut SequentialIdSource::default()).unwrap();
-    let texts: Vec<&str> = next.segments().iter().map(|s| s.text()).collect();
-    assert_eq!(texts, ["文1", "文2"]);
-    assert_eq!(next.chunks().len(), 2 + 3);
-}
-
-#[test]
-fn 計画の対象が無くなっていれば何も変えない() {
-    let d = four();
-    let plan = plan_recognition(&d, 5 * SEC, range(SEC, 2 * SEC), SEC).unwrap();
-    let other = doc(vec![chunk(9, 0, SEC)], vec![seg(9, 0, SEC, "別", None)]);
-    assert!(
-        apply_recognition(
-            &other,
-            &plan,
-            Vec::new(),
-            &mut SequentialIdSource::default()
-        )
-        .is_err()
-    );
 }

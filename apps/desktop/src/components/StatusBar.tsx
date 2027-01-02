@@ -11,6 +11,7 @@ import {
   rejectGuide,
   type NoticeAction,
 } from "../app/noticeGuide.ts";
+import { tr } from "../i18n.ts";
 
 export interface StatusBarProps {
   status: StatusView | null;
@@ -21,8 +22,12 @@ export interface StatusBarProps {
   onAction?: (action: NoticeAction) => void;
   /** 録音を止めた直後の案内。文字起こしには出さない。 */
   recordingNote?: string | null;
-  /** 右端に出す編集の状態（要確認・再生位置など, v3.0 の下の帯）。 */
+  /** 編集の状態（要確認・再生位置など, v3.0 の下の帯）。 */
   children?: ReactNode;
+  /** 右端に出す、今の操作の案内。入らなければ末尾を省く（全体は載せると出る）。 */
+  state?: string;
+  /** 確認が必要な知らせの件数。 */
+  badge?: ReactNode;
 }
 
 /** 録音の停止がこれより長くかかったら、待っていることと音声の保全を知らせる（S3-001）。 */
@@ -44,35 +49,35 @@ export function recordingLabel(status: StatusView, stalled: boolean): string {
   if (status.recording.state === "stopping" && stalled) {
     // 停止の要求を受けただけで「停止した」とは見せない。保全できているかで文を分ける。
     return status.recording.persistence === "failed"
-      ? "録音の停止を待っています（音声の書き込みに失敗しています。保存先を確かめてください）"
-      : "録音の停止を待っています（ここまでの音声はディスクに書き込み済み。終了しても次の起動で復旧できます）";
+      ? tr("statusBar.recordingLabel")
+      : tr("statusBar.recordingLabel2");
   }
   switch (status.recording.state) {
     case "recording":
-      return "録音中";
+      return tr("common.recordingNow");
     case "paused":
       if (status.recording.autoResume === "waitingForDevice") {
-        return "マイクが変わったため一時停止中（入力デバイスを開き直しています）";
+        return tr("statusBar.pausedRecordingLabel");
       }
       if (status.recording.autoResume === "waitingForSound") {
-        return "マイクが変わったため一時停止中（音を検出したら自動で再開します）";
+        return tr("statusBar.pausedRecordingLabel2");
       }
-      return "録音を一時停止中（再開すると続けて録ります）";
+      return tr("statusBar.pausedRecordingLabel3");
     case "starting":
-      return "録音を開始しています";
+      return tr("statusBar.startingRecordingLabel");
     case "stopping":
-      return "録音を止めています";
+      return tr("statusBar.stoppingRecordingLabel");
     default:
-      return "録音停止";
+      return tr("statusBar.recordingLabel3");
   }
 }
 
 function asrLabel(status: StatusView): string {
-  if (status.engines.live === "preparing") return "認識の準備中";
-  if (status.engines.live === "error") return "認識を使えません";
-  if (status.asr.state === "running") return status.asr.stage ?? "認識中";
-  if (status.asr.state === "cancelling") return "認識を中止しています";
-  return "認識停止";
+  if (status.engines.live === "preparing") return tr("statusBar.asrLabel");
+  if (status.engines.live === "error") return tr("statusBar.asrLabel2");
+  if (status.asr.state === "running") return status.asr.stage ?? tr("statusBar.asrLabel3");
+  if (status.asr.state === "cancelling") return tr("statusBar.asrLabel4");
+  return tr("statusBar.asrLabel5");
 }
 
 function offlineEngineLabel(status: StatusView): string | null {
@@ -80,11 +85,11 @@ function offlineEngineLabel(status: StatusView): string | null {
     case "released":
       return null;
     case "loading":
-      return "再認識エンジン読み込み中";
+      return tr("statusBar.loadingOfflineEngineLabel");
     case "ready":
-      return "再認識エンジン待機中";
+      return tr("statusBar.readyOfflineEngineLabel");
     case "busy":
-      return "再認識エンジン使用中";
+      return tr("statusBar.busyOfflineEngineLabel");
   }
 }
 
@@ -93,21 +98,21 @@ function memoryLimitedFeatureLabel(
 ): string {
   switch (key) {
     case "normalization":
-      return "正文化";
+      return tr("common.normalization");
     case "contextCorrection":
-      return "文脈補正";
+      return tr("statusBar.contextCorrectionMemoryLimitedFeatureLabel");
     case "diarization":
-      return "話者識別";
+      return tr("common.speakerIdentification");
     case "voiceprint":
-      return "声紋";
+      return tr("statusBar.voiceprintMemoryLimitedFeatureLabel");
     case "englishModel":
-      return "英語モデル";
+      return tr("common.englishModel");
     case "arrayMode":
-      return "音源分離";
+      return tr("statusBar.arrayModeMemoryLimitedFeatureLabel");
     case "hotwordsLive":
-      return "ホットワード即時反映";
+      return tr("statusBar.hotwordsLiveMemoryLimitedFeatureLabel");
     case "dictionaryLive":
-      return "辞書即時反映";
+      return tr("statusBar.dictionaryLiveMemoryLimitedFeatureLabel");
   }
 }
 
@@ -125,22 +130,37 @@ export function StatusBar({
   onAction,
   recordingNote = null,
   children,
+  state,
+  badge,
 }: StatusBarProps) {
   const stalled = useStopStalled(status?.recording.state === "stopping");
   const rejectAction =
     lastResult?.status === "rejected"
       ? rejectGuide(lastResult.code).action
       : undefined;
+  const editor = (
+    <>
+      <div className={styles.editor}>{children}</div>
+      {state && (
+        <span className={styles.state} title={state}>
+          {state}
+        </span>
+      )}
+    </>
+  );
   if (!status)
     return (
       <div className={styles.bar} role="status">
-        <span className={styles.spacer} />
-        {children}
+        <div className={styles.main}>
+          <span className={styles.spacer} />
+          {badge}
+        </div>
+        {editor}
       </div>
     );
   const recording = status.recording.state === "recording";
   const device = status.recording.device
-    ? `マイク：${status.recording.device}${status.recording.channels ? ` · ${status.recording.channels} ch` : ""}`
+    ? tr("statusBar.device", { device: status.recording.device, value: status.recording.channels ? ` · ${status.recording.channels} ch` : "" })
     : null;
   const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
   // 問題は重いものから 1 つ（残りは件数）。
@@ -151,89 +171,97 @@ export function StatusBar({
   const offlineEngine = offlineEngineLabel(status);
   const batch =
     status.batch.running > 0 || status.batch.queued > 0
-      ? `バッチ 実行 ${status.batch.running} · 待機 ${status.batch.queued}`
+      ? tr("statusBar.batch", { running: status.batch.running, queued: status.batch.queued })
       : null;
+  const recordingText = recordingNote ?? recordingLabel(status, stalled);
   return (
     <div className={styles.bar} role="status">
-      <span
-        className={[styles.item, recording ? styles.recording : ""].join(" ")}
-      >
-        {recording ? (
-          <Mic size={16} aria-hidden />
-        ) : status.recording.state === "paused" ? (
-          <Pause size={16} aria-hidden />
-        ) : (
-          <MicOff size={16} aria-hidden />
-        )}
-        {recordingNote ?? recordingLabel(status, stalled)}
-      </span>
-      {recording && (
-        <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>
-          <span
-            className={styles.levelFill}
-            style={{ transform: `scaleX(${levelPct / 100})` }}
-          />
-        </span>
-      )}
-      {device && <span className={styles.item}>{device}</span>}
-      <span className={styles.item}>{asrLabel(status)}</span>
-      {batch && <span className={styles.item}>{batch}</span>}
-      {offlineEngine && <span className={styles.item}>{offlineEngine}</span>}
-      <span className={styles.spacer} />
-      {persistFailed && (
-        <span className={[styles.item, styles.errorText].join(" ")}>
-          <CircleAlert size={14} aria-hidden />
-          音声の保全に失敗しました
-        </span>
-      )}
-      {lastResult?.status === "rejected" ? (
+      <div className={styles.main}>
         <span
-          className={[styles.item, styles.errorText].join(" ")}
-          role="alert"
-          title={rejectTitle(lastResult.code)}
-        >
-          <CircleAlert size={14} aria-hidden />
-          {lastResult.message}
-          <span className={styles.next}>
-            {rejectGuide(lastResult.code).next}
-          </span>
-          {rejectAction && onAction && (
-            <button
-              type="button"
-              className={styles.action}
-              onClick={() => onAction(rejectAction)}
-            >
-              {NOTICE_ACTION_LABELS[rejectAction]}
-            </button>
+          title={device ? `${recordingText}\n${device}` : recordingText}
+          className={[styles.item, styles.fixed, recording ? styles.recording : ""].join(
+            " ",
           )}
-        </span>
-      ) : (
-        issues[0] && (
-          <span
-            className={[
-              styles.item,
-              issues[0].level === "error"
-                ? styles.errorText
-                : styles.warningText,
-            ].join(" ")}
-            title={issues.map((i) => i.message).join("\n")}
-          >
-            <TriangleAlert size={14} aria-hidden />
-            {issues[0].message}
-            {issues.length > 1 && `（ほか ${issues.length - 1} 件）`}
-          </span>
-        )
-      )}
-      {status.limitedByMemory.length > 0 && (
-        <span
-          className={[styles.item, styles.warningText].join(" ")}
-          title="メモリが足りないため止めています。ほかのアプリを閉じてメモリを空けると、次の認識の開始時に使えるようになります（詳細は認識設定の「エンジンの状態」）。"
         >
-          メモリ制限:{" "}
-          {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
+          {recording ? (
+            <Mic size={16} aria-hidden />
+          ) : status.recording.state === "paused" ? (
+            <Pause size={16} aria-hidden />
+          ) : (
+            <MicOff size={16} aria-hidden />
+          )}
+          <span className={styles.label}>{recordingText}</span>
         </span>
-      )}
-      {children}
+        {recording && (
+          <span className={styles.level} aria-label={tr("statusBar.label", { levelPct })}>
+            <span
+              className={styles.levelFill}
+              style={{ transform: `scaleX(${levelPct / 100})` }}
+            />
+          </span>
+        )}
+        {device && <span className={[styles.item, styles.device].join(" ")} title={device}><span className={styles.label}>{device}</span></span>}
+        <span className={[styles.item, styles.fixed].join(" ")}>
+          <span className={styles.label}>{asrLabel(status)}</span>
+        </span>
+        {batch && <span className={styles.item}><span className={styles.label}>{batch}</span></span>}
+        {offlineEngine && <span className={styles.item}><span className={styles.label}>{offlineEngine}</span></span>}
+        <span className={styles.spacer} />
+        {persistFailed && (
+          <span className={[styles.item, styles.errorText].join(" ")}>
+            <CircleAlert size={14} aria-hidden />
+            <span className={styles.label}>{tr("statusBar.text")}</span>
+          </span>
+        )}
+        {lastResult?.status === "rejected" ? (
+          <span
+            className={[styles.item, styles.errorText].join(" ")}
+            role="alert"
+            title={`${lastResult.message}\n${rejectTitle(lastResult.code)}`}
+          >
+            <CircleAlert size={14} aria-hidden />
+            <span className={styles.label}>{lastResult.message}</span>
+            <span className={styles.next}>
+              {rejectGuide(lastResult.code).next}
+            </span>
+            {rejectAction && onAction && (
+              <button
+                type="button"
+                className={styles.action}
+                onClick={() => onAction(rejectAction)}
+              >
+                {NOTICE_ACTION_LABELS[rejectAction]}
+              </button>
+            )}
+          </span>
+        ) : (
+          issues[0] && (
+            <span
+              className={[
+                styles.item,
+                issues[0].level === "error"
+                  ? styles.errorText
+                  : styles.warningText,
+              ].join(" ")}
+              title={issues.map((i) => i.message).join("\n")}
+            >
+              <TriangleAlert size={14} aria-hidden />
+              <span className={styles.label}>{issues[0].message}</span>
+              {issues.length > 1 && tr("statusBar.text2", { count: issues.length - 1 })}
+            </span>
+          )
+        )}
+        {status.limitedByMemory.length > 0 && (
+          <span
+            className={[styles.item, styles.warningText].join(" ")}
+            title={tr("statusBar.title")}
+          >
+            <span className={styles.label}>{tr("statusBar.text3", { list: status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、") })}</span>
+          </span>
+        )}
+        {badge}
+      </div>
+      {editor}
     </div>
   );
 }

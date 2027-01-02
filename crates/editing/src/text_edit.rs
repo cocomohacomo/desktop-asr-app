@@ -2,6 +2,7 @@
 //!
 //! どの操作も、結果が不変条件を満たさない場合は失敗を返し、入力文書を変更しない。
 
+use messages::tr;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -233,14 +234,14 @@ impl<'a> SegmentReplacements<'a> {
         if range.start.segment != range.end.segment {
             return Err(DomainError::new(
                 ErrorKind::InvalidRange,
-                "置換は発話の中の範囲で指定してください",
+                tr!("editingTextEdit.apply"),
             ));
         }
         let id = range.start.segment;
         let Some(index) = self.document.index_of(id) else {
             return Err(DomainError::new(
                 ErrorKind::UnknownSegment,
-                format!("発話がありません: {id}"),
+                tr!("editingTextEdit.apply2", id = id),
             ));
         };
         let edited = {

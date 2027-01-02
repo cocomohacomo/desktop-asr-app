@@ -9,6 +9,9 @@
 
 .dialog {
   width: min(440px, calc(100vw - 32px));
+  /* 低い窓でも、下のボタンまでスクロールして届く。 */
+  max-height: calc(100vh - 32px);
+  overflow: auto;
   padding: var(--space-5);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);

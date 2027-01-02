@@ -2,6 +2,7 @@
 //! .vdoc のパスと時刻を新しい順に持つ（最大 [`MAX_RECENT`] 件）。ファイルの状態（あるか・書けるか・
 //! 他で編集中か）は一覧を出すたびに調べる（開いてみるまで確かではない）。
 
+use messages::tr;
 use std::path::Path;
 
 use contract::{
@@ -116,7 +117,7 @@ impl Actor {
             Ok(_) => (CommandResult::Accepted, Vec::new()),
             Err(e) => crate::core::reject(
                 contract::RejectCode::FileAccess,
-                format!("検索を始められませんでした: {e}"),
+                tr!("appActorRecent.searchProjects", e = e),
             ),
         }
     }
@@ -166,6 +167,16 @@ impl Actor {
         events
     }
 
+    /// 名前を変えた .vdoc を、一覧でも新しい場所にする。
+    pub(super) fn replace_recent(&mut self, from: &Path, to: &Path) -> Vec<CoreEvent> {
+        let from = std::path::absolute(from).unwrap_or_else(|_| from.to_path_buf());
+        let mut entries = self.recent_entries();
+        entries.retain(|e| Path::new(&e.path) != from);
+        let mut events = self.core.settings.persist(KEY, &entries);
+        events.extend(self.remember_recent(to));
+        events
+    }
+
     /// 一覧から外す（ファイルは変えない）。無いパスでも受ける。
     pub(super) fn forget_recent(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
         let mut entries = self.recent_entries();
@@ -205,7 +216,7 @@ fn view(entry: Entry, is_open: bool, me: &crate::lock::Owner) -> RecentProjectVi
             let (state, reason) = if meta.permissions().readonly() || folder_read_only {
                 (
                     RecentProjectState::ReadOnly,
-                    Some("ファイルまたはフォルダが読み取り専用です".to_owned()),
+                    Some(tr!("appActorRecent.view").to_owned()),
                 )
             } else if let Some(other) = (!is_open)
                 .then(|| crate::lock::held_by_other(path, me))
@@ -219,17 +230,17 @@ fn view(entry: Entry, is_open: bool, me: &crate::lock::Owner) -> RecentProjectVi
         }
         Ok(_) => (
             RecentProjectState::Unavailable,
-            Some("ファイルではありません".to_owned()),
+            Some(tr!("appActorRecent.view2").to_owned()),
             None,
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
             RecentProjectState::Unavailable,
-            Some("見つかりません（移動・削除、またはドライブ・共有先に届きません）".to_owned()),
+            Some(tr!("appActorRecent.view3").to_owned()),
             None,
         ),
         Err(e) => (
             RecentProjectState::Unavailable,
-            Some(format!("読めません: {e}")),
+            Some(tr!("appActorRecent.view4", e = e)),
             None,
         ),
     };

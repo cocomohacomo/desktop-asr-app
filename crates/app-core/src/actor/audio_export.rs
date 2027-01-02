@@ -6,6 +6,7 @@
 //! - 同じフォルダの一時ファイルへ書いて同期してから置き換える。失敗しても既存のファイルを壊さない。
 //! - 書いている間に次の書き出しは受け付けない（同じ先へ同時に書かない）。
 
+use messages::tr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -35,10 +36,12 @@ fn write_replacing(
 ) -> Result<u64, String> {
     replace_with(path, write).map_err(|error| {
         let (message, written) = match error {
-            ReplaceError::Create(e) => (format!("書き出し先に書けません: {e}"), 0),
+            ReplaceError::Create(e) => (tr!("appActorAudioExport.writeReplacing", e = e), 0),
             ReplaceError::Write(message, written) => (message, written),
-            ReplaceError::Sync(e, written) => (format!("書き出せませんでした: {e}"), written),
-            ReplaceError::Replace(e) => (format!("書き出し先に置けません: {e}"), 0),
+            ReplaceError::Sync(e, written) => {
+                (tr!("appActorAudioExport.writeReplacing2", e = e), written)
+            }
+            ReplaceError::Replace(e) => (tr!("appActorAudioExport.writeReplacing3", e = e), 0),
         };
         crate::storage_error::single_file_limit(written).map_or(message, Into::into)
     })
@@ -47,16 +50,10 @@ fn write_replacing(
 impl Actor {
     pub(super) fn export_audio(&mut self, path: &str, format: AudioExportFormat) -> Outcome {
         if self.audio_exporting {
-            return rejected(
-                RejectCode::Locked,
-                "音声を書き出しています。終わってからもう一度試してください。",
-            );
+            return rejected(RejectCode::Locked, tr!("appActorAudioExport.exportAudio"));
         }
         if self.core.recording.is_some() {
-            return rejected(
-                RejectCode::Locked,
-                "録音中は音声を書き出せません。録音を止めてから書き出してください。",
-            );
+            return rejected(RejectCode::Locked, tr!("appActorAudioExport.exportAudio2"));
         }
         if let Some(rejection) = self.core.trim_rejection() {
             return (rejection, Vec::new());
@@ -68,13 +65,16 @@ impl Actor {
             .as_ref()
             .map(|a| a.source.clone())
         else {
-            return rejected(RejectCode::FeatureUnavailable, "書き出す音声がありません。");
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                tr!("appActorAudioExport.exportAudio3"),
+            );
         };
         let target = PathBuf::from(path);
         if target.file_name().is_none() {
             return rejected(
                 RejectCode::FileAccess,
-                "書き出し先のファイル名がありません。",
+                tr!("appActorAudioExport.exportAudio4"),
             );
         }
         let format = match format {
@@ -85,7 +85,7 @@ impl Actor {
             AudioExportFormat::Aac => {
                 return rejected(
                     RejectCode::FeatureUnavailable,
-                    "AAC で書き出せるのは Windows だけです。MP3 か FLAC を選んでください。",
+                    tr!("appActorAudioExport.exportAudio5"),
                 );
             }
         };
@@ -109,7 +109,7 @@ impl Actor {
             }
             Err(e) => rejected(
                 RejectCode::FileAccess,
-                format!("音声の書き出しを始められません: {e}"),
+                tr!("appActorAudioExport.exportAudio6", e = e),
             ),
         }
     }
@@ -120,17 +120,17 @@ impl Actor {
             Ok(bytes) => (
                 NoticeLevel::Info,
                 "audioExported",
-                format!(
-                    "音声を書き出しました（{}.{} MB）: {}",
-                    bytes / 1_048_576,
-                    bytes % 1_048_576 * 10 / 1_048_576,
-                    done.path.display()
+                tr!(
+                    "appActorAudioExport.audioExported",
+                    megabytes = bytes / 1_048_576,
+                    tenths = bytes % 1_048_576 * 10 / 1_048_576,
+                    path = done.path.display()
                 ),
             ),
             Err(e) => (
                 NoticeLevel::Error,
                 "audioExportFailed",
-                format!("音声を書き出せませんでした: {e}"),
+                tr!("appActorAudioExport.audioExported2", e = e),
             ),
         };
         vec![CoreEvent::Notice {

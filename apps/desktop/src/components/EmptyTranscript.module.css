@@ -1,0 +1,88 @@
+.empty {
+  container-type: inline-size;
+  padding: clamp(24px, 8vh, 96px) 24px 24px;
+  font-family: var(--type-ui);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 280px));
+  gap: 16px;
+  justify-content: center;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 184px;
+  padding: 22px 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 6%);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+
+.icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-strong);
+  place-items: center;
+}
+
+.recording .icon {
+  background: color-mix(in srgb, var(--state-recording) 12%, transparent);
+  color: var(--state-recording);
+}
+
+.note {
+  color: var(--text-secondary);
+  font-size: var(--type-ui-size);
+}
+
+.card:hover:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 10%);
+}
+
+.recording:hover:not(:disabled) {
+  border-color: var(--state-recording);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.card:disabled {
+  color: var(--state-disabled);
+  cursor: not-allowed;
+}
+
+.card:disabled .icon {
+  background: var(--bg-hover);
+  color: var(--state-disabled);
+}
+
+/* 列が狭いとき: 横長のカードを縦に並べる。 */
+@container (max-width: 460px) {
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card {
+    min-height: 0;
+  }
+}

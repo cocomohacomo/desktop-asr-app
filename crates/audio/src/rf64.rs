@@ -4,6 +4,7 @@
 //! 64 ビットの大きさを持ち、それ以外は WAV と同じ形。symphonia は RF64 に対応していないので、
 //! 無圧縮の PCM（整数 8/16/24/32 ビット、浮動小数点 32/64 ビット）だけをここで読む。
 
+use messages::tr;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use symphonia::core::io::MediaSource;
@@ -75,11 +76,11 @@ pub(crate) struct Rf64Audio {
 }
 
 fn invalid(reason: &str) -> AudioError {
-    AudioError::Format(format!("RF64 の音声を読めません: {reason}"))
+    AudioError::Format(tr!("audioRf64.invalid", reason = reason))
 }
 
 fn failed(e: &io::Error) -> AudioError {
-    AudioError::io("音声を読めません", e)
+    AudioError::io(tr!("audioRf64.failed"), e)
 }
 
 fn le_u16(b: &[u8], at: usize) -> u16 {
@@ -110,7 +111,7 @@ pub(crate) fn is_rf64(media: &mut dyn MediaSource) -> Result<bool, AudioError> {
 /// `fmt ` の中身から、値の形・レート・チャンネル数を読む。
 fn parse_fmt(fmt: &[u8]) -> Result<(Encoding, u32, u16), AudioError> {
     if fmt.len() < 16 {
-        return Err(invalid("fmt チャンクが短すぎます。"));
+        return Err(invalid(tr!("audioRf64.parseFmt")));
     }
     let (mut tag, channels, rate) = (le_u16(fmt, 0), le_u16(fmt, 2), le_u32(fmt, 4));
     let (block, bits) = (le_u16(fmt, 12), le_u16(fmt, 14));
@@ -125,11 +126,11 @@ fn parse_fmt(fmt: &[u8]) -> Result<(Encoding, u32, u16), AudioError> {
         (1, 32) => Encoding::I32,
         (3, 32) => Encoding::F32,
         (3, 64) => Encoding::F64,
-        _ => return Err(invalid("対応していない音声の形式です。")),
+        _ => return Err(invalid(tr!("audioRf64.parseFmt2"))),
     };
     if rate == 0 || channels == 0 || usize::from(block) != encoding.bytes() * usize::from(channels)
     {
-        return Err(invalid("fmt チャンクの値が合いません。"));
+        return Err(invalid(tr!("audioRf64.parseFmt3")));
     }
     Ok((encoding, rate, channels))
 }
@@ -139,7 +140,7 @@ impl Rf64Audio {
     pub(crate) fn open(mut media: Box<dyn MediaSource>) -> Result<Self, AudioError> {
         let short = |e: io::Error| {
             if e.kind() == io::ErrorKind::UnexpectedEof {
-                invalid("ヘッダーが途中で終わっています。")
+                invalid(tr!("audioRf64.open"))
             } else {
                 failed(&e)
             }
@@ -157,18 +158,18 @@ impl Rf64Audio {
             let body = position + 8;
             let size = match le_u32(&head, 4) {
                 IN_DS64 if &id == b"data" => {
-                    data_size.ok_or_else(|| invalid("ds64 チャンクがありません。"))?
+                    data_size.ok_or_else(|| invalid(tr!("audioRf64.open2")))?
                 }
                 IN_DS64 => table
                     .iter()
                     .find_map(|(name, size)| (*name == id).then_some(*size))
-                    .ok_or_else(|| invalid("チャンクの大きさが分かりません。"))?,
+                    .ok_or_else(|| invalid(tr!("audioRf64.open3")))?,
                 size => u64::from(size),
             };
             match &id {
                 b"ds64" => {
                     if size < 28 {
-                        return Err(invalid("ds64 チャンクが短すぎます。"));
+                        return Err(invalid(tr!("audioRf64.open4")));
                     }
                     let mut fixed = [0_u8; 28];
                     media.read_exact(&mut fixed).map_err(short)?;
@@ -193,9 +194,9 @@ impl Rf64Audio {
                 }
                 b"data" => {
                     let (encoding, rate, channels) =
-                        format.ok_or_else(|| invalid("fmt チャンクがありません。"))?;
+                        format.ok_or_else(|| invalid(tr!("audioRf64.open5")))?;
                     if body.checked_add(size).is_none() {
-                        return Err(invalid("音声の大きさが範囲外です。"));
+                        return Err(invalid(tr!("audioRf64.open6")));
                     }
                     let block = (encoding.bytes() * usize::from(channels)) as u64;
                     return Ok(Self {
@@ -214,9 +215,9 @@ impl Rf64Audio {
             position = body
                 .checked_add(size)
                 .and_then(|end| end.checked_add(size & 1))
-                .ok_or_else(|| invalid("チャンクの大きさが範囲外です。"))?;
+                .ok_or_else(|| invalid(tr!("audioRf64.open7")))?;
         }
-        Err(invalid("音声のデータが見つかりません。"))
+        Err(invalid(tr!("audioRf64.open8")))
     }
 }
 

@@ -1,0 +1,132 @@
+/* 再生バー（APP-01 v5.2）。本文の下の真ん中に浮かせる。本文は、この高さの分だけ下に余白を取る（MainEditor）。 */
+.bar {
+  position: absolute;
+  right: 0;
+  bottom: 14px;
+  left: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  min-height: var(--layout-player-height);
+  margin-inline: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-elevated, var(--bg-surface));
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+}
+
+.bar button {
+  border-radius: 999px;
+}
+
+.center,
+.right,
+.activity {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.center + .right:not(:empty),
+.bar > * + .activity {
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.center button.play {
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.center button.play:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.center button.play:disabled {
+  background: var(--bg-hover);
+  color: var(--state-disabled);
+}
+
+/* くり返しと、範囲を選ぶ ▾ を 1 つのボタンに見せる。 */
+.split {
+  display: flex;
+  align-items: center;
+}
+
+.split button.more {
+  width: calc(18px + var(--icon-grow) / 2);
+}
+
+.time {
+  margin: 0 4px 0 8px;
+  font-family: var(--type-mono);
+  font-size: var(--type-ui-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.total {
+  color: var(--text-secondary);
+}
+
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.volume output {
+  min-width: 3em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 本文の列が狭いとき: 値の要らない名前と、再生の時刻を隠す。 */
+@container editor-text (max-width: 760px) {
+  .right [data-command-text] {
+    display: none;
+  }
+}
+
+@container editor-text (max-width: 560px) {
+  .bar {
+    gap: 4px;
+  }
+
+  .bar [data-command-text],
+  .total {
+    display: none;
+  }
+
+  .center + .right:not(:empty),
+  .bar > * + .activity {
+    padding-left: 4px;
+  }
+}
+
+/* 録音・文字起こしの操作を出している間は、聞き方の設定より優先する。 */
+@container editor-text (max-width: 760px) {
+  .bar:has(.activity) .right {
+    display: none;
+  }
+}
+
+@container editor-text (max-width: 420px) {
+  .time,
+  .right,
+  .bar:has(.activity) .center {
+    display: none;
+  }
+
+  .bar > * + .activity {
+    padding-left: 0;
+    border-left: 0;
+  }
+}

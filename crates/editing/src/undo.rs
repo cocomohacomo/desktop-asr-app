@@ -1,8 +1,9 @@
 //! アプリセッション内のUndo/Redo履歴（9.1, 16.29）。
 
+use messages::tr;
 use std::sync::Arc;
 
-use domain::{DomainError, DomainResult, ErrorKind, Segment, TranscriptDocument};
+use domain::{DomainError, DomainResult, ErrorKind, Segment, SegmentId, TranscriptDocument};
 
 use crate::change::DocumentChange;
 
@@ -154,6 +155,16 @@ impl<X: HeapSize> UndoHistory<X> {
         true
     }
 
+    /// 発話 `id` を最後に作った・変えた単位の、文書の外の変更。[`Self::amend_segment`] で差し替えた
+    /// 中身と一緒に戻すものを足す。
+    pub fn extra_of_mut(&mut self, id: SegmentId) -> Option<&mut X> {
+        self.undo
+            .iter_mut()
+            .rev()
+            .find(|e| e.change.segments_after().any(|s| s == id))
+            .map(|e| &mut e.extra)
+    }
+
     /// 利用者の操作でない変更（裏の再認識の結果など）を1単位で記録する。`replaced` は差し替えた発話
     /// （前、後）。[`Self::record_with`] と違い、やり直しを残す。
     pub fn record_result(
@@ -257,7 +268,7 @@ impl<X: HeapSize> UndoHistory<X> {
         let Some(entry) = self.undo.last() else {
             return Err(DomainError::new(
                 ErrorKind::NothingToUndo,
-                "取り消せる操作がありません。",
+                tr!("editingUndo.undo"),
             ));
         };
         let document = entry.change.revert_from(current)?;
@@ -269,7 +280,7 @@ impl<X: HeapSize> UndoHistory<X> {
         let Some(entry) = self.redo.last() else {
             return Err(DomainError::new(
                 ErrorKind::NothingToRedo,
-                "やり直せる操作がありません。",
+                tr!("editingUndo.redo"),
             ));
         };
         let document = entry.change.apply_to(current)?;

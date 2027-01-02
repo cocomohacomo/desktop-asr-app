@@ -1,0 +1,57 @@
+/* 確認の幕より手前に置き、確認が出ていてもウィンドウを最小化・終了できるようにする。 */
+.controls {
+  --icon-scale: 1;
+  position: relative;
+  z-index: 200;
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  margin-left: auto;
+}
+
+.controls .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: default;
+}
+
+.controls .button:hover {
+  background: var(--bg-hover);
+}
+
+.controls .button:active {
+  background: var(--bg-pressed);
+}
+
+.controls .close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.controls .close:active {
+  background: #a32417;
+  color: #fff;
+}
+
+/* Linux では窓に影も枠も付かないので、縁の線を画面が描く（Windows は OS が付ける）。 */
+:global(html[data-window-frame="linux"]:not([data-maximized]) body)::after {
+  position: fixed;
+  inset: 0;
+  z-index: 201;
+  border: 1px solid var(--border-strong);
+  content: "";
+  pointer-events: none;
+}
+
+@media (max-width: 480px) {
+  .controls .button {
+    width: 32px;
+  }
+}

@@ -1,89 +1,92 @@
 import styles from "./HelpPanel.module.css";
+import { useShortcutKeys } from "../app/shortcutHints.tsx";
+import { tr } from "../i18n.ts";
 
 /**
  * 使い方と困ったとき（オフラインで読める、アプリに入った説明）。
  * 細かい操作は各画面の説明（i）とキーボードショートカットの一覧にあるので、ここは流れと対処だけ。
  */
 export function HelpPanel() {
+  const nextKey = useShortcutKeys("nextUnproofed");
   return (
     <div className={styles.help}>
       <section>
-        <h3 className={styles.heading}>基本の流れ</h3>
+        <h3 className={styles.heading}>{tr("helpPanel.text")}</h3>
         <ol className={styles.list}>
           <li>
-            <strong>音声を取り込む</strong>か<strong>録音する</strong>。ホームの「新規プロジェクト」（録音して始める・ファイルから作る・まとめて作る）から。ファイルはホームへドロップしても始められます。題名・作成者・タグなどは編集画面の ⓘ プロジェクト情報で付けられ、.vdoc に保存されます。マイクのほか、PC で鳴っている音（オンライン会議など）も録音できます。録音中は一時停止ボタンで止めて、再開ボタンで同じ文書に続けて録れます（停止すると録音は終わり、次は新しい文書で録音します）。録音中にマイクを抜き差ししたり USB ヘッドセットをつないだりすると、録音は一時停止になり、新しいマイクで声を検出したら自動で続きを録ります。
+            <strong>{tr("helpPanel.text2")}</strong>{tr("helpPanel.text3")}<strong>{tr("helpPanel.text4")}</strong>{tr("helpPanel.text5")}
           </li>
           <li>
-            文字起こしはこの PC の中だけで進みます。終わった発話から本文に出るので、待たずに直し始められます。
+            {tr("helpPanel.text6")}
           </li>
           <li>
-            本文を直す。再生はキャレットの発話から続けて鳴り、一時停止して再開すると少し戻って続きます。ループは「なし・発話・A-B」から選べ、再生中の発話は本文に印が付きます（キャレットは動きません）。倍速でも声の高さは変わりません。確かめた発話は「確認済み」にすると、残りを「次の未確認」で辿れます。
+            {tr("helpPanel.text7", { nextKey })}
           </li>
           <li>
-            <strong>保存する</strong>。音声と本文・話者・版の記録が 1 つの .vdoc にまとまります。.vdoc はダブルクリックで開けます。
+            <strong>{tr("helpPanel.text8")}</strong>{tr("helpPanel.text9")}
           </li>
           <li>
-            <strong>書き出す</strong>。テキスト・Markdown・Word・字幕（SRT・WebVTT）・CSV・音声（WAV）。
+            <strong>{tr("helpPanel.text10")}</strong>{tr("helpPanel.text11")}
           </li>
         </ol>
       </section>
 
       <section>
-        <h3 className={styles.heading}>困ったとき</h3>
+        <h3 className={styles.heading}>{tr("helpPanel.text12")}</h3>
         <dl className={styles.faq}>
           <div>
-            <dt>音声認識が使えない・警告が出る</dt>
+            <dt>{tr("helpPanel.text13")}</dt>
             <dd>
-              「このアプリについて」に、足りないファイルと場所が出ます。ZIP 版は展開し直し、インストール版は入れ直してください。編集・録音・保存は音声認識が無くても使えます。
+              {tr("helpPanel.text14")}
             </dd>
           </div>
           <div>
-            <dt>録音の音が入らない</dt>
+            <dt>{tr("helpPanel.text15")}</dt>
             <dd>
-              設定の「録音の入力」でデバイスを選び、レベルが動くか確かめます。「Web会議」は自分のマイクと PC の音の両方を録ります。PC の音は、何かを再生しているあいだだけ動きます。会議の相手の声が入らないときは、会議アプリの音の出力先と同じ出力を「相手（PC の音）」で選んでください。Windows の「設定 › プライバシー（Windows 11 は「プライバシーとセキュリティ」）› マイク」でアプリのマイクの使用が許可されているかも確かめてください。
+              {tr("helpPanel.text16")}
             </dd>
           </div>
           <div>
-            <dt>アプリが落ちた・PC が止まった</dt>
+            <dt>{tr("helpPanel.text17")}</dt>
             <dd>
-              録音と未保存の編集は逐次ディスクに書いています。次に起動したとき、ホームに「残った録音・未保存の編集があります」と出るので、そこから開いて保存してください。
+              {tr("helpPanel.text18")}
             </dd>
           </div>
           <div>
-            <dt>保存できない</dt>
+            <dt>{tr("helpPanel.text19")}</dt>
             <dd>
-              保存先の空き容量と書き込みの権限を確かめ、別の場所に「名前を付けて保存」してください。保存できるまで、編集は自動のバックアップと未保存の記録に残ります。
+              {tr("helpPanel.text20")}
             </dd>
           </div>
           <div>
-            <dt>.vdoc が大きい</dt>
+            <dt>{tr("helpPanel.text21")}</dt>
             <dd>
-              元の音声をそのまま入れているためです（1 時間で数百 MB）。本文だけを渡すときは、テキスト・Word などで書き出してください。
+              {tr("helpPanel.text22")}
             </dd>
           </div>
           <div>
-            <dt>データはどこにある？</dt>
+            <dt>{tr("helpPanel.text23")}</dt>
             <dd>
-              プロジェクトは保存した場所の .vdoc です。設定・辞書・声紋・バックアップは、ZIP 版なら実行ファイルの隣の data フォルダ、インストール版なら Windows の利用者ごとのフォルダにあります（設定の「設定とデータの管理」）。
+              {tr("helpPanel.text24")}
             </dd>
           </div>
           <div>
-            <dt>外部へ送信していない？</dt>
+            <dt>{tr("helpPanel.text25")}</dt>
             <dd>
-              音声も本文も外部へ送りません。文字起こし・話者の識別・検索はすべてこの PC の中で行い、自動更新もしません。
+              {tr("helpPanel.text26")}
             </dd>
           </div>
         </dl>
       </section>
 
       <section>
-        <h3 className={styles.heading}>動作の目安</h3>
+        <h3 className={styles.heading}>{tr("helpPanel.text27")}</h3>
         <ul className={styles.list}>
-          <li>Windows 10（64 ビット。Windows 11 は未確認）、メモリ 8 GB 以上。Core i5 クラスの事務用 PC で動きます。</li>
+          <li>{tr("helpPanel.text28")}</li>
           <li>
-            文字起こしの速さは PC により異なります。Core i5-10310U（4 コア）の計測では、1 時間の音声がおよそ 7〜8 分（話者の識別を含む）。録音しながらの文字起こしは、話してから数秒で本文に出ます。
+            {tr("helpPanel.text29")}
           </li>
-          <li>1 本あたり数時間の音声を想定しています。それより長い会議は分けて取り込むと軽く動きます。</li>
+          <li>{tr("helpPanel.text30")}</li>
         </ul>
       </section>
     </div>

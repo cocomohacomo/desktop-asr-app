@@ -6,7 +6,7 @@
   flex-direction: column;
   gap: 6px;
   width: min(340px, calc(100vw - 16px));
-  max-height: min(72vh, 560px);
+  max-height: calc(100vh - 16px);
   padding: 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -131,4 +131,98 @@
   margin: 0;
   font-size: var(--type-meta-size);
   color: var(--text-muted);
+}
+
+/* 横に並べる小さな札（話者、切り取り・コピーなど）。 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 150px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chip[data-current] {
+  border-color: var(--accent);
+}
+
+.chip:hover:not(:disabled),
+.chip[data-active="true"] {
+  background: var(--bg-selected);
+}
+
+.chip:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* 横に開く一覧の前を少し空ける。 */
+.groupStart {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.arrow {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+/* 「▶」で横に開く一覧 */
+.flyout {
+  position: fixed;
+  z-index: 41;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+
+/* 低い窓: 行を詰め、キーの案内をしまって、スクロールせずに収める。 */
+@media (max-height: 660px) {
+  .menu {
+    gap: 3px;
+    padding: 6px;
+  }
+
+  .item {
+    padding-block: 2px;
+  }
+
+  .sectionTitle {
+    padding-top: 3px;
+  }
+
+  .groupStart {
+    margin-top: 2px;
+    padding-top: 2px;
+  }
+
+  .footer {
+    display: none;
+  }
 }

@@ -3,7 +3,7 @@
 use domain::structure::{
     ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, extract_chunk,
     group_contiguous, is_one_chunk, join_into_chunk, join_paragraph, merge_chunks, merge_segments,
-    move_chunk_edge, move_segment_boundary, needs_estimated_split, set_paragraph,
+    move_chunk_edge, move_segment_boundary, needs_estimated_split, set_note, set_paragraph,
     set_paragraph_starts, split_segment,
 };
 use domain::testing::{
@@ -592,15 +592,15 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
     let (marked, target) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
     assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", at(2, 0)));
     assert!(marked.segments()[1].marks().paragraph);
-    // つなげる: 印を外し話者をそろえる。発話と時刻は変えない。
-    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a')), &mut ids).unwrap();
+    // つなげる: 段落の印を外し、話者を前の段落にそろえる。発話と Chunk は変えない。
+    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a'))).unwrap();
     assert_eq!(texts(&joined), "abcd|efgh");
-    assert!(joined.segments()[1].marks().is_empty());
-    assert_eq!(
-        joined.segments()[1].speaker_spans()[0].speaker,
-        Some(sp('a'))
-    );
-    assert_eq!(joined.segments()[1].range(), d.segments()[1].range());
+    assert_eq!(chunk_ranges(&joined), chunk_ranges(&marked));
+    let segment = &joined.segments()[1];
+    assert_eq!(segment.id(), s(2));
+    assert!(segment.marks().is_empty());
+    assert_eq!(segment.speaker_spans().len(), 1);
+    assert_eq!(segment.speaker_spans()[0].speaker, Some(sp('a')));
 }
 
 #[test]
@@ -677,7 +677,7 @@ fn chunk_ranges(document: &domain::TranscriptDocument) -> Vec<(u64, u64)> {
 }
 
 #[test]
-fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻る() {
+fn 改段落で発話と一緒にchunkも分かれ_発話の結合で両方が戻る() {
     let d = doc(
         vec![chunk(1, 0, 4000), chunk(2, 4000, 8000)],
         vec![
@@ -691,21 +691,13 @@ fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻�
         chunk_ranges(&split),
         [(0, 2000), (2000, 4000), (4000, 8000)]
     );
-    // 右側をもう一度分けても、作った境目だけを順に戻せる。
-    let (twice, last) =
+    // 右側をもう一度分けても、結合すると作った境目だけが戻る。
+    let (twice, _) =
         break_paragraph(&split, TextPosition::new(right.segment, 1), &mut ids).unwrap();
     assert_eq!(
         chunk_ranges(&twice),
         [(0, 2000), (2000, 3000), (3000, 4000), (4000, 8000)]
     );
-    let once = join_paragraph(&twice, &[last.segment], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&once), chunk_ranges(&split));
-    assert_eq!(texts(&once), "あい|うえ|かきくけ");
-    // 残った最初の境目も、つなげ直した発話から戻せる。
-    let joined = once.segments()[1].id();
-    let none = join_paragraph(&once, &[joined], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&none), chunk_ranges(&d));
-    assert_eq!(texts(&none), texts(&d));
     let all: Vec<_> = twice.segments().iter().map(|s| s.id()).collect();
     let merged = merge_segments(&twice, &all, &mut ids).unwrap().document;
     // 認識が作った境界（4000）は残す。
@@ -714,7 +706,7 @@ fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻�
 }
 
 #[test]
-fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげるとchunkだけ戻る() {
+fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげてもchunkは分かれたまま() {
     let d = doc(
         vec![chunk(1, 0, 8000)],
         vec![
@@ -726,9 +718,9 @@ fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげ�
     let (marked, caret) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
     assert_eq!(caret, at(2, 0));
     assert_eq!(chunk_ranges(&marked), [(0, 4000), (4000, 8000)]);
-    let joined = join_paragraph(&marked, &[s(2)], None, &mut ids).unwrap();
-    assert_eq!(chunk_ranges(&joined), [(0, 8000)]);
-    assert_eq!(texts(&joined), "あいう|かきくけ");
+    let joined = join_paragraph(&marked, &[s(2)], None).unwrap();
+    assert_eq!(chunk_ranges(&joined), chunk_ranges(&marked));
+    assert!(!joined.segments()[1].marks().paragraph);
 }
 
 /// 0〜16000 と 24000〜40000 のChunk（間は無音）。文字の間隔は 4000。
@@ -944,4 +936,17 @@ fn 切り出しの前の端だけが見積もりになっても知らせる() {
     let (cut, _, estimated) = extract_chunk(&d, at(1, 2), at(1, 4), &mut ids).unwrap();
     assert_eq!(texts(&cut), "ab|cd|ef");
     assert!(estimated);
+}
+
+#[test]
+fn 結合してメモが上限を超えるなら結合しない() {
+    // 上限を超えた印は .vdoc を読み直すときに捨てられ、保存の照合が合わなくなる。
+    let noted = |n: usize| {
+        [1, 2].into_iter().fold(standard(), |d, id| {
+            set_note(&d, s(id), None, Some("あ".repeat(n))).unwrap()
+        })
+    };
+    let merge = |n| merge_segments(&noted(n), &[s(1), s(2)], &mut SequentialIdSource::default());
+    assert!(merge(900).is_ok());
+    assert!(merge(1500).is_err());
 }

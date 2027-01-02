@@ -1,5 +1,6 @@
 //! アクターの録音（開始・終了・録音器からの知らせ）。
 
+use messages::tr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,7 +56,7 @@ impl Actor {
 
     pub(super) fn start_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
         if self.services.microphone.is_none() {
-            return unavailable("録音機能がありません。");
+            return unavailable(tr!("appActorRecording.startRecording"));
         }
         if let Err(rejected) = self.core.check_recording_start() {
             return (rejected, Vec::new());
@@ -127,7 +128,7 @@ impl Actor {
         let marker =
             match crate::recovery::create_active_marker(&config.journal_path, &self.lock_owner) {
                 Ok(marker) => marker,
-                Err(e) => return unavailable(&format!("録音ファイルの占有印を作れません: {e}")),
+                Err(e) => return unavailable(&tr!("appActorRecording.startRecording2", e = e)),
             };
         // 録音スレッドの知らせはこのコマンドの処理後に届くので、先に始めてよい。
         let recorder = match Recorder::start(source, &config, handlers) {
@@ -225,7 +226,7 @@ impl Actor {
                 if let Some(job) = job {
                     let _ = self.sender.send(Message::JobFinished(
                         job,
-                        Some("録音停止workerを起動できませんでした。録音ジャーナルを復旧対象として保持します。".into()),
+                        Some(tr!("appActorRecording.finishRecording").into()),
                     ));
                 }
             }
@@ -382,7 +383,7 @@ impl Actor {
             events.push(CoreEvent::Notice {
                 level: contract::NoticeLevel::Info,
                 code: "asrCatchUp".into(),
-                message: "録音中に認識できなかった区間を再認識しています。".into(),
+                message: tr!("appActorRecording.startCatchup").into(),
             });
         } else {
             eprintln!("app-core: 認識できなかった区間を再認識できません: {result:?}");
@@ -434,8 +435,13 @@ impl Actor {
 
 /// 新しい録音ジャーナルの設定（既存のファイルと重ならない名前）。
 fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("録音の保存先を作れません（{}）: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| {
+        tr!(
+            "appActorRecording.recordingConfig",
+            dir = dir.display(),
+            e = e
+        )
+    })?;
     let mut config = RecorderConfig::new(dir.join("recording.jrn"));
     for n in 0..1000 {
         let name = if n == 0 {
@@ -449,7 +455,7 @@ fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
             return Ok(config);
         }
     }
-    Err("録音ファイルの名前を決められません。".into())
+    Err(tr!("appActorRecording.recordingConfig2").into())
 }
 
 /// 区間を加える。近い（1 秒未満の間）区間はまとめる（再認識の回数を減らす）。

@@ -14,6 +14,7 @@
 
 mod device_info;
 mod echo;
+mod extract;
 mod journal;
 mod meeting;
 mod playback;
@@ -42,6 +43,7 @@ pub use device_info::{
     loopback_silence_deficit, loopback_target, meeting_targets,
 };
 pub use echo::EchoRemover;
+pub use extract::{copy_audio, has_video};
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
     part_is_merged, recover,

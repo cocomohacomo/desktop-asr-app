@@ -9,6 +9,7 @@ import type { Paragraph } from "./paragraphs.ts";
 import { emptiedSegments, replaceOps } from "./replaceText.ts";
 import { graphemeSlice } from "./textOffsets.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import { tr } from "../i18n.ts";
 
 /** 本文内の検索と置換（Ctrl+F・Ctrl+H・F3）。 */
 export function useFindReplace({
@@ -18,6 +19,7 @@ export function useFindReplace({
   latestDocument,
   activeSegmentId,
   textApi,
+  onShow,
   replaceBlocked,
 }: {
   session: DocumentSession;
@@ -27,6 +29,8 @@ export function useFindReplace({
   latestDocument: RefObject<DocumentView | null>;
   activeSegmentId: string | null;
   textApi: RefObject<TranscriptApi | null>;
+  /** 一致を見せた（タイムラインも合わせる）。 */
+  onShow: (segmentId: string) => void;
   /** 置換できない理由。 */
   replaceBlocked: string | null;
 }) {
@@ -34,7 +38,7 @@ export function useFindReplace({
   const [find, setFind] = useState<{ open: boolean; query: string; index: number }>(
     { open: false, query: "", index: -1 },
   );
-  /** 検索の一致の一覧を開いているか（ヘッダーの検索ボタン・Ctrl+Shift+F で開く）。 */
+  /** 検索の一致の一覧を開いているか（クイックメニューの検索ボタン・Ctrl+Shift+F で開く）。 */
   const [findList, setFindList] = useState(false);
   const findInputRef = useRef<HTMLInputElement>(null);
   /** 置換（Ctrl+H）。 */
@@ -81,6 +85,7 @@ export function useFindReplace({
   };
   /** 一致が見えていなければ、本文の中央へ送る。 */
   const revealMatch = (match: TextMatch) => {
+    onShow(match.segmentId);
     const body = window.document.querySelector("[data-transcript-body]")?.getBoundingClientRect();
     const rect = matchRange(match)?.getBoundingClientRect();
     if (body && rect && rect.top >= body.top && rect.bottom <= body.bottom) return;
@@ -206,7 +211,7 @@ export function useFindReplace({
     const skipped = matches.length - usable.length;
     const ops = replaceOps(doc.segments, usable, replace.text);
     if (ops.length === 0) {
-      if (skipped > 0) session.notify("再認識中か、本文が空になる発話は置換できません", "warning");
+      if (skipped > 0) session.notify(tr("useFindReplace.commitReplaceNotify"), "warning");
       return false;
     }
     await registerReplacement();
@@ -222,7 +227,7 @@ export function useFindReplace({
     for (let i = 0; i < 50 && latestDocument.current?.docRevision === sent; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");
+    if (skipped > 0) session.notify(tr("useFindReplace.commitReplaceNotify2", { skipped }), "warning");
     return true;
   };
   const replacing = useRef(false);
@@ -249,7 +254,7 @@ export function useFindReplace({
     const count = findMatchesList.length;
     if (count === 0) return;
     if (await commitReplace(findMatchesList)) {
-      session.notify(`${count} 件を置換しました（元に戻す 1 回で戻せます）`);
+      session.notify(tr("useFindReplace.replaceAllNotify", { count }));
       setFind((f) => ({ ...f, index: -1 }));
     }
   };

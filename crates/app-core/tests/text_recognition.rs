@@ -138,11 +138,99 @@ fn 改段落の両側をchunkごとに認識し直し_1回で元に戻せる() {
     assert_eq!(texts(&core)[0], "アイウエ。");
 }
 
+fn join(core: &mut Core, segment: usize, speaker: Option<Id16>) -> Vec<CoreEvent> {
+    let command = Command::JoinParagraph {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![pos(core, segment, 0).segment_id],
+        speaker_id: speaker,
+    };
+    let (result, events) = core.execute(&command);
+    assert_eq!(result, CommandResult::Accepted);
+    events
+}
+
+fn told(events: &[CoreEvent], wanted: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, CoreEvent::Notice { code, .. } if code == wanted))
+}
+
+#[test]
+fn 段落をつなげてもchunkと文字は変わらず_認識し直さない() {
+    let mut core = core();
+    let before = core.document().clone();
+    let events = join(&mut core, 1, None);
+    assert!(!told(&events, "editedTextKept"));
+    assert_eq!(core.document().chunks(), before.chunks());
+    assert_eq!(core.document().segments(), before.segments());
+    assert_eq!(start(&mut core), None);
+
+    // 改段落で分けた所をつなげても、分けたチャンクはそのまま。1 回で元に戻る。
+    enter(&mut core, 0, 5);
+    while let Some((job, _)) = start(&mut core) {
+        core.finish_job(job, None);
+    }
+    let split = core.document().clone();
+    assert!(split.segments()[1].marks().paragraph);
+    join(&mut core, 1, None);
+    assert!(!core.document().segments()[1].marks().paragraph);
+    assert_eq!(core.document().chunks(), split.chunks());
+    assert_eq!(texts(&core).len(), split.segments().len());
+    assert_eq!(start(&mut core), None);
+    undo(&mut core);
+    assert_eq!(core.document().segments(), split.segments());
+}
+
+/// 0 番目の発話の先頭に「え」を打つ。
+fn correct_head(core: &mut Core) {
+    let (at, base) = (pos(core, 0, 0), core.revision());
+    assert_eq!(insert(core, base, at, "え"), CommandResult::Accepted);
+}
+
+#[test]
+fn 直した段落を分けると直していないchunkだけを認識し直す() {
+    let mut core = core();
+    correct_head(&mut core);
+    enter(&mut core, 0, 5);
+    let edited = |core: &Core| {
+        let segments = core.document().segments();
+        segments.iter().map(|s| s.is_edited()).collect::<Vec<_>>()
+    };
+    assert_eq!(edited(&core), [true, false, false]);
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "オカキクケコ");
+    assert_eq!(start(&mut core), None);
+    assert_eq!(&texts(&core)[..2], ["えあいうえ", "オカキクケコ"]);
+    // 直した側をさらに分けても、直した文字のある方だけを残す。
+    undo(&mut core);
+    assert_eq!(edited(&core), [true, false]);
+}
+
+#[test]
+fn 境目でちょうど消した文字があればどちらのchunkも残す() {
+    let mut core = core();
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![TextOp::Delete {
+            range: contract::TextSpan {
+                start: pos(&core, 0, 4),
+                end: pos(&core, 0, 5),
+            },
+        }],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    enter(&mut core, 0, 4);
+    assert_eq!(core.document().chunks().len(), 3);
+    assert_eq!(start(&mut core), None);
+}
+
 #[test]
 fn 手で直した発話と確認済みの発話は認識し直さない() {
     let mut core = core();
-    let (at, base) = (pos(&core, 0, 0), core.revision());
-    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    for offset in [0, 8] {
+        let (at, base) = (pos(&core, 0, offset), core.revision());
+        assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    }
     enter(&mut core, 0, 5);
     // チャンクは分かれる。
     assert_eq!(core.document().chunks().len(), 3);
@@ -347,7 +435,7 @@ impl Recognizer for Gate {
             })
             .unwrap();
         if *self.cancelled.lock().unwrap() == cancelled {
-            (self.sink.lock().unwrap())(Delivery::Event(spoken("新しい文", 0.0)));
+            (self.sink.lock().unwrap())(Delivery::Event(spoken(&"新しい文".repeat(5), 0.0)));
         }
         Ok(())
     }
@@ -711,12 +799,31 @@ fn アクターは改段落の後に自動で始め_利用者の再認識には�
     assert_eq!(*recognizer.cancelled.lock().unwrap(), 1);
     *recognizer.open.lock().unwrap() = true;
     recognizer.opened.notify_all();
-    // 本人の再認識（前のチャンクになった右側も作り直す）が先で、残った左側がその後に続く。
+    // 本人の再認識が先で、分けた両側がその後に続く。
     let wait = |pred: fn(&CoreEvent) -> bool| {
         while !pred(&rx.recv_timeout(Duration::from_secs(5)).unwrap()) {}
     };
     wait(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "reRecognitionDone"));
     wait(|e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 1));
+}
+
+/// 認識し直すと文字の時刻は少しずれる。選んだ範囲の端の文字を、そのたびに落とさない。
+#[test]
+fn 選択の再認識をくり返しても端の文字は減らない() {
+    let mut core = core();
+    let all = texts(&core);
+    for shift in [0.2, 0.3, 0.2] {
+        let (job, _) = select(&mut core, (0, 0), (0, 10)).unwrap();
+        // 隣の発話の文字は、聞き違えて前の文と区切れない。
+        let mut event = spoken("あいうえおかきくけこ。ラリル", 0.0);
+        for at in &mut event.char_times {
+            *at += shift;
+        }
+        core.apply_delivery(Delivery::Event(event));
+        core.finish_job(job, None);
+        assert_eq!(texts(&core)[1], all[1]);
+        assert!(texts(&core)[0].starts_with(&all[0]), "{:?}", texts(&core));
+    }
 }
 
 /// 改段落の直後に別の文書を開いても、読み込みの間に裏の再認識が始まって断られることはない。

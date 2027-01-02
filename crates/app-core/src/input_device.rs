@@ -6,6 +6,7 @@
 
 use audio::InputDevice;
 use contract::{CommandResult, CoreEvent, InputDeviceView, InputDevicesView, RejectCode};
+use messages::tr;
 
 use crate::core::{Core, Outcome, reject};
 
@@ -73,13 +74,13 @@ impl Core {
             if picked.is_empty() {
                 return reject(
                     RejectCode::InvalidSetting,
-                    "使う入力チャンネルを 1 つ以上選んでください。",
+                    tr!("appInputDevice.setInputChannels"),
                 );
             }
             if self.input_is_meeting() {
                 return reject(
                     RejectCode::InvalidSetting,
-                    "Web会議の録音では、マイクと PC の音の両方を使います。",
+                    tr!("appInputDevice.setInputChannels2"),
                 );
             }
             let available = list.as_ref().ok().and_then(|devices| {
@@ -96,9 +97,10 @@ impl Core {
             {
                 return reject(
                     RejectCode::InvalidSetting,
-                    format!(
-                        "入力チャンネル {} はありません（このデバイスは {available} チャンネル）。",
-                        over + 1
+                    tr!(
+                        "appInputDevice.setInputChannels3",
+                        over = over + 1,
+                        available = available
                     ),
                 );
             }
@@ -159,20 +161,20 @@ impl Core {
                 {
                     return reject(
                         RejectCode::FeatureUnavailable,
-                        "この PC では PC の音を取れないため、Web会議の録音は使えません。",
+                        tr!("appInputDevice.setInputDevice"),
                     );
                 }
                 Ok(devices) if Self::input_exists(id, devices) => {}
                 Ok(_) => {
                     return reject(
                         RejectCode::UnknownItem,
-                        "選んだ入力デバイスが見つかりません。一覧を更新してください。",
+                        tr!("appInputDevice.setInputDevice2"),
                     );
                 }
                 Err(message) => {
                     return reject(
                         RejectCode::FeatureUnavailable,
-                        format!("入力デバイスを確かめられません: {message}"),
+                        tr!("appInputDevice.setInputDevice3", message = message),
                     );
                 }
             }

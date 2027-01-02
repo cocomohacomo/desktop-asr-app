@@ -10,6 +10,7 @@ import type { usePlaybackCommands } from "../app/usePlaybackCommands.ts";
 import { voiceprintEnrollBlocker } from "../app/voiceprintEligibility.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
 import { CommandMenu, type BodyEditAction, type TrimAction } from "./CommandMenu.tsx";
+import { tr } from "../i18n.ts";
 
 /** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
 function currentSpeakerOf(segments: readonly SegmentView[]) {
@@ -50,7 +51,7 @@ export function EditorCommandMenu({
 }: {
   document: DocumentView;
   /** 出す位置と、対象の発話。 */
-  at: { x: number; y: number; segmentIds: string[]; ranged: boolean; pointer: boolean };
+  at: { x: number; y: number; segmentIds: string[]; ranged: boolean };
   session: Pick<DocumentSession, "run" | "recognitionLocks">;
   bindings: Bindings;
   paragraphs: readonly Paragraph[];
@@ -101,18 +102,18 @@ export function EditorCommandMenu({
   const current = currentSpeakerOf(targets);
   const currentName =
     current === "mixed"
-      ? "複数の話者"
+      ? tr("editorCommandMenu.currentName")
       : current === null
-        ? "未割当"
-        : (names.get(current) ?? "未割当");
+        ? tr("common.unassigned")
+        : (names.get(current) ?? tr("common.unassigned"));
   return (
     <CaretMenu
       x={at.x}
       y={at.y}
       label={
         targets.length === 0
-          ? "コマンド"
-          : `${targets.length > 1 ? `発話 ${targets.length} 件` : "この発話"} · ${currentName}`
+          ? tr("editorCommandMenu.label")
+          : `${targets.length > 1 ? tr("editorCommandMenu.label2", { count: targets.length }) : tr("editorCommandMenu.label3")} · ${currentName}`
       }
       onClose={onClose}
     >
@@ -122,11 +123,12 @@ export function EditorCommandMenu({
         currentSpeaker={current}
         readOnly={locked}
         playing={playback.playing}
+        loopMode={playback.loopMode}
         showSpeakers={showSpeakers}
         voiceprintBlocker={
           single
             ? voiceprintEnrollBlocker(single, rate, Boolean(document.audio), locked)
-            : "発話を 1 件だけ選んでください"
+            : tr("editorCommandMenu.voiceprintBlocker")
         }
         keys={{
           playback: bindings.togglePlayback[0] ?? "",
@@ -201,14 +203,13 @@ export function EditorCommandMenu({
           if (!single) return;
           const name = primarySpeakerLabel(single, names);
           onLeave();
-          onVoiceprint(single.id, name === "未割当" ? "新規話者" : name);
+          onVoiceprint(single.id, name === tr("common.unassigned") ? tr("editorCommandMenu.onVoiceprint") : name);
         }}
         onMerge={() => {
           onLeave();
           onMerge([...ids]);
         }}
         ranged={at.ranged}
-        pointer={at.pointer}
         onEdit={onEdit}
         {...(at.ranged ? { onReRecognizeSelection } : {})}
         onReRecognize={() => {

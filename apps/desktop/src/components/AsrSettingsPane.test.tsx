@@ -9,12 +9,13 @@ import {
 import { AsrSettingsPane } from "./AsrSettingsPane.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 
-const render = (page = false) =>
+const render = (page = false, detail = true, settings = defaultAsrSettings(defaultDictionaries())) =>
   renderToStaticMarkup(
     <SettingsPanel onClose={() => {}}>
       <AsrSettingsPane
         page={page}
-        settings={defaultAsrSettings(defaultDictionaries())}
+        initialDetail={detail}
+        settings={settings}
         features={defaultFeatures()}
         onCommand={async () => ({ status: "accepted" })}
         partialRate={12}
@@ -72,5 +73,27 @@ describe("AsrSettingsPane", () => {
     expect(html.match(/aria-label="全プロジェクト共通の既定: 英語モデル"/g)).toHaveLength(1);
     expect(html.match(/aria-label="全プロジェクト共通の既定: 話者識別"/g)).toHaveLength(1);
     expect(html).toContain('role="switch"');
+  });
+
+  it("初めは基本設定だけを出し、詳細設定への切り替えを置く", () => {
+    for (const page of [true, false]) {
+      const html = render(page, false);
+      expect(html).toMatch(/aria-checked="true"[^>]*>基本設定</);
+      expect(html).toMatch(/aria-checked="false"[^>]*>詳細設定</);
+      for (const label of ["明るさ", "ボタンの大きさ", "主言語", "ホットワード", "話者識別の既定"]) {
+        expect(html).toContain(label);
+      }
+      for (const label of ["既定の認識モード", "画面のフォント", "キーボードショートカット", "設定とデータの管理", "この文書の認識と話者"]) {
+        expect(html).not.toContain(label);
+      }
+    }
+  });
+
+  it("この文書だけの値を変えてあれば、基本設定にもその項目を出す", () => {
+    const settings = { ...defaultAsrSettings(defaultDictionaries()), projectSpeakers: false, effectiveSpeakers: false };
+    const html = render(true, false, settings);
+    expect(html).toContain('aria-label="この文書の認識と話者"');
+    expect(html).toContain('aria-label="話者識別"');
+    expect(html).not.toContain('aria-label="正文化（ケバ取り・整文）"');
   });
 });

@@ -7,6 +7,7 @@
 //!   `UnsavedChanges` で拒否する。利用者が確認したら `discardUnsaved` で送り直す。
 //! - 録音中は保存しない（録音の音声はジャーナルで保全している。止めてから保存する）。
 
+use messages::tr;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,8 @@ struct SaveJob {
     audio: Option<AudioSource>,
     /// 音声の前後を切り取って保存している。
     trimmed: bool,
+    /// 前と後ろから切り取った長さ（秒）。
+    cut: (u64, u64),
 }
 
 /// 保存の依頼（アクターが別スレッドで `vdoc::save` する）。
@@ -154,6 +157,8 @@ pub struct ProjectState {
     stamp: Option<vdoc::FileStamp>,
     /// 取り込んだ音声のファイル名（表示名・`originalName`）。
     original_name: Option<String>,
+    /// 保存する前に付けた名前（保存すると、ファイルの名前になる）。
+    unsaved_name: Option<String>,
     /// 内容の変更回数。保存した時点の値と違えば未保存。
     pub(crate) edits: u64,
     saved_edits: u64,
@@ -199,6 +204,7 @@ impl ProjectState {
             preserved: vdoc::Preserved::default(),
             stamp: None,
             original_name: None,
+            unsaved_name: None,
             edits: 0,
             saved_edits: 0,
             saved_position: None,
@@ -1123,6 +1129,20 @@ impl Core {
         result
     }
 
+    /// まだ保存していない文書に名前を付ける（保存するときの名前の初めの値になる）。
+    pub(crate) fn name_unsaved(&mut self, file_name: String) -> Vec<CoreEvent> {
+        self.project.unsaved_name = Some(file_name);
+        vec![self.project_event()]
+    }
+
+    /// ファイルの名前が変わった（中身と更新日時はそのまま）。次の保存で写す保存履歴なども新しい場所から読む。
+    pub(crate) fn set_project_path(&mut self, path: PathBuf) {
+        if let Some(source) = &mut self.project.preserved.source {
+            source.clone_from(&path);
+        }
+        self.project.path = Some(path);
+    }
+
     pub(crate) fn project_event(&self) -> CoreEvent {
         let project = &self.project;
         let name = project
@@ -1131,8 +1151,9 @@ impl Core {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(str::to_owned)
+            .or_else(|| project.unsaved_name.clone())
             .or_else(|| project.original_name.clone())
-            .unwrap_or_else(|| "無題".into());
+            .unwrap_or_else(|| tr!("appProject.projectEvent").into());
         CoreEvent::ProjectChanged {
             project: ProjectView {
                 path: project.path.as_ref().map(|p| p.display().to_string()),
@@ -1171,6 +1192,7 @@ impl Core {
         let blocked = match command {
             Command::CommitSegmentEdit { .. }
             | Command::SplitSegment { .. }
+            | Command::SplitAt { .. }
             | Command::BreakParagraph { .. }
             | Command::JoinParagraph { .. }
             | Command::MergeSegments { .. }
@@ -1189,6 +1211,7 @@ impl Core {
             | Command::Undo
             | Command::Redo
             | Command::Save
+            | Command::RenameProject { .. }
             | Command::RecoverAsrJournal { .. }
             | Command::RestoreRevision { .. }
             | Command::StartRecognition
@@ -1198,6 +1221,9 @@ impl Core {
             | Command::MoveChunkBoundary { .. }
             | Command::JoinIntoChunk { .. }
             | Command::ExtractChunk { .. }
+            | Command::CreateChunk { .. }
+            | Command::RecutChunk { .. }
+            | Command::ClearRange { .. }
             | Command::TrimAudio { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }
@@ -1210,7 +1236,7 @@ impl Core {
         blocked.then(|| {
             rejected(
                 RejectCode::Locked,
-                format!("{reason} 編集するには別名で保存してください。"),
+                tr!("appProject.readOnlyRejection", reason = reason),
             )
         })
     }
@@ -1238,12 +1264,10 @@ impl Core {
 
     /// 保存中は文書を変えない（4.5）。
     pub(crate) fn saving_rejection(&self) -> Option<CommandResult> {
-        self.project.saving.is_some().then(|| {
-            rejected(
-                RejectCode::Saving,
-                "保存中は編集できません。保存が終わるまでお待ちください。",
-            )
-        })
+        self.project
+            .saving
+            .is_some()
+            .then(|| rejected(RejectCode::Saving, tr!("appProject.savingRejection")))
     }
 
     /// 今の文書を捨てて別の文書にしてよいか。
@@ -1251,7 +1275,7 @@ impl Core {
         if self.recording.is_some() || self.recognition.job.is_some() {
             return Err(rejected(
                 RejectCode::Locked,
-                "録音中・認識中です。終わってからやり直してください。",
+                tr!("appProject.checkProjectSwitch"),
             ));
         }
         if let Some(rejection) = self.saving_rejection() {
@@ -1260,7 +1284,7 @@ impl Core {
         if (self.project.is_dirty() || self.audio_tail.is_some()) && !discard_unsaved {
             return Err(rejected(
                 RejectCode::UnsavedChanges,
-                "保存していない変更があります。保存するか、変更を破棄してから操作してください。",
+                tr!("appProject.checkProjectSwitch2"),
             ));
         }
         Ok(())
@@ -1322,6 +1346,7 @@ impl Core {
         let next_save_id = self.project.next_save_id;
         self.project = ProjectState {
             path: Some(opened.path),
+            unsaved_name: None,
             original_name: opened.audio.and_then(|a| a.meta.original_name),
             meta: opened.meta,
             preserved: opened.preserved,
@@ -1343,6 +1368,9 @@ impl Core {
             read_only: None,
             pending_note: None,
         };
+        // 変更回数は 0 から数え直す。同じ文書（開き直し・ファイルの写し）では前に記録した鍵と
+        // 同じになりうるので、忘れて、最初の編集から記録する。
+        self.recovery.journaled = None;
         self.project_settings_changed();
         // `reset` で作った射影は前の音声のものなので作り直す。
         events.push(self.refresh_view());
@@ -1358,13 +1386,13 @@ impl Core {
             Some(path) if !path.trim().is_empty() => Ok(PathBuf::from(path)),
             Some(_) => Err(rejected(
                 RejectCode::SaveLocationRequired,
-                "保存先を指定してください。",
+                tr!("appProject.saveTarget"),
             )),
             None => match &self.project.path {
                 Some(path) => Ok(path.clone()),
                 None => Err(rejected(
                     RejectCode::SaveLocationRequired,
-                    "まだ保存していません。保存先を選んでください。",
+                    tr!("appProject.saveTarget2"),
                 )),
             },
         }
@@ -1383,6 +1411,16 @@ impl Core {
             }
             if is_journal(&source) {
                 AudioPayload::Recording { source }
+            } else if self.project.path.is_none() {
+                // まだ保存していない文書の音声は、取り込んだファイル（動画なら音声だけを入れる）。
+                AudioPayload::Imported {
+                    extension: original_extension(&source),
+                    source,
+                    sample_rate: track.sample_rate,
+                    channels: track.channels,
+                    frames: track.frames,
+                    original_name: self.project.original_name.clone(),
+                }
             } else {
                 AudioPayload::Original {
                     extension: original_extension(&source),
@@ -1402,19 +1440,13 @@ impl Core {
         target: Option<&str>,
     ) -> Result<(SaveRequest, Vec<CoreEvent>), CommandResult> {
         if self.project.saving.is_some() {
-            return Err(rejected(RejectCode::Saving, "保存中です。"));
+            return Err(rejected(RejectCode::Saving, tr!("appProject.beginSave")));
         }
         if self.recording.is_some() {
-            return Err(rejected(
-                RejectCode::Locked,
-                "録音中は保存できません。録音を止めてから保存してください（録音は自動で保全しています）。",
-            ));
+            return Err(rejected(RejectCode::Locked, tr!("appProject.beginSave2")));
         }
         if self.trim.is_some() && self.recognition.job.is_some() {
-            return Err(rejected(
-                RejectCode::Locked,
-                "認識中は、切り取った音声を保存できません。終わってから保存してください。",
-            ));
+            return Err(rejected(RejectCode::Locked, tr!("appProject.beginSave3")));
         }
         let target = self.save_target(target)?;
         // 開いているファイルへの保存なら、開いた後の外部での更新を確かめる。
@@ -1442,7 +1474,10 @@ impl Core {
                 .collect(),
             audio: self.audio_payload(trim),
             settings: self.project.settings.clone(),
-            metadata: self.project.metadata.clone(),
+            metadata: crate::project_metadata::trimmed_times(
+                &self.project.metadata,
+                self.trimmed_seconds(),
+            ),
             preserved: self.project.preserved.clone(),
             app: app_stamp(),
             expected,
@@ -1466,6 +1501,7 @@ impl Core {
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
             trimmed: trim.is_some(),
+            cut: self.trimmed_seconds(),
         });
         Ok((
             SaveRequest {
@@ -1544,6 +1580,8 @@ impl Core {
                 let mut edits = job.edits;
                 if job.trimmed {
                     let unchanged = edits == self.project.edits;
+                    self.project.metadata =
+                        crate::project_metadata::trimmed_times(&self.project.metadata, job.cut);
                     events = self.adopt_trimmed(saved.document);
                     if unchanged {
                         edits = self.project.edits;
@@ -1581,10 +1619,7 @@ impl Core {
             Err(error) => {
                 let failure = contract::SaveFailure {
                     code: save_failure_code(&error).into(),
-                    message: format!(
-                        "保存できませんでした: {}。保存先の元のファイルは変更していません。",
-                        error.message
-                    ),
+                    message: tr!("appProject.saveFinishedWithId", message = error.message),
                 };
                 self.project.failed = Some(failure.clone());
                 vec![
@@ -1649,7 +1684,7 @@ impl Core {
         let (Some(id), Some(path)) = (found, self.project.path.clone()) else {
             return Err(rejected(
                 RejectCode::UnknownItem,
-                "その保存履歴はありません。一覧を更新してください。",
+                tr!("appProject.checkRevisionRestore"),
             ));
         };
         Ok((path, id))
@@ -1679,8 +1714,7 @@ impl Core {
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "revisionRestored".into(),
-            message: "保存履歴から戻しました。保存すると、この版からの変更として記録します。"
-                .into(),
+            message: tr!("appProject.restoreRevision").into(),
         });
         (CommandResult::Accepted, events)
     }
@@ -1701,12 +1735,10 @@ fn saved_notice(durability: &SaveDurability, dirty: bool, trimmed: bool) -> Core
         _ => NoticeLevel::Info,
     };
     let message = match durability {
-        SaveDurability::Unconfirmed(reason) => format!(
-            "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {reason}"
-        ),
-        _ if dirty => "保存しました（保存中に届いた認識結果は、次の保存で保存します）。".into(),
-        _ if trimmed => "保存しました。切り取った前後の音声を廃棄しました。".into(),
-        _ => "保存しました。".into(),
+        SaveDurability::Unconfirmed(reason) => tr!("appProject.savedNotice", reason = reason),
+        _ if dirty => tr!("appProject.savedNotice2").into(),
+        _ if trimmed => tr!("appProject.savedNotice3").into(),
+        _ => tr!("appProject.savedNotice4").into(),
     };
     // Keep the stable saved event code for existing clients; the warning level and
     // message carry the durability distinction.

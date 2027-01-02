@@ -5,6 +5,7 @@ import { codeUnitFromGrapheme } from "../app/textOffsets.ts";
 import { Button } from "./Button.tsx";
 import styles from "./AsrJobsBar.module.css";
 import { highlightRegistry, matchRange } from "./FindBar.tsx";
+import { tr } from "../i18n.ts";
 
 /** 保存すると消える本文を薄くする（本文の DOM の中身は変えない）。 */
 function useTrimmedText(document: DocumentView) {
@@ -52,12 +53,12 @@ export function TrimBar({
   const summary = trimSummary(document);
   if (!summary) return null;
   return (
-    <section className={`${styles.bar} ${styles.warn}`} aria-label="音声の前後の切り取り">
+    <section className={`${styles.bar} ${styles.warn} ${styles.bottom}`} aria-label={tr("trimBar.label")}>
       <p className={styles.text}>
-        {summary}を切り取ります。保存すると、その音声と薄く表示した本文を廃棄します。保存するまでは元に戻せます。
+        {tr("trimBar.text", { summary })}
       </p>
       <Button disabled={disabled} onClick={onCancel}>
-        切り取りをやめる
+        {tr("trimBar.text2")}
       </Button>
     </section>
   );

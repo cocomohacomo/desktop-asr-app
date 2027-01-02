@@ -1138,3 +1138,35 @@ fn writer_spawn_failure_is_notified_once_backed_off_and_recovers() {
     app.handle.shutdown();
     let _ = std::fs::remove_dir_all(work);
 }
+
+/// 開き直すと変更回数は 0 に戻る。前に記録した回数と同じになっても、最初の編集を記録する
+/// （同じ文書 ID を持つファイルの写しを続けて開いたときも同じ）。
+#[test]
+fn reopening_the_same_document_journals_its_first_edit_again() {
+    let work = work_dir("reopen-journal");
+    prepare_saved_project(&work);
+    let (recovery, data, vdoc) = paths(&work);
+    let path = vdoc.to_string_lossy().into_owned();
+    let app = App::start(&data);
+    for text in ["first", "second"] {
+        app.run(Command::OpenProject {
+            path: path.clone(),
+            discard_unsaved: None,
+        });
+        app.wait_project("開く", |p| {
+            p.path.as_deref() == Some(&path) && p.read_only.is_none()
+        });
+        app.describe(text);
+        wait_until("編集の記録が書かれない", || {
+            journaled_description(&recovery).as_deref() == Some(text)
+        });
+        app.run(Command::NewProject {
+            discard_unsaved: Some(true),
+        });
+        wait_until("記録が片付かない", || {
+            journaled_description(&recovery).is_none()
+        });
+    }
+    app.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&work);
+}

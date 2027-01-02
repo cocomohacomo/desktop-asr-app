@@ -14,6 +14,7 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
+use messages::tr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -118,8 +119,8 @@ fn backup_operation_lock(dir: &Path) -> Result<File, String> {
         .create(true)
         .truncate(false)
         .open(&path)
-        .map_err(|e| format!("バックアップ操作のロックを開けません: {e}"))?;
-    FileExt::lock(&file).map_err(|e| format!("バックアップ操作を排他できません: {e}"))?;
+        .map_err(|e| tr!("appDbBackup.backupOperationLock", e = e))?;
+    FileExt::lock(&file).map_err(|e| tr!("appDbBackup.backupOperationLock2", e = e))?;
     Ok(file)
 }
 
@@ -187,9 +188,10 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
             if rollback_errors.is_empty() {
                 return Err(error);
             }
-            return Err(std::io::Error::other(format!(
-                "移動に失敗しました: {error}; ロールバックにも失敗しました: {}",
-                rollback_errors.join(", ")
+            return Err(std::io::Error::other(tr!(
+                "appDbBackup.moveDb",
+                error = error,
+                join = rollback_errors.join(", ")
             )));
         }
         moves.push((target, source));
@@ -206,12 +208,8 @@ fn remove_db(path: &Path) {
 impl DbBackups {
     /// 置き場を用意する（作れなければ理由）。
     pub fn open(dir: &Path, sealer: Arc<dyn Sealer>) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "DB のバックアップの置き場を作れません（{}）: {e}",
-                dir.display()
-            )
-        })?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| tr!("appDbBackup.open", dir = dir.display(), e = e))?;
         Ok(Self {
             dir: dir.to_owned(),
             sealer,
@@ -327,7 +325,7 @@ impl DbBackups {
             match lock::acquire_claim(&claim, &owner) {
                 Ok(()) => break (candidate, claim),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(format!("バックアップ世代を予約できません: {error}")),
+                Err(error) => return Err(tr!("appDbBackup.create", error = error)),
             }
         };
         let plain = self.dir.join(format!("{id}.creating.db"));
@@ -337,10 +335,8 @@ impl DbBackups {
             // Keep the claim until process exit; the next startup sweep will only
             // remove this plaintext staging file after proving the owner is dead.
             return Err(match result {
-                Ok(_) => format!(
-                    "バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"
-                ),
-                Err(reason) => format!("{reason}; 平文の一時DBの削除にも失敗しました: {error}"),
+                Ok(_) => tr!("appDbBackup.create2", error = error),
+                Err(reason) => tr!("appDbBackup.create3", reason = reason, error = error),
             });
         }
         if result.is_err() {
@@ -370,16 +366,16 @@ impl DbBackups {
         plain: &Path,
         created_ms: u64,
     ) -> Result<DbBackupInfo, String> {
-        store::backup_file(db, plain).map_err(|e| format!("DB を複製できません: {e}"))?;
-        let summary = store::verify_file(plain)
-            .map_err(|e| format!("複製した DB を確かめられません: {e}"))?;
-        let bytes = std::fs::read(plain).map_err(|e| format!("複製した DB を読めません: {e}"))?;
+        store::backup_file(db, plain).map_err(|e| tr!("appDbBackup.createFrom", e = e))?;
+        let summary =
+            store::verify_file(plain).map_err(|e| tr!("appDbBackup.createFrom2", e = e))?;
+        let bytes = std::fs::read(plain).map_err(|e| tr!("appDbBackup.createFrom3", e = e))?;
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let sha256 = sha256_hex(&bytes);
         let sealed = self.sealed(id);
         self.sealer
             .seal(&sealed, &bytes)
-            .map_err(|e| format!("DB のバックアップを暗号化できません: {e}"))?;
+            .map_err(|e| tr!("appDbBackup.createFrom4", e = e))?;
         // Do not keep the plaintext snapshot alive while unsealing the verification
         // copy. Both buffers scale with the full database size; overlapping them
         // would unnecessarily double the backup's peak resident memory.
@@ -387,9 +383,9 @@ impl DbBackups {
         let back = self
             .sealer
             .unseal(&sealed)
-            .map_err(|e| format!("暗号化したバックアップを読み戻せません: {e}"))?;
+            .map_err(|e| tr!("appDbBackup.createFrom5", e = e))?;
         if back.len() as u64 != size || sha256_hex(&back) != sha256 {
-            return Err("暗号化したバックアップが元の DB と一致しません。".into());
+            return Err(tr!("appDbBackup.createFrom6").into());
         }
         drop(back);
         crate::fault::point("db_backup.create_sealed")?;
@@ -407,16 +403,14 @@ impl DbBackups {
             .write(true)
             .create_new(true)
             .open(&temp)
-            .map_err(|e| format!("バックアップの目録一時ファイルを作れません: {e}"))?;
+            .map_err(|e| tr!("appDbBackup.createFrom7", e = e))?;
         file.write_all(&json)
             .and_then(|()| file.sync_all())
-            .map_err(|e| format!("バックアップの目録を書けません: {e}"))?;
+            .map_err(|e| tr!("appDbBackup.createFrom8", e = e))?;
         drop(file);
         crate::fault::point("db_backup.create_meta")?;
-        std::fs::rename(&temp, self.meta(id))
-            .map_err(|e| format!("バックアップの目録を確定できません: {e}"))?;
-        sync_directory(&self.dir)
-            .map_err(|e| format!("バックアップの目録を永続化できません: {e}"))?;
+        std::fs::rename(&temp, self.meta(id)).map_err(|e| tr!("appDbBackup.createFrom9", e = e))?;
+        sync_directory(&self.dir).map_err(|e| tr!("appDbBackup.createFrom10", e = e))?;
         Ok(DbBackupInfo {
             id: id.to_owned(),
             created_at: meta.created_at,
@@ -457,25 +451,26 @@ impl DbBackups {
         let meta: Meta = std::fs::read(self.meta(id))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or_else(|| "そのバックアップはありません。".to_owned())?;
+            .ok_or_else(|| tr!("appDbBackup.extract").to_owned())?;
         if meta.schema != store::SCHEMA_VERSION {
-            return Err(format!(
-                "このバックアップのDB schema {} は現在の版 {} と互換性がありません。",
-                meta.schema,
-                store::SCHEMA_VERSION
+            return Err(tr!(
+                "appDbBackup.extract2",
+                schema = meta.schema,
+                schema_version = store::SCHEMA_VERSION
             ));
         }
-        let bytes = self.sealer.unseal(&self.sealed(id)).map_err(|e| {
-            format!("バックアップを読めません（別の PC・利用者の鍵か、壊れています）: {e}")
-        })?;
+        let bytes = self
+            .sealer
+            .unseal(&self.sealed(id))
+            .map_err(|e| tr!("appDbBackup.extract3", e = e))?;
         if bytes.len() as u64 != meta.size || sha256_hex(&bytes) != meta.sha256 {
-            return Err("バックアップが目録と一致しません（壊れています）。".into());
+            return Err(tr!("appDbBackup.extract4").into());
         }
         remove_db(out);
-        std::fs::write(out, &bytes).map_err(|e| format!("復元する DB を書けません: {e}"))?;
+        std::fs::write(out, &bytes).map_err(|e| tr!("appDbBackup.extract5", e = e))?;
         store::verify_file(out).map_err(|e| {
             remove_db(out);
-            format!("バックアップの DB を確かめられません: {e}")
+            tr!("appDbBackup.extract6", e = e)
         })
     }
 
@@ -493,8 +488,7 @@ impl DbBackups {
             aside: aside.clone(),
             restored: restored.to_owned(),
         };
-        write_intent(&self.dir, &intent)
-            .map_err(|e| format!("DB の置き換えを始められません（記録を書けません）: {e}"))?;
+        write_intent(&self.dir, &intent).map_err(|e| tr!("appDbBackup.replace", e = e))?;
         if db.exists()
             && let Err(e) = move_db(db, &aside)
         {
@@ -507,7 +501,7 @@ impl DbBackups {
             {
                 let _ = clear_intent(&self.dir);
             }
-            return Err(format!("今の DB を退避できません: {e}"));
+            return Err(tr!("appDbBackup.replace2", e = e));
         }
         crate::fault::point("db_backup.replace_aside_done")?;
         if let Err(e) = move_db(restored, db) {
@@ -515,25 +509,24 @@ impl DbBackups {
             let rollback = if aside.exists() {
                 move_db(&aside, db)
                     .err()
-                    .map(|rollback| format!("; 元の DB の復元にも失敗しました: {rollback}"))
+                    .map(|rollback| tr!("appDbBackup.replace3", rollback = rollback))
             } else {
                 None
             };
             if rollback.is_none() {
                 let _ = clear_intent(&self.dir);
             }
-            return Err(format!(
-                "DB を置き換えられません: {e}{}",
-                rollback.unwrap_or_default()
+            return Err(tr!(
+                "appDbBackup.replace4",
+                e = e,
+                rollback = rollback.unwrap_or_default()
             ));
         }
         crate::fault::point("db_backup.replace_parent_sync")?;
-        sync_directory(db.parent().unwrap_or_else(|| Path::new("."))).map_err(|e| {
-            format!("DBを置き換えましたが親ディレクトリを同期できません。復旧記録を保持します: {e}")
-        })?;
+        sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
+            .map_err(|e| tr!("appDbBackup.replace5", e = e))?;
         crate::fault::point("db_backup.replace_done")?;
-        clear_intent(&self.dir)
-            .map_err(|e| format!("DB は置き換えましたが、途中の記録を消せません: {e}"))?;
+        clear_intent(&self.dir).map_err(|e| tr!("appDbBackup.replace6", e = e))?;
         self.trim_aside(kind);
         Ok(aside)
     }
@@ -633,15 +626,16 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
     let path = dir.join(RESTORE_INTENT);
     let intent: RestoreIntent = match std::fs::read(&path) {
         Ok(body) => serde_json::from_slice(&body).map_err(|e| {
-            format!(
-                "DB の置き換えの途中の記録が壊れています（{}）: {e}",
-                path.display()
+            tr!(
+                "appDbBackup.finishInterruptedRestore",
+                path = path.display(),
+                e = e
             )
         })?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(InterruptedRestore::None);
         }
-        Err(error) => return Err(format!("DB の置き換えの途中の記録を読めません: {error}")),
+        Err(error) => return Err(tr!("appDbBackup.finishInterruptedRestore2", error = error)),
     };
     let RestoreIntent {
         db,
@@ -659,7 +653,7 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
                 let (moved, home) = (db_part(aside, suffix), db_part(db, suffix));
                 if moved.exists() && !home.exists() {
                     std::fs::rename(&moved, &home)
-                        .map_err(|e| format!("DB の付随ファイルを戻せません: {e}"))?;
+                        .map_err(|e| tr!("appDbBackup.finishInterruptedRestore3", e = e))?;
                 }
             }
             InterruptedRestore::RolledBack
@@ -670,31 +664,35 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
             let (stray, back) = (db_part(db, suffix), db_part(restored, suffix));
             if stray.exists() {
                 if back.exists() {
-                    return Err(format!(
-                        "DB の置き換えを揃えられません（{} と {} の両方があります）。元の DB は {} にあります。",
-                        stray.display(),
-                        back.display(),
-                        aside.display()
+                    return Err(tr!(
+                        "appDbBackup.finishInterruptedRestore4",
+                        stray = stray.display(),
+                        back = back.display(),
+                        aside = aside.display()
                     ));
                 }
                 std::fs::rename(&stray, &back)
-                    .map_err(|e| format!("復元途中のファイルを戻せません: {e}"))?;
+                    .map_err(|e| tr!("appDbBackup.finishInterruptedRestore5", e = e))?;
             }
         }
-        move_db(aside, db)
-            .map_err(|e| format!("元の DB（{}）を戻せません: {e}", aside.display()))?;
+        move_db(aside, db).map_err(|e| {
+            tr!(
+                "appDbBackup.finishInterruptedRestore6",
+                aside = aside.display(),
+                e = e
+            )
+        })?;
         InterruptedRestore::RolledBack
     } else {
-        return Err(format!(
-            "DB の置き換えの途中で止まり、元の DB も置き換える DB も見つかりません（記録: {}）。\
-             空の DB で上書きしないよう、設定・辞書を読み込みません。",
-            path.display()
+        return Err(tr!(
+            "appDbBackup.finishInterruptedRestore7",
+            path = path.display()
         ));
     };
     crate::fault::point("db_backup.recovery_parent_sync")?;
     sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
-        .map_err(|e| format!("DBの復旧結果を永続化できません。復旧記録を保持します: {e}"))?;
-    clear_intent(dir).map_err(|e| format!("DB の置き換えの途中の記録を消せません: {e}"))?;
+        .map_err(|e| tr!("appDbBackup.finishInterruptedRestore8", e = e))?;
+    clear_intent(dir).map_err(|e| tr!("appDbBackup.finishInterruptedRestore9", e = e))?;
     Ok(outcome)
 }
 
@@ -705,10 +703,12 @@ pub fn losses(current: &StoreSummary, restored: &StoreSummary) -> Vec<String> {
         .iter()
         .filter_map(
             |(name, count)| match restored.dictionaries.iter().find(|(n, _)| n == name) {
-                None => Some(format!("辞書「{name}」（{count} 語）")),
-                Some((_, after)) if after < count => {
-                    Some(format!("辞書「{name}」の {} 語", count - after))
-                }
+                None => Some(tr!("appDbBackup.losses", name = name, count = count)),
+                Some((_, after)) if after < count => Some(tr!(
+                    "appDbBackup.losses2",
+                    name = name,
+                    after = count - after
+                )),
                 Some(_) => None,
             },
         )

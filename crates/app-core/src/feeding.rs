@@ -2,12 +2,15 @@
 //!
 //! 音声は先頭から順に、最後のサンプルまで渡す。どこまで渡すかは入力の範囲と `proceed` だけで決まる。
 
+use messages::tr;
+use std::cell::Cell;
 use std::time::Duration;
 
 use audio::AudioSource;
 use contract::{CoreEvent, NoticeLevel};
 
 use crate::recognition::{RecognitionInput, Recognizer};
+use crate::speaker_check::GAP_SECONDS;
 
 /// 渡した音声の中の、壊れて読めなかった所（無音として渡した）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,14 +42,20 @@ impl Damage {
             .take(SHOWN)
             .map(|(start, _)| clock(start / rate))
             .collect();
-        let more = if places.len() > SHOWN { " ほか" } else { "" };
+        let more = if places.len() > SHOWN {
+            tr!("appFeeding.shown")
+        } else {
+            ""
+        };
         let total: u64 = self.ranges.iter().map(|(_, len)| len).sum();
         #[allow(clippy::cast_precision_loss)] // 表示用
         let seconds = (total as f64 / rate as f64).max(0.1);
-        Some(format!(
-            "音声ファイルに壊れて読めない所が {} か所（計 約 {seconds:.1} 秒）あり、無音として扱いました（位置: {}{more}）。その部分の発話は文字になっていません。",
-            places.len(),
-            shown.join("、"),
+        Some(tr!(
+            "appFeeding.shown2",
+            count = places.len(),
+            seconds = format_args!("{:.1}", seconds),
+            join = shown.join("、"),
+            more = more
         ))
     }
 
@@ -85,16 +94,78 @@ pub(crate) fn supply(
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
 ) -> Result<Damage, String> {
-    let input = if let RecognitionInput::Continued { seconds, rest } = input {
+    let (input, muted) = if let RecognitionInput::Continued {
+        seconds,
+        rest,
+        muted,
+    } = input
+    {
         recognizer.new_session_at(*seconds)?;
-        rest.as_ref()
+        (rest.as_ref(), muted.as_slice())
     } else {
         recognizer.new_session()?;
-        input
+        (input, [].as_slice())
     };
+    let RecognitionInput::Joined(parts) = input else {
+        return supply_part(recognizer, (input, muted), 0, meeting, proceed, progress);
+    };
+    let (done, stopped) = (Cell::new(0), Cell::new(false));
+    let mut damage = Damage::default();
+    for (index, part) in parts.iter().enumerate() {
+        let before = done.get();
+        let gap = if index == 0 { 0 } else { GAP_SECONDS };
+        let part = supply_part(
+            recognizer,
+            (part, &[]),
+            gap,
+            meeting,
+            &mut |length| {
+                stopped.set(stopped.get() || !proceed(length));
+                !stopped.get()
+            },
+            &|fed| {
+                done.set(before + fed);
+                progress(before + fed);
+            },
+        )?;
+        damage.rate = part.rate;
+        damage.ranges.extend(part.ranges);
+        if stopped.get() {
+            break;
+        }
+    }
+    Ok(damage)
+}
+
+/// `at` フレームから始まる `samples` のうち、`muted` の範囲を無音にする。
+fn mute(samples: &mut [f32], channels: usize, at: u64, muted: &[(u64, u64)]) {
+    let index = |frame: u64| {
+        let frame = usize::try_from(frame.saturating_sub(at)).unwrap_or(usize::MAX);
+        frame.saturating_mul(channels).min(samples.len())
+    };
+    let ranges: Vec<_> = muted.iter().map(|&(a, b)| index(a)..index(b)).collect();
+    for range in ranges {
+        samples[range].fill(0.0);
+    }
+}
+
+/// 続きの指定の無い 1 つの入力を、`gap` 秒の無音の後に渡す。`muted` は入力の先頭からのフレーム。
+fn supply_part(
+    recognizer: &dyn Recognizer,
+    (input, muted): (&RecognitionInput, &[(u64, u64)]),
+    gap: usize,
+    meeting: bool,
+    proceed: &mut dyn FnMut(Duration) -> bool,
+    progress: &dyn Fn(u64),
+) -> Result<Damage, String> {
     match input {
-        RecognitionInput::Continued { .. } => Err("音声の続きの指定が重なっています。".into()),
+        RecognitionInput::Continued { .. } | RecognitionInput::Joined(_) => {
+            Err(tr!("appFeeding.supplyPart").into())
+        }
         RecognitionInput::Samples(samples) => {
+            if gap > 0 {
+                recognizer.feed(vec![0.0; gap * asr_adapter::SAMPLE_RATE])?;
+            }
             let mut done = 0;
             for piece in samples.chunks(asr_adapter::SAMPLE_RATE) {
                 #[allow(clippy::cast_precision_loss)]
@@ -102,7 +173,9 @@ pub(crate) fn supply(
                 if !proceed(Duration::from_secs_f64(seconds)) {
                     break;
                 }
-                recognizer.feed(piece.to_vec())?;
+                let mut samples = piece.to_vec();
+                mute(&mut samples, 1, done, muted);
+                recognizer.feed(samples)?;
                 done += piece.len() as u64;
                 progress(done);
             }
@@ -110,16 +183,16 @@ pub(crate) fn supply(
         }
         RecognitionInput::File(source) => supply_file(
             recognizer,
-            source,
-            (0, u64::MAX),
+            (source, gap),
+            (0, u64::MAX, muted),
             meeting,
             proceed,
             progress,
         ),
         RecognitionInput::FileRange { source, start, end } => supply_file(
             recognizer,
-            source,
-            (*start, *end),
+            (source, gap),
+            (*start, *end, muted),
             meeting,
             proceed,
             progress,
@@ -127,11 +200,11 @@ pub(crate) fn supply(
     }
 }
 
-/// 音声ファイルの `start..end`（元の音声のフレーム）を 16 kHz へ変換しながら渡す。
+/// 音声ファイルの `start..end`（元の音声のフレーム）を、`gap` 秒の無音の後に、16 kHz へ変換しながら渡す。
 fn supply_file(
     recognizer: &dyn Recognizer,
-    source: &AudioSource,
-    (start, end): (u64, u64),
+    (source, gap): (&AudioSource, usize),
+    (start, end, muted): (u64, u64, &[(u64, u64)]),
     meeting: bool,
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
@@ -139,6 +212,13 @@ fn supply_file(
     let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
     let rate = reader.sample_rate();
     let mut feeder = FileFeeder::new(recognizer, rate, reader.channels(), meeting)?;
+    if gap > 0 {
+        let channels = usize::from(feeder.converter.output_channels());
+        feeder.deliver(
+            recognizer,
+            vec![0.0; gap * asr_adapter::SAMPLE_RATE * channels],
+        )?;
+    }
     let (mut position, mut raw) = (start, Vec::new());
     if start > 0 && feeder.echo.is_some() {
         // 途中からでは回り込みの遅れが分からないので、少し前から聞かせておく。
@@ -170,6 +250,8 @@ fn supply_file(
         if n == 0 {
             break;
         }
+        let channels = usize::from(reader.channels());
+        mute(&mut raw, channels, position - start, muted);
         position += n as u64;
         feeder.feed(recognizer, &raw)?;
         progress(position - start);
@@ -393,6 +475,14 @@ mod tests {
         AudioSource::file(path)
     }
 
+    #[test]
+    fn 本文のある所だけを無音にする() {
+        // 2 チャンネルの 10〜15 フレーム目。12 フレーム目までと、14 フレーム目からを消す。
+        let mut samples = [1.0_f32; 10];
+        mute(&mut samples, 2, 10, &[(3, 12), (14, 99), (0, 5)]);
+        assert_eq!(samples, [0., 0., 0., 0., 1., 1., 1., 1., 0., 0.]);
+    }
+
     /// 通し・範囲・続きのどれでも、入力の最後の端数まで 1 サンプルも残さず渡す。
     #[test]
     fn どの入力でも最後のサンプルまで渡す() {
@@ -407,12 +497,19 @@ mod tests {
         let continued = RecognitionInput::Continued {
             seconds: 0.0,
             rest: Box::new(range(44_100, 145_530)),
+            muted: Vec::new(),
         };
         for (input, expected, frames) in [
             (samples, 52_801, 52_801),
             (RecognitionInput::File(source.clone()), 52_800, 145_530),
             (range(44_100, 88_200), 16_000, 44_100),
             (continued, 36_800, 101_430),
+            // つなぐ音の間に 1 秒の無音が入る。
+            (
+                RecognitionInput::Joined(vec![range(0, 44_100), range(88_200, 132_300)]),
+                48_000,
+                88_200,
+            ),
         ] {
             let seen = Seen {
                 keeps: false,

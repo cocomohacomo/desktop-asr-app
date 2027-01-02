@@ -3,6 +3,9 @@
 //! AAC のエンコーダーは特許の許諾が要ることがあるため、アプリには入れず、OS に入っているものを使う。
 //! Windows は Media Foundation。ほかの OS では使えない（[`AVAILABLE`]）。
 
+#[cfg(any(windows, test))]
+use messages::tr;
+
 /// この OS で AAC を書き出せるか。
 pub const AVAILABLE: bool = cfg!(windows);
 
@@ -23,9 +26,10 @@ const MAX_FRAMES: usize = 65_536;
 fn blocks(interleaved: &[f32], channels: u16) -> Result<std::slice::Chunks<'_, f32>, String> {
     let channels = usize::from(channels);
     if channels == 0 || interleaved.len() % channels != 0 {
-        return Err(format!(
-            "音の並びが途中で切れています（{} 個・{channels} チャンネル）。",
-            interleaved.len()
+        return Err(tr!(
+            "aac.blocks",
+            count = interleaved.len(),
+            channels = channels
         ));
     }
     Ok(interleaved.chunks(MAX_FRAMES * channels))

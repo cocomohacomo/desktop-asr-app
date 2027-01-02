@@ -1,4 +1,5 @@
 import type { SegmentView } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /** 話者ごとの参照数（その話者の span を持つ Segment の数）。未割当は "" で数える。 */
 export function speakerUsage(
@@ -43,7 +44,7 @@ export function formatTalkTime(samples: number, rate: number): string {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
-  if (h > 0) return `${h}時間${m}分`;
-  if (m > 0) return `${m}分${s}秒`;
-  return `${s}秒`;
+  if (h > 0) return tr("speakerUsage.formatTalkTime", { h, m });
+  if (m > 0) return tr("speakerUsage.formatTalkTime2", { m, s });
+  return tr("speakerUsage.formatTalkTime3", { s });
 }

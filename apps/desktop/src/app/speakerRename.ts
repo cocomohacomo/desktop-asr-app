@@ -1,4 +1,5 @@
 import type { SegmentView, SpeakerView } from "@desktop-asr/contract";
+import { tr } from "../i18n.ts";
 
 /**
  * 段落頭の名前欄での話者変更（v3.0 §3.2）。入力した名前から、送る操作を決める。
@@ -38,7 +39,7 @@ export function halfWidthDigits(name: string): string {
 }
 
 /** 比べるときの名前。大文字・小文字と、数字の全角・半角を区別しない。 */
-function nameKey(name: string): string {
+export function nameKey(name: string): string {
   return halfWidthDigits(name.trim()).toLowerCase();
 }
 
@@ -121,6 +122,6 @@ export function speakerCandidates(
 export function newSpeakerName(speakers: readonly Pick<SpeakerView, "name">[]): string {
   const used = new Set(speakers.map((s) => halfWidthDigits(s.name.replace(/\s/g, ""))));
   let n = 1;
-  while (used.has(`話者${n}`)) n += 1;
-  return `話者${n}`;
+  while (used.has(tr("speakerRename.newSpeakerNameHas", { n }))) n += 1;
+  return tr("speakerRename.newSpeakerNameHas", { n });
 }

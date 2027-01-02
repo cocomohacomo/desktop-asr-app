@@ -7,6 +7,7 @@
 use contract::{CommandResult, Id16, RejectCode};
 use domain::{SampleRange, SpeakerId, structure};
 use editing::{DocumentChange, HeapSize};
+use messages::tr;
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
 
@@ -100,7 +101,7 @@ fn same_name(a: &str, b: &str) -> bool {
 
 /// 自動で付ける「話者{number}」が、すでにあるか（「話者 １」のような書き方も同じとみなす）。
 pub(crate) fn number_taken(speakers: &[SpeakerEntry], number: usize) -> bool {
-    let name = format!("話者{number}");
+    let name = tr!("appSpeakers.numberTaken", number = number);
     speakers.iter().any(|s| {
         let compact: String = s.name.chars().filter(|c| !c.is_whitespace()).collect();
         half_width_digits(&compact) == name
@@ -113,13 +114,13 @@ impl Core {
         if name.is_empty() {
             return Err(CommandResult::rejected(
                 RejectCode::InvalidSetting,
-                "話者名を入力してください。",
+                tr!("appSpeakers.speakerName"),
             ));
         }
         if name.chars().count() > MAX_NAME_CHARS {
             return Err(CommandResult::rejected(
                 RejectCode::InvalidSetting,
-                format!("話者名は {MAX_NAME_CHARS} 文字までです。"),
+                tr!("appSpeakers.speakerName2", max_name_chars = MAX_NAME_CHARS),
             ));
         }
         if self
@@ -129,7 +130,7 @@ impl Core {
         {
             return Err(CommandResult::rejected(
                 RejectCode::InvalidSetting,
-                "同じ名前の話者がいます。別の名前にしてください。",
+                tr!("appSpeakers.speakerName3"),
             ));
         }
         // 今の名前のままなら書き換えない。
@@ -154,7 +155,7 @@ impl Core {
             name,
             role: None,
         });
-        self.record_speaker_ops("話者の作成", op)
+        self.record_speaker_ops(tr!("appSpeakers.createSpeaker"), op)
     }
 
     pub(crate) fn rename_speaker(&mut self, speaker: &Id16, name: &str) -> Outcome {
@@ -163,7 +164,7 @@ impl Core {
         }
         let Some(entry) = parse(speaker).and_then(|id| self.speakers.iter().find(|s| s.id == id))
         else {
-            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.renameSpeaker"));
         };
         let id = entry.id;
         let before = entry.name.clone();
@@ -175,24 +176,21 @@ impl Core {
             return (CommandResult::Accepted, Vec::new());
         }
         let op = SpeakerOp::Renamed { id, before, after };
-        self.record_speaker_ops("話者名の変更", op)
+        self.record_speaker_ops(tr!("appSpeakers.renameSpeaker2"), op)
     }
 
     pub(crate) fn merge_speakers(&mut self, base: u64, source: &Id16, target: &Id16) -> Outcome {
         let (Some(source), Some(target)) = (parse(source), parse(target)) else {
-            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.renameSpeaker"));
         };
         if source == target {
-            return reject(
-                RejectCode::InvalidSetting,
-                "同じ話者どうしは統合できません。",
-            );
+            return reject(RejectCode::InvalidSetting, tr!("appSpeakers.mergeSpeakers"));
         }
         let Some(index) = self.speakers.iter().position(|s| s.id == source) else {
-            return reject(RejectCode::UnknownItem, "統合元の話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.mergeSpeakers2"));
         };
         if !self.speakers.iter().any(|s| s.id == target) {
-            return reject(RejectCode::UnknownItem, "統合先の話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.mergeSpeakers3"));
         }
         let removed = self.speakers[index].clone();
         let labels = self.labels_of(source);
@@ -202,17 +200,17 @@ impl Core {
             target,
             labels,
         };
-        self.edit_with_speakers(base, "話者の統合", vec![op], |doc| {
+        self.edit_with_speakers(base, tr!("appSpeakers.mergeSpeakers4"), vec![op], |doc| {
             structure::replace_speaker(doc, source, Some(target))
         })
     }
 
     pub(crate) fn delete_speaker(&mut self, base: u64, speaker: &Id16) -> Outcome {
         let Some(id) = parse(speaker) else {
-            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.renameSpeaker"));
         };
         let Some(index) = self.speakers.iter().position(|s| s.id == id) else {
-            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.renameSpeaker"));
         };
         let removed = self.speakers[index].clone();
         let labels = self.labels_of(id);
@@ -221,7 +219,7 @@ impl Core {
             index,
             labels,
         };
-        self.edit_with_speakers(base, "話者の削除", vec![op], |doc| {
+        self.edit_with_speakers(base, tr!("appSpeakers.deleteSpeaker"), vec![op], |doc| {
             structure::replace_speaker(doc, id, None)
         })
     }
@@ -232,13 +230,16 @@ impl Core {
         }
         let Some(entry) = parse(speaker).and_then(|id| self.speakers.iter().find(|s| s.id == id))
         else {
-            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+            return reject(RejectCode::UnknownItem, tr!("appSpeakers.renameSpeaker"));
         };
         let after = role.map(str::trim).filter(|r| !r.is_empty());
         if after.is_some_and(|r| r.chars().count() > MAX_NAME_CHARS) {
             return reject(
                 RejectCode::InvalidSetting,
-                format!("役割は {MAX_NAME_CHARS} 文字までです。"),
+                tr!(
+                    "appSpeakers.setSpeakerRole",
+                    max_name_chars = MAX_NAME_CHARS
+                ),
             );
         }
         let after = after.map(str::to_owned);
@@ -250,7 +251,7 @@ impl Core {
             before: entry.role.clone(),
             after,
         };
-        self.record_speaker_ops("話者の役割の変更", op)
+        self.record_speaker_ops(tr!("appSpeakers.setSpeakerRole2"), op)
     }
 
     pub(crate) fn labels_of(&self, id: SpeakerId) -> Vec<String> {

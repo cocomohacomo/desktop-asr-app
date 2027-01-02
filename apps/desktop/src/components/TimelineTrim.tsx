@@ -1,8 +1,10 @@
 import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
+import { boundaryKeyAction, fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
 import { keptSpan, movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
 import styles from "./TimelineTrim.module.css";
+import { tr } from "../i18n.ts";
 
 export interface TimelineTrimProps {
   document: DocumentView;
@@ -21,8 +23,8 @@ export interface TimelineTrimProps {
 const EDGES: readonly TrimEdge[] = ["start", "end"];
 
 /**
- * タイムラインの先頭と末尾のつまみ。ドラッグか ↑↓ で内側へ動かすと、その外側を切り取る。
- * 動かしている間は表示だけで、離すか Enter で決める。切り取る所は斜線で覆う。
+ * タイムラインの先頭と末尾のつまみ。ドラッグか境界を動かすキーで内側へ動かすと、その外側を切り取る。
+ * 動かしている間は表示だけで、離すか、境界を確定するキーで決める。切り取る所は斜線で覆う。
  */
 export function TimelineTrim({
   document,
@@ -33,6 +35,8 @@ export function TimelineTrim({
   onTrim,
   onExit,
 }: TimelineTrimProps) {
+  const bindings = useContext(ShortcutBindingsContext);
+  const moveKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
   const [draft, setDraft] = useState<{ edge: TrimEdge; span: SampleSpan } | null>(null);
   const draftRef = useRef(draft);
   const show = (next: typeof draft) => {
@@ -44,6 +48,19 @@ export function TimelineTrim({
   useEffect(() => {
     if (blocked) show(null);
   }, [blocked]);
+
+  // 時刻は、動かしているつまみの右（タイムラインの外）に出す。
+  const timeRef = useRef<HTMLSpanElement>(null);
+  const handles = useRef<Partial<Record<TrimEdge, HTMLDivElement | null>>>({});
+  useLayoutEffect(() => {
+    const handle = draft && handles.current[draft.edge];
+    const time = timeRef.current;
+    if (!handle || !time) return;
+    const box = handle.getBoundingClientRect();
+    const line = draft.edge === "start" ? box.bottom : box.top;
+    time.style.left = `${box.right + 6}px`;
+    time.style.top = `${line - time.offsetHeight / 2}px`;
+  });
 
   const kept = keptSpan(document);
   const { audio } = document;
@@ -62,17 +79,16 @@ export function TimelineTrim({
     onTrim(trimTarget(document, moved.span));
   };
   const onKeyDown = (event: KeyboardEvent, edge: TrimEdge) => {
-    const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (direction !== 0) {
+    const action = boundaryKeyAction(event.nativeEvent, bindings);
+    if (action?.type === "move") {
       if (blocked) return;
       repeats.current = event.repeat ? repeats.current + 1 : 0;
-      const step = event.shiftKey
+      const step = action.fine
         ? fineBoundaryStep(rate)
         : timelineBoundaryStep(rate, pps, repeats.current);
-      move(edge, span[edge] + direction * step);
-    } else if (event.key === "Enter") commit();
-    else if (event.key === "Escape") {
+      move(edge, span[edge] + action.direction * step);
+    } else if (action?.type === "commit") commit();
+    else if (action?.type === "cancel") {
       if (draftRef.current) show(null);
       else onExit();
     } else return;
@@ -98,12 +114,15 @@ export function TimelineTrim({
         <div className={styles.cut} style={{ top: toY(span.end), bottom: 0 }} aria-hidden="true" />
       )}
       {EDGES.map((edge) => {
-        const name = edge === "start" ? "残す範囲の先頭" : "残す範囲の末尾";
-        const outside = edge === "start" ? "前" : "後ろ";
+        const name = edge === "start" ? tr("timelineTrim.name") : tr("timelineTrim.name2");
+        const outside = edge === "start" ? tr("timelineTrim.outside") : tr("timelineTrim.outside2");
         const time = formatPrecise(span[edge], rate);
         return (
           <div
             key={edge}
+            ref={(el) => {
+              handles.current[edge] = el;
+            }}
             role="slider"
             tabIndex={blocked ? -1 : 0}
             data-trim-edge={edge}
@@ -116,7 +135,7 @@ export function TimelineTrim({
             aria-disabled={blocked !== null}
             title={
               blocked ??
-              `${name} ${time}。ドラッグか ↑↓ で動かすと、ここより${outside}の音声を切り取ります（保存するまで元に戻せます）`
+              tr("timelineTrim.title", { name, time, outside, keys: moveKeys && tr("timeline.buttonTitle2", { boundaryKeys: moveKeys }) })
             }
             className={[styles.handle, styles[edge], draft?.edge === edge ? styles.moving : ""]
               .filter(Boolean)
@@ -137,7 +156,7 @@ export function TimelineTrim({
         );
       })}
       {draft && (
-        <span className={styles.time} style={{ top: toY(draft.span[draft.edge]) }} role="status">
+        <span ref={timeRef} className={styles.time} role="status">
           {formatPrecise(draft.span[draft.edge], rate)}
         </span>
       )}

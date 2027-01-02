@@ -7,6 +7,7 @@ import { speakerTextParts } from "./speakerText.ts";
 import type { CopyPrefs, SubtitlePrefs } from "./uiPrefs.ts";
 import { graphemeSlice, graphemes } from "./textOffsets.ts";
 import { csvCell } from "./csvSafety.ts";
+import { tr } from "../i18n.ts";
 
 /** 話者がそろった、ひと続きの発言（同じ話者の発話をまとめる）。 */
 export interface SpeakerBlock {
@@ -17,9 +18,11 @@ export interface SpeakerBlock {
   end: number;
   /** この段落の前に置く見出し。 */
   heading?: string;
+  /** 見出しの後ろに続けるメモ。 */
+  headingNote?: string;
   /** 話者が同じでも、ここから新しい段落。 */
   paragraph?: boolean;
-  /** 段落の中の発話のメモ。 */
+  /** 見出しの無い発話のメモ（段落の前に置く）。 */
   notes?: string[];
 }
 
@@ -61,7 +64,7 @@ function pieces(
         const to = Math.min(b, starts.find((at) => at > from) ?? b);
         if (to <= from) continue;
         out.push({
-          speaker: part.speaker ?? "未割当",
+          speaker: part.speaker ?? tr("common.unassigned"),
           text: graphemeSlice(part.text, from - cursor, to - cursor),
           start: segment.start,
           end: segment.end,
@@ -70,11 +73,13 @@ function pieces(
       }
       cursor += length;
     }
-    // 見出しは発話の最初の断片に、メモは最後の断片に付ける（部分の範囲の中だけ）。
+    // 見出しとメモは、発話の最初の断片に付ける（発話の始めから入っているときだけ）。
     if (out.length > first) {
       if (segment.paragraph && lo === 0) out[first]!.paragraph = true;
-      if (segment.heading && lo === 0) out[first]!.heading = segment.heading;
-      if (segment.note && hi === Infinity) out[out.length - 1]!.notes = [segment.note];
+      if (segment.heading && lo === 0) {
+        out[first]!.heading = segment.heading;
+        if (segment.note) out[first]!.headingNote = segment.note;
+      } else if (segment.note && lo === 0) out[first]!.notes = [segment.note];
     }
   }
   return out;
@@ -118,18 +123,46 @@ export function clock(samples: number, rate: number, msSep?: "," | "."): string 
   return msSep ? `${base}${msSep}${pad(totalMs % 1000, 3)}` : base;
 }
 
+/** 冒頭に付ける文書情報の 1 項目（値は改行を含むことがある）。 */
+export interface InfoRow {
+  label: string;
+  value: string;
+}
+
+/** 空の行を詰める（値の中の改行は残す）。 */
+export const compact = (text: string) => text.replace(/\s*\n\s*/g, "\n").trim();
+
+/** 見出しの行（「■見出し:メモ」）。 */
+export function headingLine(heading: string, note?: string | null): string {
+  return `■${heading}${note ? `:${compact(note)}` : ""}`;
+}
+
+/** 本文の前に置く行: 見出しと、見出しの無いメモ。 */
+function leadLines(b: SpeakerBlock): string[] {
+  return [
+    ...(b.heading ? [headingLine(b.heading, b.headingNote)] : []),
+    ...(b.notes ?? []).map((note) => `※${compact(note)}`),
+  ];
+}
+
+/** 文書情報（.txt）。1 行に 1 項目。 */
+function infoText(info: readonly InfoRow[]): string {
+  if (info.length === 0) return "";
+  return `${info.map((r) => `${r.label}: ${compact(r.value)}`).join("\n")}\n`;
+}
+
 export interface TextOptions {
   speakers: boolean;
   timestamps: boolean;
   /** 時刻を「開始〜終了」にする（既定は開始だけ）。 */
   range?: boolean;
-  /** 段落のあいだを 1 行空ける（既定 true）。 */
+  /** 段落のあいだを 1 行空ける（既定 false）。 */
   blankLine?: boolean;
   /** 見出し・メモを入れる（既定 true）。 */
   notes?: boolean;
 }
 
-/** 話者ごとのテキスト（コピー・.txt）。段落のあいだは 1 行空ける。見出しは「■」、メモは「※」。 */
+/** 話者ごとのテキスト（コピー・.txt）。空の行は入れない。見出しは「■見出し:メモ」、見出しの無いメモは「※」。 */
 export function toSpeakerText(
   blocks: readonly SpeakerBlock[],
   rate: number,
@@ -138,8 +171,7 @@ export function toSpeakerText(
   const notes = options.notes ?? true;
   return blocks
     .map((b) => {
-      const lines: string[] = [];
-      if (notes && b.heading) lines.push(`■ ${b.heading}`);
+      const lines = notes ? leadLines(b) : [];
       if (b.text.trim() !== "") {
         const time = options.range
           ? `[${clock(b.start, rate)}–${clock(b.end, rate)}]`
@@ -149,11 +181,10 @@ export function toSpeakerText(
           .join(" ");
         lines.push(head ? `${head} ${b.text}` : b.text);
       }
-      if (notes) for (const note of b.notes ?? []) lines.push(`※ ${note}`);
       return lines.join("\n");
     })
     .filter((text) => text !== "")
-    .join(options.blankLine === false ? "\n" : "\n\n");
+    .join(options.blankLine ? "\n\n" : "\n");
 }
 
 /** 全文コピーの中身（設定 › コピーと書き出しの好みに従う）。 */
@@ -167,7 +198,7 @@ export function clipboardText(
     speakers: prefs.speaker,
     timestamps: prefs.time !== "none",
     range: prefs.time === "range",
-    blankLine: prefs.blankLine,
+    blankLine: prefs.paragraphGap,
     notes: prefs.notes,
   });
 }
@@ -185,7 +216,8 @@ export function escapeMarkdown(text: string): string {
 }
 
 /**
- * Markdown（.md）。題は `#`、見出しは `##`、話者は太字、時刻は角かっこ、メモは引用。
+ * Markdown（.md）。題は `#`、見出しは `##`、話者は太字、時刻は角かっこ。空の行を入れないので、
+ * 行の終わりに空白 2 つ（強制の改行）を付けて、表示したときに段落がつながらないようにする。
  * 段落・話者名・時刻の有無は .txt と同じ選択に従う。
  */
 export function toMarkdown(
@@ -193,11 +225,24 @@ export function toMarkdown(
   blocks: readonly SpeakerBlock[],
   rate: number,
   options: TextOptions = { speakers: true, timestamps: false },
+  info: readonly InfoRow[] = [],
 ): string {
   const notes = options.notes ?? true;
   const parts = [`# ${escapeMarkdown(title)}`];
+  if (info.length > 0) {
+    // 箇条書きにすると、空の行が無いので本文が最後の項目に入ってしまう。
+    for (const r of info) {
+      parts.push(`**${escapeMarkdown(r.label)}**: ${escapeMarkdown(compact(r.value))}`);
+    }
+  }
   for (const b of blocks) {
-    if (notes && b.heading) parts.push(`## ${escapeMarkdown(b.heading)}`);
+    if (notes) {
+      for (const line of leadLines(b)) {
+        // 見出しは 1 行だけなので、メモの改行は空白にする。
+        const heading = b.heading && line.startsWith("■");
+        parts.push(heading ? `## ${escapeMarkdown(line).replaceAll("\n", " ")}` : escapeMarkdown(line));
+      }
+    }
     if (b.text.trim() !== "") {
       const time = options.range
         ? `[${clock(b.start, rate)}–${clock(b.end, rate)}]`
@@ -211,9 +256,10 @@ export function toMarkdown(
       const body = escapeMarkdown(b.text);
       parts.push(head ? `${head} ${body}` : body);
     }
-    if (notes) for (const note of b.notes ?? []) parts.push(`> ※ ${escapeMarkdown(note)}`);
   }
-  return `${parts.join("\n\n")}\n`;
+  // 強制の改行は、見出しと最後の行には要らない。
+  const lines = parts.map((part) => (part.startsWith("#") ? part : part.replaceAll("\n", "  \n")));
+  return `${lines.map((line, i) => (i === lines.length - 1 || line.startsWith("#") ? line : `${line}  `)).join("\n")}\n`;
 }
 
 // ---- 字幕の分け方（1 行の文字数・行数・秒数） ----
@@ -346,11 +392,11 @@ export function toVtt(
 
 /** CSV（Excel で文字化けしないよう BOM つき）。1 行 1 発話・話者。 */
 export function toCsv(segments: readonly Seg[], names: ReadonlyMap<string, string>, rate: number): string {
-  const rows = [["開始", "終了", "話者", "本文"]];
+  const rows = [[tr("transcriptExport.toCsvRows"), tr("common.exit"), tr("common.speaker"), tr("common.body")]];
   for (const s of segments) {
     for (const part of speakerTextParts(s, names)) {
       if (part.text.trim() === "") continue;
-      rows.push([clock(s.start, rate, "."), clock(s.end, rate, "."), part.speaker ?? "未割当", part.text]);
+      rows.push([clock(s.start, rate, "."), clock(s.end, rate, "."), part.speaker ?? tr("common.unassigned"), part.text]);
     }
   }
   return `\uFEFF${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n`;
@@ -437,34 +483,41 @@ export function toDocx(
   blocks: readonly SpeakerBlock[],
   rate: number,
   options: TextOptions = { speakers: true, timestamps: true },
+  info: readonly InfoRow[] = [],
 ): Uint8Array {
   const run = (text: string, bold = false, color?: string) =>
     `<w:r><w:rPr>${bold ? "<w:b/>" : ""}${color ? `<w:color w:val="${color}"/>` : ""}<w:rFonts w:eastAsia="Yu Gothic"/></w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r>`;
+  /** 改行のある文字。 */
+  const runLines = (text: string, bold = false, color?: string) =>
+    text
+      .split("\n")
+      .map((line) => run(line, bold, color))
+      .join("<w:r><w:br/></w:r>");
+  // Word の標準の段落は後ろが空くので、0 と決めて段落のあいだを空けない。
+  const paragraph = (runs: string, before = 0, after = 0) =>
+    `<w:p><w:pPr><w:spacing w:before="${before}" w:after="${after}"/></w:pPr>${runs}</w:p>`;
   const notes = options.notes ?? true;
   const paragraphs = blocks
     .map((b) => {
-      const heading =
-        notes && b.heading
-          ? `<w:p><w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/><w:rFonts w:eastAsia="Yu Gothic"/></w:rPr><w:t xml:space="preserve">${xmlEscape(b.heading)}</w:t></w:r></w:p>`
-          : "";
+      const lead = notes
+        ? leadLines(b).map((line) =>
+            b.heading && line.startsWith("■")
+              ? paragraph(runLines(line, true))
+              : paragraph(runLines(line, false, "7A5A00")),
+          )
+        : [];
       const head = [
         options.timestamps ? run(`[${clock(b.start, rate)}] `, false, "666666") : "",
         options.speakers ? run(`${b.speaker}: `, true) : "",
       ].join("");
-      const body =
-        b.text.trim() === ""
-          ? ""
-          : `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${head}${run(b.text)}</w:p>`;
-      const memo = notes
-        ? (b.notes ?? [])
-            .map((n) => `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${run(`※ ${n}`, false, "7A5A00")}</w:p>`)
-            .join("")
-        : "";
-      return heading + body + memo;
+      return [...lead, b.text.trim() === "" ? "" : paragraph(`${head}${run(b.text)}`)].join("");
     })
     .join("");
+  const about = info
+    .map((r) => paragraph(`${run(`${r.label}: `, true)}${runLines(compact(r.value))}`))
+    .join("");
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${run(title, true)}</w:p>${paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${run(title, true)}</w:p>${about}${paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const enc = new TextEncoder();
   return zipStore([
     {
@@ -500,16 +553,16 @@ export const EXPORT_FORMATS: readonly {
   mime: string;
   description: string;
 }[] = [
-  { format: "txt", label: "テキスト", ext: "txt", mime: "text/plain;charset=utf-8", description: "話者ごとの段落。話者名・時刻は選べます" },
-  { format: "md", label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8", description: "見出し・話者名を Markdown で。Notion・GitHub・社内 Wiki に貼れます" },
-  { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: "話者名を太字にした Word 文書" },
-  { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
-  { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
-  { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
-  { format: "mp3", label: "音声（MP3）", ext: "mp3", mime: "audio/mpeg", description: "小さなファイル。どの機器でも聞けるので、人に送るのに向きます" },
-  { format: "aac", label: "音声（AAC）", ext: "m4a", mime: "audio/mp4", description: "小さなファイル。iPhone・Mac やスマホ向け" },
-  { format: "flac", label: "音声（FLAC）", ext: "flac", mime: "audio/flac", description: "音質を保ったまま WAV の半分ほどの大きさに。保管に向きます" },
-  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "圧縮しない音声。大きいですが、音声編集ソフトで確実に開けます" },
+  { format: "txt", label: tr("transcriptExport.exportFormatsLabel"), ext: "txt", mime: "text/plain;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription") },
+  { format: "md", label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription2") },
+  { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: tr("transcriptExport.exportFormatsDescription3") },
+  { format: "srt", label: tr("transcriptExport.exportFormatsLabel2"), ext: "srt", mime: "application/x-subrip;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription4") },
+  { format: "vtt", label: tr("transcriptExport.exportFormatsLabel3"), ext: "vtt", mime: "text/vtt;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription5") },
+  { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: tr("transcriptExport.exportFormatsDescription6") },
+  { format: "mp3", label: tr("transcriptExport.exportFormatsLabel4"), ext: "mp3", mime: "audio/mpeg", description: tr("transcriptExport.exportFormatsDescription7") },
+  { format: "aac", label: tr("transcriptExport.exportFormatsLabel5"), ext: "m4a", mime: "audio/mp4", description: tr("transcriptExport.exportFormatsDescription8") },
+  { format: "flac", label: tr("transcriptExport.exportFormatsLabel6"), ext: "flac", mime: "audio/flac", description: tr("transcriptExport.exportFormatsDescription9") },
+  { format: "wav", label: tr("transcriptExport.exportFormatsLabel7"), ext: "wav", mime: "audio/wav", description: tr("transcriptExport.exportFormatsDescription10") },
 ];
 
 /** 書き出す中身（音声は除く。音声はコアが書く）。 */
@@ -521,19 +574,21 @@ export function buildExport(
     names: ReadonlyMap<string, string>;
     rate: number;
     options: TextOptions;
+    /** 冒頭に付ける文書情報（テキスト・Markdown・Word）。 */
+    info?: readonly InfoRow[];
     /** 字幕（SRT・WebVTT）の分け方。無ければ 1 発話 1 字幕。 */
     subtitle?: SubtitlePrefs;
   },
 ): Uint8Array {
-  const { title, segments, names, rate, options, subtitle } = input;
+  const { title, segments, names, rate, options, info = [], subtitle } = input;
   const enc = new TextEncoder();
   switch (format) {
     case "txt":
-      return enc.encode(`${toSpeakerText(speakerBlocks(segments, names), rate, options)}\n`);
+      return enc.encode(`${infoText(info)}${toSpeakerText(speakerBlocks(segments, names), rate, options)}\n`);
     case "md":
-      return enc.encode(toMarkdown(title, speakerBlocks(segments, names), rate, options));
+      return enc.encode(toMarkdown(title, speakerBlocks(segments, names), rate, options, info));
     case "docx":
-      return toDocx(title, speakerBlocks(segments, names), rate, options);
+      return toDocx(title, speakerBlocks(segments, names), rate, options, info);
     case "srt":
       return enc.encode(toSrt(segments, names, rate, subtitle));
     case "vtt":

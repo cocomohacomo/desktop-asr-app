@@ -13,6 +13,7 @@ import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./ShortcutBar.module.css";
+import { tr } from "../i18n.ts";
 
 export interface ShortcutBarProps {
   bindings: Bindings;
@@ -22,7 +23,7 @@ export interface ShortcutBarProps {
 }
 
 /**
- * 画面下のキー操作の表示（ヘッダーのキーボードボタン・Ctrl+/）。
+ * 画面下のキー操作の表示（Ctrl+/）。
  * いまフォーカスのある場所（本文・範囲選択・名前欄・境界・検索・メニュー）でよく使うキーを出す。
  * 「すべてのキー・変更」で一覧と割り当ての変更を開く。
  */
@@ -51,16 +52,16 @@ export function ShortcutBar({ bindings, overrides, onCommand, onClose }: Shortcu
 
   const hints = shortcutHints(context, bindings);
   return (
-    <section className={styles.bar} data-shortcut-bar="" aria-label="キー操作">
+    <section className={styles.bar} data-shortcut-bar="" aria-label={tr("shortcutBar.label")}>
       <div className={styles.head}>
         <span className={styles.title}>
-          キー操作 <span className={styles.context}>· {all ? "すべて" : CONTEXT_LABEL[context]}</span>
+          {tr("shortcutBar.text")}<span className={styles.context}>· {all ? tr("common.all") : CONTEXT_LABEL[context]}</span>
         </span>
         <span className={styles.actions}>
           <Button onClick={() => setAll((v) => !v)}>
-            {all ? "よく使うキーに戻る" : "すべてのキー・変更…"}
+            {all ? tr("shortcutBar.text2") : tr("shortcutBar.text3")}
           </Button>
-          <IconButton icon={X} label="キー操作の表示を閉じる" onClick={onClose} />
+          <IconButton icon={X} label={tr("shortcutBar.label2")} onClick={onClose} />
         </span>
       </div>
       {all ? (
@@ -70,7 +71,7 @@ export function ShortcutBar({ bindings, overrides, onCommand, onClose }: Shortcu
       ) : (
         <ul className={styles.grid}>
           {hints.map((hint) => (
-            <li key={`${hint.keys}-${hint.label}`} className={styles.item}>
+            <li key={`${hint.keys}-${hint.label}`} className={styles.item} title={hint.note}>
               <span className={styles.keys}>
                 {hint.keys.split(" / ").map((key) => (
                   <kbd key={key} className={styles.kbd}>

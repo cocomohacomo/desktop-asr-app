@@ -3,6 +3,7 @@
 //! ウェブビューの権限は `core:default` のまま（tools/check-no-network.sh）。ウィンドウの操作は
 //! すべてこのアプリ独自のコマンドで行い、画面から OS の API を直接は呼ばない。
 
+use messages::tr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,7 +16,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-use crate::hung_page;
+use crate::{alarm, applog, hung_page};
 
 /// 主のウィンドウ。
 pub const MAIN: &str = "main";
@@ -27,6 +28,9 @@ const MAIN_TITLE: &str = "VDoc Studio";
 
 /// 主のウィンドウを閉じようとしたときに画面へ送るイベント（画面が確認してから `confirm_close`）。
 pub const CLOSE_REQUESTED: &str = "app-close-requested";
+
+/// 最大化・元に戻したときに画面へ送るイベント（最大化しているか）。
+pub const MAXIMIZED: &str = "app-maximized";
 
 /// 閉じる前の確認。画面が確認を引き受けている（`set_close_guard(true)`）あいだだけ、
 /// 主のウィンドウを閉じる操作を止めて画面に聞く。画面が読み込めていないときは止めない
@@ -87,13 +91,23 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let guard = app.state::<CloseGuard>();
             if guard.active.load(Ordering::Acquire) && !guard.confirmed.load(Ordering::Acquire) {
                 api.prevent_close();
+                applog::log(tr!("shellWindowUi.onWindowEvent"));
                 let _ = app.emit_to(MAIN, CLOSE_REQUESTED, ());
                 // 画面が固まっていて受け取れないときは、本体が確認する。
                 hung_page::close_requested(app);
             }
         }
-        // 最小化・元に戻すと、大きさかフォーカスが変わる。
+        // 最小化・最大化・元に戻すと、大きさかフォーカスが変わる。
         WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
+            if let Ok(maximized) = window.is_maximized()
+                && app
+                    .state::<MainMaximized>()
+                    .0
+                    .swap(maximized, Ordering::AcqRel)
+                    != maximized
+            {
+                let _ = app.emit_to(MAIN, MAXIMIZED, maximized);
+            }
             if let Some(title) = window.state::<MainTitle>().now(window.is_minimized()) {
                 let _ = window.set_title(&title);
             }
@@ -122,6 +136,8 @@ pub fn manage(app: &impl Manager<Wry>, webview_data: Option<PathBuf>) {
     app.manage(CloseGuard::default());
     app.manage(RecorderWindow::default());
     app.manage(MainTitle::default());
+    app.manage(MainMaximized::default());
+    app.manage(alarm::Alarm::default());
 }
 
 /// 録音のミニウィンドウの状態。
@@ -184,7 +200,7 @@ fn show_recorder(app: &AppHandle, state: &RecorderWindow) -> Result<bool, String
     // 枠・題名・影の無い透明な窓に、画面側が角の丸い面だけを描く。
     let mut builder =
         WebviewWindowBuilder::new(app, RECORDER, WebviewUrl::App("index.html".into()))
-            .title("録音 — VDoc Studio")
+            .title(tr!("shellWindowUi.showRecorder"))
             .inner_size(380.0, 142.0)
             .min_inner_size(300.0, 142.0)
             .always_on_top(true)
@@ -274,13 +290,58 @@ pub fn drag_recorder_window(app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// 主のウィンドウを最後に見たときに最大化していたか。
+#[derive(Default)]
+pub struct MainMaximized(AtomicBool);
+
+/// 画面が描くタイトルバーの操作。
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FrameAction {
+    /// 押している間、ウィンドウを動かす。
+    Drag,
+    Minimize,
+    /// 最大化と元の大きさを切り替える。
+    ToggleMaximize,
+    /// OS の × と同じ（録音中・未保存なら、画面が確認してから閉じる）。
+    Close,
+}
+
+/// 主のウィンドウを動かす・最小化・最大化・閉じる（OS のタイトルバーを出さないので、画面から行う）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn main_window_action(app: AppHandle, action: FrameAction) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return Ok(());
+    };
+    match action {
+        FrameAction::Drag => window.start_dragging(),
+        FrameAction::Minimize => window.minimize(),
+        FrameAction::ToggleMaximize => match window.is_maximized() {
+            Ok(true) => window.unmaximize(),
+            Ok(false) => window.maximize(),
+            Err(e) => Err(e),
+        },
+        FrameAction::Close => window.close(),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// 主のウィンドウを最大化しているか。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn main_window_maximized(app: AppHandle) -> bool {
+    app.get_webview_window(MAIN)
+        .is_some_and(|window| window.is_maximized().unwrap_or(false))
+}
+
 /// 主のウィンドウを前へ出す（ミニウィンドウの「本体を開く」、録音を始められなかったとき）。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window(MAIN)
-        .ok_or_else(|| "主のウィンドウがありません。".to_string())?;
+        .ok_or_else(|| tr!("shellWindowUi.showMainWindow").to_string())?;
     let _ = window.unminimize();
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())

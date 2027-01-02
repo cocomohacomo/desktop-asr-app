@@ -5,12 +5,13 @@
 //! OS の確認画面を本体から出す。選べば録音を通常の道（`StopRecording`）で止め、画面だけを
 //! 作り直す。文書・認識・控えは本体にあるので、作り直した画面にそのまま出る。
 
+use messages::tr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use app_core::CoreHandle;
 use contract::{Command, CommandResult, CoreEvent, RecordingState};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::{CoreState, applog, window_ui};
@@ -21,6 +22,15 @@ use crate::{CoreState, applog, window_ui};
 /// などで画面が一時的に忙しいだけなら数秒で返るので、それより長くする。長すぎると、× を押しても
 /// 何も起きないように見える。
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// 画面へ送る、動いているかの問い合わせ（画面は `page_alive` で答える）。
+const PING: &str = "app-page-ping";
+
+/// 問い合わせの間隔。
+const PING_EVERY: Duration = Duration::from_secs(4);
+
+/// 続けてこの回数だけ返事が無ければ、OS のタイトルバーを出す。
+const PINGS_MISSED: u32 = 3;
 
 /// 作り直す前に、古いウィンドウが消えるのを待つ上限。
 const DESTROY_WAIT: Duration = Duration::from_secs(5);
@@ -37,6 +47,10 @@ pub struct HungPage {
     /// 画面を作り直している（ウィンドウが無くなってもアプリを終わらせない）。
     reopening: AtomicBool,
     recording: AtomicBool,
+    /// 画面がタイトルバーを描いている（問い合わせに答えられる）。
+    framed: AtomicBool,
+    /// 問い合わせの返事を待っている。
+    pinged: AtomicBool,
 }
 
 impl HungPage {
@@ -73,13 +87,58 @@ impl HungPage {
     }
 }
 
-/// 録音中かどうかを、画面に頼らずに知る。
-pub fn watch_recording(app: &AppHandle, core: &CoreHandle) {
+/// 録音中かどうかと、画面が動いているかを、画面に頼らずに知る。
+pub fn watch(app: &AppHandle, core: &CoreHandle) {
+    app.manage(HungPage::default());
+    watch_frame(app);
     let app = app.clone();
     core.subscribe_posted(Box::new(move |event| {
         app.state::<HungPage>().observe(event);
         true
     }));
+}
+
+/// 画面が動いている（タイトルバーを描いたとき、問い合わせを受け取ったとき）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn page_alive(page: State<'_, HungPage>) {
+    page.framed.store(true, Ordering::Release);
+    page.pinged.store(false, Ordering::Release);
+}
+
+/// 画面が固まると、画面が描いているタイトルバー（移動・最小化・閉じる）も効かなくなる。
+/// 返事が続けて無いあいだだけ OS のタイトルバーを出し、戻ったら隠す。
+fn watch_frame(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut missed = 0;
+        loop {
+            std::thread::sleep(PING_EVERY);
+            let page = app.state::<HungPage>();
+            let Some(window) = app.get_webview_window(window_ui::MAIN) else {
+                missed = 0;
+                continue;
+            };
+            if !page.framed.load(Ordering::Acquire) {
+                missed = 0;
+                continue;
+            }
+            if page.pinged.swap(true, Ordering::AcqRel) {
+                missed += 1;
+                if missed == PINGS_MISSED {
+                    applog::log(tr!("shellHungPage.watchFrame"));
+                    let _ = window.set_decorations(true);
+                }
+                continue;
+            }
+            if missed >= PINGS_MISSED {
+                applog::log(tr!("shellHungPage.watchFrame2"));
+                let _ = window.set_decorations(false);
+            }
+            missed = 0;
+            let _ = app.emit_to(window_ui::MAIN, PING, ());
+        }
+    });
 }
 
 /// 画面が閉じる操作を受け取った（確認を出すのはこの後）。
@@ -99,7 +158,7 @@ pub fn close_requested(app: &AppHandle) {
         std::thread::sleep(ANSWER_WAIT);
         let page = app.state::<HungPage>();
         if page.unanswered() {
-            applog::log("画面から返事がありません。確認画面を出します");
+            applog::log(tr!("shellHungPage.closeRequested"));
             offer_reopen(&app, &page);
         }
         page.watching.store(false, Ordering::Release);
@@ -110,13 +169,13 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
     let recording = page.recording.load(Ordering::Acquire);
     let (message, action) = if recording {
         (
-            "画面が応答していません。録音は続いています。\n\n録音を止めて、画面を読み込み直しますか？録音した音声と文字起こしは残ります。",
-            "録音を止めて読み込み直す",
+            tr!("shellHungPage.offerReopen"),
+            tr!("shellHungPage.offerReopen2"),
         )
     } else {
         (
-            "画面が応答していません。\n\n画面を読み込み直しますか？文書はそのまま残ります。確定していない入力は失われることがあります。",
-            "画面を読み込み直す",
+            tr!("shellHungPage.offerReopen3"),
+            tr!("shellHungPage.offerReopen4"),
         )
     };
     let accepted = app
@@ -126,17 +185,17 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             action.into(),
-            "待つ".into(),
+            tr!("shellHungPage.offerReopen5").into(),
         ))
         .blocking_show();
     if !accepted {
-        applog::log("画面の応答を待ちます");
+        applog::log(tr!("shellHungPage.offerReopen6"));
         return;
     }
     if recording {
         let core = app.state::<CoreState>().0.clone();
         if let CommandResult::Rejected { message, .. } = core.execute(Command::StopRecording) {
-            applog::log(&format!("録音を止められません: {message}"));
+            applog::log(&tr!("shellHungPage.offerReopen7", message = message));
         }
     }
     // 確認画面を出している間に画面が戻っていたら、作り直さない（画面の側の確認が出ている）。
@@ -145,13 +204,13 @@ fn offer_reopen(app: &AppHandle, page: &HungPage) {
     }
     if let Err(e) = reopen(app, page) {
         // 画面を出せないままでは使えない。通常の終了で録音の末尾と控えを書き切る。
-        applog::log(&format!("画面を作り直せません。終了します: {e}"));
+        applog::log(&tr!("shellHungPage.offerReopen8", e = e));
         app.exit(1);
     }
 }
 
 fn reopen(app: &AppHandle, page: &HungPage) -> Result<(), String> {
-    applog::log("画面を作り直します");
+    applog::log(tr!("shellHungPage.reopen"));
     page.reopening.store(true, Ordering::Release);
     let result = replace_window(app);
     page.answer();
@@ -169,12 +228,16 @@ fn replace_window(app: &AppHandle) -> Result<(), String> {
     let mut waited = Duration::ZERO;
     while app.get_webview_window(window_ui::MAIN).is_some() {
         if waited >= DESTROY_WAIT {
-            return Err("古いウィンドウが閉じません".into());
+            return Err(tr!("shellHungPage.replaceWindow").into());
         }
         std::thread::sleep(step);
         waited += step;
     }
     app.state::<window_ui::CloseGuard>().reset();
+    // 新しい画面がタイトルバーを描くまでは問い合わせない。
+    let page = app.state::<HungPage>();
+    page.framed.store(false, Ordering::Release);
+    page.pinged.store(false, Ordering::Release);
     crate::open_main_window(app).map_err(|e| e.to_string())
 }
 

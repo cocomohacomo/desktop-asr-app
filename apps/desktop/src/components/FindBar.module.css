@@ -115,8 +115,13 @@
     right: 8px;
   }
 
+  .bar {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
   .input {
-    flex: 1 1 auto;
+    flex: 1 1 calc(100% - 64px);
     width: auto;
     min-width: 0;
   }

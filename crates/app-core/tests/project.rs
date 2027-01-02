@@ -449,6 +449,58 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 動画を取り込んで保存すると、文書にも手元の写しにも音声だけが残り、保存し直しても変わらない。
+#[test]
+fn 動画を取り込むと文書と手元の写しに音声だけが残る() {
+    let dir = dir("video");
+    let video = dir.join("会議.mp4");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures/video.mp4");
+    std::fs::copy(fixture, &video).unwrap();
+    let size = std::fs::metadata(&video).unwrap().len();
+    let data = dir.join("data");
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let accept = |command: Command| assert_eq!(handle.execute(command), CommandResult::Accepted);
+    accept(Command::ImportAudio {
+        path: video.to_str().unwrap().into(),
+    });
+    let mut shas = Vec::new();
+    for name in ["一.vdoc", "二.vdoc"] {
+        let target = dir.join(name);
+        accept(Command::SaveAs {
+            path: target.to_str().unwrap().into(),
+        });
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+        );
+        let audio = vdoc::open(&target).unwrap().audio.unwrap();
+        assert_eq!(audio.extension, "m4a");
+        assert!(audio.slice.len < size);
+        shas.push(audio.sha256);
+        // 1 度保存すれば、元の動画が無くても続けられる。
+        let _ = std::fs::remove_file(&video);
+    }
+    assert_eq!(shas[0], shas[1]);
+    let copies: Vec<_> = std::fs::read_dir(data.join("cache").join("audio"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(copies, [format!("{}.m4a", shas[0])]);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 16.26.4・AT-002: 異常終了で残った録音を起動時に見つけ、最後の永続化境界まで戻して開ける。
 /// 保存して .vdoc に入ったら録音ファイルを片付ける。壊れたものは消すかどうかを利用者が選ぶ。
 #[test]
@@ -1564,6 +1616,7 @@ fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否
         description: Some("議題\r\n予算\n".into()),
         author: Some("山田".into()),
         recorded_at: Some("2026-12-01T10:00".into()),
+        recorded_end_at: Some("2026-12-01T11:00".into()),
         location: Some(" ".into()),
         participants: vec!["山田".into(), " ".into(), "佐藤".into()],
         tags: vec!["会議".into()],
@@ -1599,6 +1652,8 @@ fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否
     let opened = vdoc::open(&target).unwrap();
     assert_eq!(opened.meta.title.as_deref(), Some("定例会議"));
     assert_eq!(opened.metadata.author.as_deref(), Some("山田"));
+    let ended = opened.metadata.recorded_end_at.as_deref();
+    assert_eq!(ended, Some("2026-12-01T11:00"));
     let track = AudioTrack::open_source(opened.audio.as_ref().unwrap().source(&target)).unwrap();
     let mut other = empty_core();
     let (_, events) = other.open_project(opened, Some(track), false);
@@ -1894,4 +1949,90 @@ fn 位置の指定が極端でも異常終了しない() {
     }
     assert!(accepted > 20 && refused > 50, "{accepted}・{refused}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `RenameProject`: 開いたままファイル名を変え、未保存の変更・編集ロック・音声・最近の一覧がついてくる。
+#[test]
+fn 開いている文書のファイル名を変えて続けて保存できる() {
+    let dir = dir("rename");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE);
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    // 手元の写しは作らない（音声を .vdoc の中から直接読む）。
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let rename = |name: &str| handle.execute(Command::RenameProject { name: name.into() });
+    let named = |name: &str| {
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::ProjectChanged { project } if project.name == name),
+        )
+    };
+    let save = |command: Command| {
+        assert_eq!(handle.execute(command), CommandResult::Accepted);
+        let event = wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code.starts_with("save")),
+        );
+        assert!(
+            matches!(&event, CoreEvent::Notice { code, .. } if code == "saved"),
+            "{event:?}"
+        );
+    };
+    handle.execute(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    // 保存の前は、名前だけが変わる。
+    assert_eq!(rename("下書き"), CommandResult::Accepted);
+    named("下書き.vdoc");
+    assert!(!dir.join("下書き.vdoc").exists());
+
+    let old = dir.join("会議.vdoc");
+    save(Command::SaveAs {
+        path: old.to_str().unwrap().into(),
+    });
+    let lock = |path: &Path| path.with_extension("vdoc.lock").exists();
+    assert!(lock(&old));
+    // 未保存の変更があるまま変える。
+    handle.execute(Command::CreateSpeaker {
+        name: "佐藤".into(),
+    });
+    let taken = dir.join("既にある.vdoc");
+    std::fs::write(&taken, b"other").unwrap();
+    assert_eq!(
+        reject_code(&rename("既にある")),
+        Some(RejectCode::FileAccess)
+    );
+    assert_eq!(
+        reject_code(&rename("a/b")),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(std::fs::read(&taken).unwrap(), b"other");
+    assert!(old.exists() && lock(&old) && !lock(&taken));
+
+    assert_eq!(rename("定例会議"), CommandResult::Accepted);
+    let new = dir.join("定例会議.vdoc");
+    let CoreEvent::ProjectChanged { project } = named("定例会議.vdoc") else {
+        unreachable!()
+    };
+    assert!(project.dirty, "未保存の変更はそのまま");
+    assert!(new.exists() && lock(&new));
+    assert!(!old.exists() && !lock(&old));
+
+    // 上書き保存は新しい名前へ。外部での更新とは見なさない。
+    save(Command::Save);
+    let saved = vdoc::open(&new).unwrap();
+    assert_eq!(saved.speakers.len(), 1);
+    assert_eq!(saved.audio.unwrap().meta.frames, u64::from(RATE));
+    assert!(!old.exists());
+    drop(handle);
+    assert!(!lock(&new), "終わったらロックを手放す");
+    let _ = std::fs::remove_dir_all(&dir);
 }

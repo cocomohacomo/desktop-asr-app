@@ -4,6 +4,7 @@ import { areAdjacent } from "./paragraphJoin.ts";
 import type { Paragraph } from "./paragraphs.ts";
 import { graphemes } from "./textOffsets.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import { tr } from "../i18n.ts";
 
 /** 対象の発話への操作（コマンドメニューとショートカットの両方から呼ぶ）。 */
 export function segmentCommands({
@@ -24,24 +25,24 @@ export function segmentCommands({
 }) {
   const ids = new Set(segmentIds);
   const targets = document.segments.filter((s) => ids.has(s.id));
-  const noTarget = targets.length === 0 ? "本文にキャレットを置いてください" : null;
-  const editBlock = readOnly ? "いまは編集できません" : noTarget;
+  const noTarget = targets.length === 0 ? tr("segmentCommands.noTarget") : null;
+  const editBlock = readOnly ? tr("common.cannotEditNow") : noTarget;
   /** 再認識できない理由。 */
   const recognizeBlock =
     editBlock ??
     (!document.audio
-      ? "音声がありません"
+      ? tr("common.noAudio")
       : targets.some((s) => s.locked)
-        ? "再認識中の発話が含まれています"
+        ? tr("segmentCommands.recognizeBlock")
         : null);
   /** 結合できない理由。 */
   const mergeBlock =
     editBlock ??
     (targets.length < 2
-      ? "結合する発話を 2 つ以上選んでください"
+      ? tr("segmentCommands.mergeBlock")
       : areAdjacent(document.segments, ids)
         ? null
-        : "続いている発話だけ結合できます");
+        : tr("segmentCommands.mergeBlock2"));
   const lock = session.recognitionLocks.find((l) =>
     targets.some((t) => l.lockedSegmentIds.includes(t.id)),
   );

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// 1 種類のデバイス（録音・再生）のスレッド。
 pub(crate) struct DeviceWorkers {
     /// 記録に書く名前。
-    label: &'static str,
+    label: fn() -> &'static str,
     max: usize,
     /// 起動中・稼働中・片付け中の数（手放したものを含む）。
     active: AtomicUsize,
@@ -31,7 +31,7 @@ impl Drop for WorkerSlot {
 }
 
 impl DeviceWorkers {
-    pub(crate) const fn new(label: &'static str, max: usize) -> Self {
+    pub(crate) const fn new(label: fn() -> &'static str, max: usize) -> Self {
         Self {
             label,
             max,
@@ -88,7 +88,7 @@ impl DeviceWorkers {
                 orphans.push(worker);
                 eprintln!(
                     "audio: {}デバイスの片付けが {limit:?} で終わらないため、待たずに進めます（終わっていないもの {} 件）",
-                    self.label,
+                    (self.label)(),
                     orphans.len()
                 );
                 return;
@@ -105,7 +105,7 @@ mod tests {
     use std::sync::{Arc, Barrier, mpsc};
 
     fn workers(max: usize) -> &'static DeviceWorkers {
-        Box::leak(Box::new(DeviceWorkers::new("試験", max)))
+        Box::leak(Box::new(DeviceWorkers::new(|| "試験", max)))
     }
 
     #[test]

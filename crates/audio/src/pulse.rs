@@ -3,6 +3,7 @@
 //! cpal で開いた入力は、OS の既定のマイクが替わると OS がつなぎ替え、PC の音のはずがマイクの音に
 //! なることがある。つなぎ替えを断る指定が cpal には無いので、ここで直接開く。
 
+use messages::tr;
 use std::sync::Arc;
 
 use futures::executor::block_on;
@@ -33,7 +34,7 @@ impl MonitorStream {
 }
 
 fn error(e: &impl std::fmt::Display) -> AudioError {
-    AudioError::Device(format!("PC の音を取れません: {e}"))
+    AudioError::Device(tr!("audioPulse.error", e = e))
 }
 
 /// 出力（`PulseAudio` での名前）のモニターを開く。

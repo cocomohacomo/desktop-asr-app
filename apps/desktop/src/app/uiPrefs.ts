@@ -5,6 +5,20 @@
  */
 import { useSyncExternalStore } from "react";
 import { loadPref, savePref } from "./localPref.ts";
+import {
+  DEFAULT_QUICK,
+  DEFAULT_SIDE,
+  parseCommandChoices,
+  parseQuickLayout,
+  parseSideItems,
+  QUICK_REV,
+  SIDE_PANELS,
+  type CommandChoices,
+  type QuickLayout,
+  type SideItemId,
+  type SidePanelTab,
+} from "./editorCommands.ts";
+import { tr } from "../i18n.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
@@ -20,8 +34,8 @@ export interface CopyPrefs {
   time: CopyTime;
   /** 同じ話者の続く発話を 1 段落にまとめる。 */
   joinSpeaker: boolean;
-  /** 段落のあいだを 1 行空ける。 */
-  blankLine: boolean;
+  /** 段落のあいだを 1 行空ける（以前の `blankLine` は既定が入だったので、引き継がない）。 */
+  paragraphGap: boolean;
   /** 見出し・メモも入れる。 */
   notes: boolean;
 }
@@ -33,6 +47,8 @@ export interface AssistPrefs {
   rewindSec: number;
   /** 聞き直しの速さ（速さの切り替えキーで 1.0× と行き来する）。 */
   slowRate: number;
+  /** 「戻る」「進む」（Space+←→ など）で動く秒数。 */
+  seekSec: number;
 }
 
 export interface SubtitlePrefs {
@@ -42,6 +58,16 @@ export interface SubtitlePrefs {
   maxLines: number;
   /** 1 字幕の最大秒数（0 で分けない）。 */
   maxSeconds: number;
+}
+
+export interface SideMenuPrefs {
+  /** ピン留めしたパネルを開いているか。ピン留めしていないときは一時的に出すだけで、覚えない。 */
+  open: boolean;
+  pinned: boolean;
+  /** パネルの幅（px）。 */
+  width: number;
+  /** 最後に見ていた見出し。 */
+  tab: SidePanelTab;
 }
 
 export interface UiPrefs {
@@ -57,6 +83,19 @@ export interface UiPrefs {
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
+  /** エクスポートの冒頭に文書情報を付ける（最後に選んだもの）。 */
+  exportInfo: boolean;
+  /** クイックメニュー（タイトルバー）の割り付け。 */
+  quick: QuickLayout;
+  quickRev: number;
+  /** サイドメニューに並べるもの。 */
+  side: readonly SideItemId[];
+  /** サイドメニューのパネルの開閉。 */
+  sideMenu: SideMenuPrefs;
+  /** 再生ツールバーのボタンのうち、出す・隠すを既定から変えたもの。 */
+  commands: CommandChoices;
+  /** タイムラインの目盛りを、実際の時刻（録音時刻）で出す。 */
+  timelineClock: boolean;
   /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
   focusMode: boolean;
 }
@@ -69,43 +108,59 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   bodyFont: "noto",
   bodySize: 17,
   buttonSize: "medium",
-  copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
-  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
+  copy: { speaker: true, time: "none", joinSpeaker: true, paragraphGap: false, notes: true },
+  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75, seekSec: 1 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
+  exportInfo: false,
+  quick: DEFAULT_QUICK,
+  quickRev: QUICK_REV,
+  side: DEFAULT_SIDE,
+  sideMenu: { open: false, pinned: false, width: 304, tab: "segment" },
+  commands: {},
+  timelineClock: false,
   focusMode: false,
 };
 
+export const SIDE_WIDTH_MIN = 240;
+export const SIDE_WIDTH_MAX = 640;
 export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
+/** ボタンの大きさごとの、コマンドのカードを 2 列に並べても名前が折り返さない最小の幅（px）。 */
+const SIDE_TWO_COLUMNS: Record<IconSize, number> = { small: 352, medium: 372, large: 392 };
+/** サイドメニューのパネルの幅。覚えた幅が狭くても、2 列が入る幅までは広げて出す。 */
+export function sideWidth(width: number, buttonSize: IconSize): number {
+  return Math.min(SIDE_WIDTH_MAX, Math.max(SIDE_TWO_COLUMNS[buttonSize], Math.round(width)));
+}
 /** アイコンの大きさ。`scale` は「小」に対する倍率。 */
 export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
-  { id: "small", label: "小（アイコンだけ）", scale: 1 },
-  { id: "medium", label: "中（標準）", scale: 1.5 },
-  { id: "large", label: "大", scale: 2 },
+  { id: "small", label: tr("uiPrefs.smallLabel"), scale: 1 },
+  { id: "medium", label: tr("uiPrefs.mediumLabel"), scale: 1.5 },
+  { id: "large", label: tr("uiPrefs.largeLabel"), scale: 2 },
 ];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
+export const SEEK_CHOICES = [0.5, 1, 2, 3, 5, 10] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
 
 /** テーマのカタログ（おすすめの 6 つ）。 */
 export const LIGHT_THEMES: { id: LightThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
-  { id: "standard", label: "標準", desc: "白地にインディゴのアクセント", swatch: ["#FFFFFF", "#1C1F24", "#4F46E5"] },
-  { id: "sepia", label: "セピア", desc: "紙のような生成り。長時間の校正向け", swatch: ["#FBF6EC", "#3B3024", "#9A5B1E"] },
-  { id: "contrast", label: "高コントラスト", desc: "文字と枠をくっきり", swatch: ["#FFFFFF", "#000000", "#0035B8"] },
+  { id: "standard", label: tr("uiPrefs.standardLabel"), desc: tr("uiPrefs.standardDesc"), swatch: ["#FFFFFF", "#1C1F24", "#4F46E5"] },
+  { id: "sepia", label: tr("uiPrefs.sepiaLabel"), desc: tr("uiPrefs.sepiaDesc"), swatch: ["#FBF6EC", "#3B3024", "#9A5B1E"] },
+  { id: "contrast", label: tr("uiPrefs.contrastLabel"), desc: tr("uiPrefs.contrastDesc"), swatch: ["#FFFFFF", "#000000", "#0035B8"] },
 ];
 export const DARK_THEMES: { id: DarkThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
-  { id: "standard", label: "標準", desc: "落ち着いたグレー", swatch: ["#212429", "#F2F4F6", "#818CF8"] },
-  { id: "midnight", label: "ミッドナイト", desc: "青みの濃紺。暗い部屋向け", swatch: ["#111A2B", "#E6ECF5", "#6CB6FF"] },
-  { id: "contrast", label: "高コントラスト", desc: "黒地に白と黄", swatch: ["#000000", "#FFFFFF", "#FFD400"] },
+  { id: "standard", label: tr("uiPrefs.standardLabel"), desc: tr("uiPrefs.standardDesc2"), swatch: ["#212429", "#F2F4F6", "#818CF8"] },
+  { id: "midnight", label: tr("uiPrefs.midnightLabel"), desc: tr("uiPrefs.midnightDesc"), swatch: ["#111A2B", "#E6ECF5", "#6CB6FF"] },
+  { id: "contrast", label: tr("uiPrefs.contrastLabel"), desc: tr("uiPrefs.contrastDesc2"), swatch: ["#000000", "#FFFFFF", "#FFD400"] },
 ];
 
 /** フォント（Windows に入っているものを先に、無ければ同系統に落ちる）。 */
 export const FONTS: { id: FontId; label: string; stack: string }[] = [
-  { id: "noto", label: "Noto Sans JP（標準）", stack: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif' },
-  { id: "yugothic", label: "游ゴシック", stack: '"Yu Gothic UI", "Yu Gothic", YuGothic, "Hiragino Sans", sans-serif' },
-  { id: "meiryo", label: "メイリオ", stack: 'Meiryo, "Meiryo UI", "Hiragino Sans", sans-serif' },
-  { id: "bizud", label: "BIZ UDPゴシック（読みやすさ重視）", stack: '"BIZ UDPGothic", "BIZ UDGothic", "Yu Gothic UI", sans-serif' },
-  { id: "mincho", label: "游明朝", stack: '"Yu Mincho", YuMincho, "Hiragino Mincho ProN", serif' },
-  { id: "bizudMincho", label: "BIZ UDP明朝", stack: '"BIZ UDPMincho", "BIZ UDMincho", "Yu Mincho", serif' },
+  { id: "noto", label: tr("uiPrefs.notoLabel"), stack: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif' },
+  { id: "yugothic", label: tr("uiPrefs.yugothicLabel"), stack: '"Yu Gothic UI", "Yu Gothic", YuGothic, "Hiragino Sans", sans-serif' },
+  { id: "meiryo", label: tr("uiPrefs.meiryoLabel"), stack: 'Meiryo, "Meiryo UI", "Hiragino Sans", sans-serif' },
+  { id: "bizud", label: tr("uiPrefs.bizudLabel"), stack: '"BIZ UDPGothic", "BIZ UDGothic", "Yu Gothic UI", sans-serif' },
+  { id: "mincho", label: tr("uiPrefs.minchoLabel"), stack: '"Yu Mincho", YuMincho, "Hiragino Mincho ProN", serif' },
+  { id: "bizudMincho", label: tr("uiPrefs.bizudMinchoLabel"), stack: '"BIZ UDPMincho", "BIZ UDMincho", "Yu Mincho", serif' },
 ];
 
 const KEY = "desktop-asr.uiPrefs";
@@ -135,6 +190,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
   const c = (v.copy ?? {}) as Record<string, unknown>;
   const a = (v.assist ?? {}) as Record<string, unknown>;
   const s = (v.subtitle ?? {}) as Record<string, unknown>;
+  const p = (v.sideMenu ?? {}) as Record<string, unknown>;
   const fonts = FONTS.map((f) => f.id);
   return {
     themeMode: oneOf(v.themeMode, ["system", "light", "dark"], d.themeMode),
@@ -149,19 +205,34 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       speaker: bool(c.speaker, d.copy.speaker),
       time: oneOf(c.time, ["none", "start", "range"], d.copy.time),
       joinSpeaker: bool(c.joinSpeaker, d.copy.joinSpeaker),
-      blankLine: bool(c.blankLine, d.copy.blankLine),
+      paragraphGap: bool(c.paragraphGap, d.copy.paragraphGap),
       notes: bool(c.notes, d.copy.notes),
     },
     assist: {
       pauseOnTyping: bool(a.pauseOnTyping, d.assist.pauseOnTyping),
       rewindSec: num(a.rewindSec, 0, 10, d.assist.rewindSec),
       slowRate: num(a.slowRate, 0.25, 1, d.assist.slowRate),
+      seekSec: num(a.seekSec, 0.1, 60, d.assist.seekSec),
     },
     subtitle: {
       maxChars: Math.round(num(s.maxChars, 0, 80, d.subtitle.maxChars)),
       maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
       maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
     },
+    exportInfo: bool(v.exportInfo, d.exportInfo),
+    quick: parseQuickLayout(v.quick, v.quickRev ?? 1),
+    quickRev: QUICK_REV,
+    side: parseSideItems(v.side),
+    // 以前の `panel`（既定が開いた状態）は引き継がない。
+    sideMenu: {
+      open: bool(p.open, d.sideMenu.open),
+      // ピン留めができる前に開いたままにしていた人は、開いたままにする。
+      pinned: bool(p.pinned, bool(p.open, d.sideMenu.pinned)),
+      width: Math.round(num(p.width, SIDE_WIDTH_MIN, SIDE_WIDTH_MAX, d.sideMenu.width)),
+      tab: oneOf(p.tab, SIDE_PANELS.map((t) => t.id), d.sideMenu.tab),
+    },
+    commands: parseCommandChoices(v.commands),
+    timelineClock: bool(v.timelineClock, d.timelineClock),
     focusMode: bool(v.focusMode, d.focusMode),
   };
 }
@@ -182,6 +253,7 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
       copy: { ...current.copy, ...patch.copy },
       assist: { ...current.assist, ...patch.assist },
       subtitle: { ...current.subtitle, ...patch.subtitle },
+      sideMenu: { ...current.sideMenu, ...patch.sideMenu },
     }),
   );
   current = next;
@@ -189,7 +261,9 @@ export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
   for (const listener of listeners) listener();
 }
 
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
+type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? Partial<T[K]> : T[K];
+};
 
 function subscribe(listener: () => void) {
   listeners.add(listener);

@@ -146,7 +146,7 @@ describe("Notice: コア → IPC → 画面", () => {
         onAction={() => {}}
       />,
     );
-    expect(withAction).toContain(">別名で保存</button>");
-    expect(render([notice])).not.toContain(">別名で保存</button>");
+    expect(withAction).toContain(">名前を付けて保存</button>");
+    expect(render([notice])).not.toContain(">名前を付けて保存</button>");
   });
 });

@@ -1,5 +1,6 @@
 import type { SegmentView, SuggestionView } from "@desktop-asr/contract";
 import { graphemes } from "./textOffsets.ts";
+import { tr } from "../i18n.ts";
 
 export interface MarkedRun {
   text: string;
@@ -29,8 +30,8 @@ function speakerLabels(
     const from = Math.max(cursor, Math.min(length, span.from));
     const to = Math.max(from, Math.min(length, span.to));
     const label = span.speakerId
-      ? (names.get(span.speakerId) ?? "話者")
-      : "未割当";
+      ? (names.get(span.speakerId) ?? tr("common.speaker"))
+      : tr("common.unassigned");
     for (let index = from; index < to; index += 1) labels[index] = label;
     cursor = Math.max(cursor, to);
   }

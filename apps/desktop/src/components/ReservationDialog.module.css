@@ -1,0 +1,51 @@
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.label {
+  width: 96px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.fields {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row select {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.source {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.problem {
+  margin: 0;
+  color: var(--state-error);
+}
+
+.notes {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: 1.7;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}

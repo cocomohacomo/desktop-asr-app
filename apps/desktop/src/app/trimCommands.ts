@@ -6,6 +6,7 @@ import type { TranscriptApi } from "../components/Transcript.tsx";
 import { locateText } from "./caretTime.ts";
 import { movedSpan, trimTarget } from "./trim.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
+import { tr } from "../i18n.ts";
 
 /** 音声の前後の切り取りの操作（タイムライン・メニュー・キー）。 */
 export function trimCommands({
@@ -34,7 +35,7 @@ export function trimCommands({
     if (blocked) return session.notify(blocked);
     if (action === "cancelTrim") {
       if (latestDocument.current?.trim) await trimTo(null);
-      else session.notify("切り取った音声はありません");
+      else session.notify(tr("trimCommands.runTrimNotify"));
       return;
     }
     if (!(await commitDrafts())) return;
@@ -42,7 +43,7 @@ export function trimCommands({
     const at = caret ? await locateText(backend, caret) : null;
     const document = latestDocument.current;
     if (!document || at === null) {
-      session.notify("切り取る位置が分かりません。本文にカーソルを置いてください");
+      session.notify(tr("trimCommands.runTrimNotify2"));
       return;
     }
     const span = movedSpan(document, action === "trimBefore" ? "start" : "end", at);

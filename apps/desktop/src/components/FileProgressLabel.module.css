@@ -3,9 +3,9 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: 2px;
-  /* ヘッダーの「保存済み」の欄と同じ幅。出し入れで隣の操作や操作名の表示を変えない。 */
+  /* クイックメニューの「保存済み」の欄と同じ幅。出し入れで隣の操作や操作名の表示を変えない。 */
   width: 5em;
-  font-size: var(--type-meta-size);
+  font-size: var(--save-size, var(--type-meta-size));
   color: var(--text-secondary);
   animation: appear 200ms ease-out;
 }

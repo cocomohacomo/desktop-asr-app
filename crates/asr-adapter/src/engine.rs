@@ -4,6 +4,7 @@
 //! （ライブラリはエンジン呼び出しの複数スレッド同時実行を保証していない）。
 //! 複数スレッドから使うときは [`crate::LiveEngine`] を通す。
 
+use messages::tr;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -81,12 +82,14 @@ macro_rules! check {
 /// 捨てずに断る（どのチャンネルの続きか分からず、以後の時刻もずれる）。
 fn interleaved_frames(samples: usize, channels: u16) -> Result<i32> {
     if channels == 0 || samples % usize::from(channels) != 0 {
-        return Err(AsrError::InvalidOptions(format!(
-            "音声の長さ（{samples}）がチャンネル数（{channels}）で割り切れません"
+        return Err(AsrError::InvalidOptions(tr!(
+            "asrEngine.interleavedFrames",
+            samples = samples,
+            channels = channels
         )));
     }
     i32::try_from(samples / usize::from(channels))
-        .map_err(|_| AsrError::InvalidOptions("一度に渡す音声が長すぎます".into()))
+        .map_err(|_| AsrError::InvalidOptions(tr!("asrEngine.interleavedFrames2").into()))
 }
 
 impl Engine {
@@ -112,7 +115,7 @@ impl Engine {
         };
         let create_time = started.elapsed();
         if raw.is_null() {
-            return Err(AsrError::Create(format!("NULL が返りました（{text}）")));
+            return Err(AsrError::Create(tr!("asrEngine.config", text = text)));
         }
         // SAFETY: raw は有効なエンジン。
         if unsafe { (api.asr_engine_is_ready)(raw) } == 0 {
@@ -185,7 +188,7 @@ impl Engine {
     /// 16 kHz mono の PCM を渡す。`parallel_workers=1` では確定処理の間ここで止まる。
     pub fn push(&mut self, samples: &[f32]) -> Result<()> {
         let n = i32::try_from(samples.len())
-            .map_err(|_| AsrError::InvalidOptions("一度に渡す音声が長すぎます".into()))?;
+            .map_err(|_| AsrError::InvalidOptions(tr!("asrEngine.interleavedFrames2").into()))?;
         // SAFETY: samples は呼び出し中有効。
         check!(self, "asr_engine_push_pcm", unsafe {
             (self.api.asr_engine_push_pcm)(self.raw, samples.as_ptr(), n)

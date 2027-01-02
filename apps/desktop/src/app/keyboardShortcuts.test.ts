@@ -106,6 +106,8 @@ describe("keyboardShortcuts", () => {
     expect(comboFromEvent(key("k", { metaKey: true }))).toBe("Ctrl+K");
     expect(comboFromEvent(key(" "))).toBe("Space");
     expect(comboFromEvent(key("Shift", { shiftKey: true }))).toBeNull();
+    // Linux の WebKit の Shift+Tab。
+    expect(comboFromEvent({ ...key("Unidentified", { shiftKey: true }), code: "Tab" })).toBe("Shift+Tab");
   });
 
   it("変更を重ね、既定と違う操作だけを保存する", () => {
@@ -165,7 +167,7 @@ describe("keyboardShortcuts", () => {
     expect(why("save", "Ctrl+S")).toBeUndefined();
     expect(why("save", "Ctrl+K")).toBeUndefined();
     expect(why("save", "F5")).toBeUndefined();
-    expect(why("saveAs", "Space+S")).toBeUndefined();
+    expect(why("saveAs", "Space+K")).toBeUndefined();
     expect(why("saveAs", "Ctrl+Shift++")).toMatch("拡大");
     // 境界を選んでいる間は、文字だけのキーも使える。
     expect(why("boundaryEarlier", "J")).toBeUndefined();
@@ -255,7 +257,7 @@ describe("後から増えた既定のキー（Alt+R）", () => {
     for (const other of ["reRecognizeSelection", "nextReview"] as const) {
       const bindings = resolveBindings([{ action: other, keys: ["Alt+R", "Alt+E"] }]);
       expect(shortcutActionFromEvent(altR, bindings)).toBe(other);
-      expect(bindings.recognizeAsChunk).toEqual([]);
+      expect(bindings.recognizeAsChunk).toEqual(["Space+R"]);
       expect(clashingKeys(bindings, other)).toEqual([]);
     }
   });

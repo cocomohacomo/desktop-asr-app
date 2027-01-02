@@ -10,9 +10,11 @@
 //! - 選んだ範囲: 本文で選んだ文字に当たる音を認識し直し、選んだ文字だけを差し替える。発話をまたげば
 //!   発話ごとに認識し、全部そろってから 1 回で反映する。
 //! - どちらも発話 ID・時間範囲・話者・印を変えない（キャレットと画面の表示位置が動かない）。
+//! - 分けた発話の話者は、文字の再認識がすべて済んでから声で判定する（`speaker_check`）。
 //! - 待つ間に利用者が直した・元に戻した発話の結果は捨てる。空の結果・失敗では元の文字を残す。
 
-use std::collections::VecDeque;
+use messages::tr;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -27,11 +29,13 @@ use editing::DocumentChange;
 
 use asr_adapter::{AsrEvent, MICROPHONE_SPEAKER};
 
-use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id};
+use crate::core::{Core, Outcome, chunk_id, position, reject_code, segment_id, speaker_id};
 use crate::recognition::{EngineAvailability, StartedJob};
 use crate::rerecognition::recognized;
+use crate::speaker_check::SpeakerChecks;
 use crate::text_match::unchanged;
 use crate::text_stage::{key, moved_starts};
+use crate::unheard::keep_unheard;
 
 /// 分けた発話の音がこれより短ければ認識し直さない（ミリ秒。音が足りず、文字が欠けやすい）。
 const MIN_MILLISECONDS: u64 = 500;
@@ -50,12 +54,103 @@ pub(crate) struct TextRecognitions {
     running: Option<Running>,
     /// 差し替えた発話（前、後）。
     replaced: VecDeque<Replaced>,
+    /// 手で直した文字を残したことを、この文書で知らせた（続けて区切るたびには知らせない）。
+    told_kept: bool,
+    originals: Originals,
+    /// 分けた発話の話者の判定（文字の再認識が済んでから行う）。
+    pub(crate) speaker: SpeakerChecks,
+}
+
+/// 手で直した発話の、直す前の文字。発話を分けたときに、直していない側を見分けるために使う。
+/// 保存しないので、開き直した文書では、直した発話のどこを直したかは分からない（全体を残す）。
+type Originals = HashMap<SegmentId, Vec<String>>;
+
+fn char_texts(segment: &Segment) -> Vec<String> {
+    segment.chars().iter().map(|c| c.text.clone()).collect()
+}
+
+/// `now` の各文字に当たる、直す前の文字 `original` の位置。
+fn kept_from(original: &[String], now: &Segment) -> Vec<Option<usize>> {
+    unchanged(original, now.chars(), |a, b| *a == b.text)
+}
+
+/// 対応 `kept` の `range` の中と両端に、利用者の修正が無いか。
+fn untouched(kept: &[Option<usize>], original: usize, range: &Range<usize>) -> bool {
+    let own: Option<Vec<usize>> = kept[range.clone()].iter().copied().collect();
+    let Some(own) = own.filter(|own| own.windows(2).all(|w| w[1] == w[0] + 1)) else {
+        return false;
+    };
+    let (Some(&first), Some(&last)) = (own.first(), own.last()) else {
+        return false;
+    };
+    // 端の外の文字が直されていれば、足りない分はその文字の修正。直されていないのに足りなければ、
+    // ちょうど境目で消していて、どちら側の修正か分からない。
+    let clean_start = match range.start.checked_sub(1).map(|i| kept[i]) {
+        None => first == 0,
+        Some(Some(before)) => before + 1 == first,
+        Some(None) => true,
+    };
+    let clean_end = match kept.get(range.end) {
+        None => last + 1 == original,
+        Some(Some(after)) => last + 1 == *after,
+        Some(None) => true,
+    };
+    clean_start && clean_end
+}
+
+/// 直した発話を分けた `after` のうち、直していない側の「直した」印を外す。
+fn unmark_untouched(
+    before: &TranscriptDocument,
+    after: TranscriptDocument,
+    originals: &mut Originals,
+) -> DomainResult<TranscriptDocument> {
+    let fresh: Vec<usize> = (0..after.segments().len())
+        .filter(|&i| before.index_of(after.segments()[i].id()).is_none())
+        .collect();
+    let mut gone = before
+        .segments()
+        .iter()
+        .filter(|s| after.index_of(s.id()).is_none());
+    let (&[left, right], Some(source), None) = (&fresh[..], gone.next(), gone.next()) else {
+        return Ok(after);
+    };
+    let Some(original) = originals.get(&source.id()).filter(|_| source.is_edited()) else {
+        return Ok(after);
+    };
+    let kept = kept_from(original, source);
+    let cut = after.segments()[left].len();
+    let mut segments = after.segments().to_vec();
+    if cut + segments[right].len() != source.len() {
+        return Ok(after);
+    }
+    // 直す前の文字の、分かれ目。
+    let at = kept[cut..]
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(original.len());
+    let parts = [
+        (left, 0..cut, original[..at].to_vec()),
+        (right, cut..source.len(), original[at..].to_vec()),
+    ];
+    let whole = original.len();
+    for (index, range, part) in parts {
+        if untouched(&kept, whole, &range) {
+            segments[index] = Arc::new(segments[index].as_ref().clone().unmark_edited());
+        } else {
+            originals.insert(segments[index].id(), part);
+        }
+    }
+    after.with_segments(segments)
 }
 
 /// 裏で認識し直す発話（待ち始めたときの内容）。
 #[derive(Debug, Clone)]
 struct Waiting {
     segment: Arc<Segment>,
+    /// 認識し直す文字。`None` なら全部。
+    chars: Option<Range<usize>>,
     /// 利用者が頼んだ（手で直した・確かめた文字も置き換える）。
     asked: bool,
     /// 前後の音も聞かせる発話の Chunk（切り出した範囲）。元に戻して無くなったら認識しない。
@@ -91,7 +186,7 @@ struct Running {
 
 impl TextRecognitions {
     pub(crate) fn is_running(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || self.speaker.is_running()
     }
 
     /// 裏で動いている（利用者が始めた認識・録音に順番を譲る）。
@@ -100,13 +195,17 @@ impl TextRecognitions {
     }
 
     pub(crate) fn has_next(&self) -> bool {
-        !self.is_running() && (self.selection.is_some() || !self.waiting.is_empty())
+        !self.is_running()
+            && (self.selection.is_some() || !self.waiting.is_empty() || self.speaker.has_next())
     }
 
     /// 別の文書になった。
     pub(crate) fn clear(&mut self) {
         self.waiting.clear();
         self.replaced.clear();
+        self.told_kept = false;
+        self.originals.clear();
+        self.speaker.clear();
     }
 
     /// 実行中なら Final を預かる。
@@ -131,11 +230,14 @@ impl TextRecognitions {
     }
 }
 
+/// 利用者が直した・確かめた発話か。
+fn is_checked(segment: &Segment) -> bool {
+    segment.is_edited() || segment.marks().reviewed
+}
+
 /// 自動で認識し直してよい発話か（利用者が直した・確かめた文字は変えない）。
 fn is_machine_text(segment: &Segment) -> bool {
-    segment.precision() == TimePrecision::Segment
-        && !segment.is_edited()
-        && !segment.marks().reviewed
+    segment.precision() == TimePrecision::Segment && !is_checked(segment)
 }
 
 /// 分けた発話 `segment` の音: Chunk に発話が 1 つだけなら Chunk 全体、そうでなければ発話の範囲。
@@ -242,6 +344,29 @@ fn heard_part(
             .position(|c| time(c).is_some_and(|at| at >= cut));
         matched.min(timed.unwrap_or(heard.len()))
     };
+    // 認識し直すと文字の時刻は少しずれる。選んだ文字と 2 文字以上続けて同じ所は、時刻が外でも落とさない。
+    let chosen_at = |i: usize| {
+        kept.get(i)
+            .copied()
+            .flatten()
+            .filter(|at| (from..to).contains(at))
+    };
+    let same = |i: &usize| {
+        chosen_at(*i).is_some_and(|at| {
+            let before = i.checked_sub(1).and_then(chosen_at);
+            chosen_at(i + 1) == Some(at + 1) || before.is_some_and(|before| before + 1 == at)
+        })
+    };
+    let mut start = (0..start).find(same).unwrap_or(start);
+    let mut end = (end..heard.len()).rfind(same).map_or(end, |i| i + 1);
+    // 文の終わりの句読点は前の文に付ける。
+    let is_mark = |c: &&TranscriptChar| !c.text.chars().any(char::is_alphanumeric);
+    if chosen.last().as_ref().is_some_and(is_mark) {
+        end += heard[end..].iter().take_while(is_mark).count();
+    }
+    if !chosen.first().as_ref().is_some_and(is_mark) {
+        start += heard[start..].iter().take_while(is_mark).count();
+    }
     start..end.max(start)
 }
 
@@ -355,34 +480,136 @@ fn with_result(
 
 impl Core {
     /// 改段落で `before` から分かれた Chunk の両側の発話を、再認識の順番に並べる。
-    pub(crate) fn queue_split_recognition(&mut self, before: &TranscriptDocument) {
+    /// 手で直した発話を並べなかったら、それを知らせる。
+    fn queue_split_recognition(&mut self, before: &TranscriptDocument) -> Option<CoreEvent> {
         // 録音中は音声がまだ無いので、録音が終わってから始める。
         if !self.engine_usable() {
-            return;
+            return None;
         }
         let document = self.document();
-        let Some(boundary) = document
+        let boundary = document
             .chunks()
             .windows(2)
             .find(|w| w.iter().all(|c| before.chunk(c.id).is_none()))
-            .map(|w| w[1].range.start())
-        else {
-            return;
-        };
+            .map(|w| w[1].range.start())?;
         let segments = document.segments();
-        let Some(right) = segments.iter().position(|s| s.range().start() == boundary) else {
-            return;
-        };
-        let sides: Vec<_> = segments[right.saturating_sub(1)..=right]
+        let right = segments
+            .iter()
+            .position(|s| s.range().start() == boundary)?;
+        let sides = segments[right.saturating_sub(1)..=right].to_vec();
+        if let [left, right] = &sides[..] {
+            self.queue_speaker_check(before, left, right);
+        }
+        let kept = sides.iter().any(|s| is_checked(s));
+        let sides: Vec<_> = sides
             .iter()
             .filter(|s| is_machine_text(s))
             .map(|s| Waiting {
                 segment: Arc::clone(s),
+                chars: None,
                 asked: false,
                 extracted: None,
             })
             .collect();
         self.recognition.text.waiting.extend(sides);
+        kept.then(|| self.kept_notice()).flatten()
+    }
+
+    /// 手で直した文字を残して、区切りだけを変えた（この文書で 1 回だけ知らせる）。
+    fn kept_notice(&mut self) -> Option<CoreEvent> {
+        // 音声の無い文書では、いつも認識し直さない。
+        let first = !std::mem::replace(&mut self.recognition.text.told_kept, true);
+        (first && self.recognition.audio.is_some()).then(|| CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "editedTextKept".into(),
+            message: tr!("appTextRecognition.keptNotice").into(),
+        })
+    }
+
+    /// 直した発話の、直す前の文字を覚える。
+    pub(crate) fn remember_originals(&mut self, change: &DocumentChange) {
+        self.recognition.text.speaker.carry_chosen(change);
+        let blocks = change.segment_blocks.iter();
+        for (old, new) in blocks.flat_map(|b| {
+            let same = |new: &Arc<Segment>| b.before.iter().find(|old| old.id() == new.id());
+            b.after
+                .iter()
+                .filter_map(move |new| Some((same(new)?, new)))
+        }) {
+            if new.is_edited() && !old.is_edited() {
+                let originals = &mut self.recognition.text.originals;
+                originals.insert(new.id(), char_texts(old));
+            }
+        }
+    }
+
+    /// 発話を分け、Chunk も分かれたら、手で直していない側を再認識の順番に並べる。
+    pub(crate) fn edit_splitting(
+        &mut self,
+        base: u64,
+        label: &str,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        let before = self.document().clone();
+        let mut originals = std::mem::take(&mut self.recognition.text.originals);
+        let mut outcome = self.edit(base, label, |doc, ids| {
+            unmark_untouched(doc, operation(doc, ids)?, &mut originals)
+        });
+        self.recognition.text.originals = originals;
+        if outcome.0 == CommandResult::Accepted {
+            outcome.1.extend(self.queue_split_recognition(&before));
+        }
+        outcome
+    }
+
+    /// 段落を前の段落へつなげる。文字の段落だけをつなげ、Chunk の結合も再認識もしない
+    /// （ADR-0002 I-24）。
+    pub(crate) fn join_paragraph(
+        &mut self,
+        base: u64,
+        segments: &[Id16],
+        speaker: Option<&Id16>,
+    ) -> Outcome {
+        let mut seam = Vec::new();
+        let outcome = self.edit(base, tr!("appTextRecognition.joinParagraph"), |doc, _| {
+            let targets = segments
+                .iter()
+                .map(segment_id)
+                .collect::<DomainResult<Vec<_>>>()?;
+            let speaker = speaker.map(speaker_id).transpose()?;
+            let before = targets
+                .first()
+                .and_then(|id| doc.index_of(*id)?.checked_sub(1));
+            seam.extend(before.map(|i| doc.segments()[i].id()));
+            seam.extend(&targets);
+            structure::join_paragraph(doc, &targets, speaker)
+        });
+        if outcome.0 == CommandResult::Accepted {
+            // 改段落のときに頼んだ話者の判定が後から届いて、段落がまた分かれないようにする。
+            self.recognition.text.speaker.forget(&seam);
+        }
+        outcome
+    }
+
+    /// 発話の一部だけを認識し直した: 直す前の文字も同じところを差し替える。
+    fn replace_original(&mut self, target: &Target, new: &Segment) {
+        let old = &target.segment;
+        let Some(original) = self.recognition.text.originals.get_mut(&old.id()) else {
+            return;
+        };
+        let kept = kept_from(original, old);
+        let range = &target.chars;
+        let (Some(Some(first)), Some(Some(last))) =
+            (kept.get(range.start), kept.get(range.end - 1))
+        else {
+            return;
+        };
+        let end = new.len() - (old.len() - range.end);
+        let heard = char_texts(new)[range.start..end].to_vec();
+        original.splice(*first..=*last, heard);
     }
 
     /// Chunk の端を動かし、変わった発話を再認識の順番に並べる。
@@ -400,7 +627,7 @@ impl Core {
         };
         self.edit_asking(
             base,
-            "チャンク境界の変更・再認識",
+            tr!("appTextRecognition.moveChunkBoundary"),
             false,
             |doc, _| {
                 let min_len = u64::from(doc.sample_rate().hertz()) * MIN_MILLISECONDS / 1000;
@@ -414,7 +641,7 @@ impl Core {
     pub(crate) fn join_into_chunk(&mut self, base: u64, segments: &[Id16]) -> Outcome {
         self.edit_asking(
             base,
-            "1つのチャンクに結合・再認識",
+            tr!("appTextRecognition.joinIntoChunk"),
             false,
             |doc, ids| {
                 let targets = segments
@@ -429,26 +656,31 @@ impl Core {
 
     /// 発話を 1 つに結合する。Chunk の境目が残れば、Chunk も 1 つにして再認識の順番に並べる。
     pub(crate) fn merge_with_chunks(&mut self, base: u64, segments: &[Id16]) -> Outcome {
-        self.edit_asking(base, "発話結合", false, |doc, ids| {
-            let targets = segments
-                .iter()
-                .map(segment_id)
-                .collect::<DomainResult<Vec<_>>>()?;
-            let (document, joined) = structure::merge_with_chunks(doc, &targets, ids)?;
-            Ok((document, joined.into_iter().collect()))
-        })
+        self.edit_asking(
+            base,
+            tr!("appTextRecognition.mergeWithChunks"),
+            false,
+            |doc, ids| {
+                let targets = segments
+                    .iter()
+                    .map(segment_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                let (document, joined) = structure::merge_with_chunks(doc, &targets, ids)?;
+                Ok((document, joined.into_iter().collect()))
+            },
+        )
     }
 
     /// 本文で選んだ範囲を 1 つの Chunk に切り出し、再認識の順番に並べる。
     pub(crate) fn extract_chunk(&mut self, base: u64, from: &TextPos, to: &TextPos) -> Outcome {
         if self.recognition.audio.is_none() && self.recording.is_none() {
-            let message = "再認識する音声がありません。";
+            let message = tr!("appTextRecognition.extractChunk");
             return crate::core::reject(RejectCode::FeatureUnavailable, message);
         }
         let mut estimated = false;
         let outcome = self.edit_asking(
             base,
-            "1つのチャンクに切り出し・再認識",
+            tr!("appTextRecognition.extractChunk2"),
             true,
             |doc, ids| {
                 let (document, chosen, guessed) =
@@ -493,8 +725,7 @@ impl Core {
             outcome.1.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "boundaryNotRecognized".into(),
-                message: "音声認識を使えないため、区切りだけを変えました。文字は前のままです。"
-                    .into(),
+                message: tr!("appTextRecognition.editAsking").into(),
             });
             return outcome;
         }
@@ -504,6 +735,7 @@ impl Core {
             .filter_map(|id| document.segments().get(document.index_of(*id)?))
             .map(|segment| Waiting {
                 segment: Arc::clone(segment),
+                chars: None,
                 asked: true,
                 extracted: extracted
                     .then(|| document.chunks().iter())
@@ -526,7 +758,7 @@ impl Core {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
                 return Err(CommandResult::rejected(
                     RejectCode::FeatureUnavailable,
-                    format!("音声認識を使えません: {reason}"),
+                    tr!("appTextRecognition.rerecognizeSelection", reason = reason),
                 ));
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
@@ -534,19 +766,19 @@ impl Core {
         if self.recognition.job.is_some() || self.recording.is_some() || self.saving_trim() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "録音中・認識中は再認識できません。終わってからやり直してください。",
+                tr!("appTextRecognition.rerecognizeSelection2"),
             ));
         }
         let Some(audio) = &self.recognition.audio else {
             return Err(CommandResult::rejected(
                 RejectCode::FeatureUnavailable,
-                "再認識する音声がありません。",
+                tr!("appTextRecognition.extractChunk"),
             ));
         };
         if base != self.revision() {
             return Err(CommandResult::rejected(
                 RejectCode::StaleRevision,
-                "文書が更新されています。最新の状態で操作し直してください。",
+                tr!("appTextRecognition.rerecognizeSelection3"),
             ));
         }
         let invalid =
@@ -562,7 +794,7 @@ impl Core {
         ) else {
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,
-                "再認識する発話がありません。",
+                tr!("appTextRecognition.rerecognizeSelection4"),
             ));
         };
         let mut rest = VecDeque::new();
@@ -597,7 +829,7 @@ impl Core {
             self.recognition.text.selection = None;
             return Err(CommandResult::rejected(
                 RejectCode::NoTargetSegment,
-                "再認識する文字を選んでください。",
+                tr!("appTextRecognition.rerecognizeSelection5"),
             ));
         };
         events.push(self.status_event());
@@ -614,9 +846,13 @@ impl Core {
         {
             return None;
         }
-        let target = match &mut self.recognition.text.selection {
-            Some(selection) => selection.rest.pop_front()?,
-            None => self.next_split_target()?,
+        let target = if let Some(selection) = &mut self.recognition.text.selection {
+            selection.rest.pop_front()?
+        } else if let Some(target) = self.next_split_target() {
+            target
+        } else {
+            let (job, input) = self.start_speaker_check()?;
+            return Some((job, input, vec![self.refresh_view()]));
         };
         let audio = self.recognition.audio.as_ref()?;
         let samples = audio.input_range(target.input.start().0, target.input.end().0);
@@ -632,7 +868,10 @@ impl Core {
     /// 選んだ範囲の続きを始められなかった（認識器が使えなくなった）。元の文字を残して終える。
     pub(crate) fn abandon_selection(&mut self) -> Vec<CoreEvent> {
         match self.recognition.text.selection.take() {
-            Some(_) => self.text_recognition_failed(true, Some("音声認識を使えません".into())),
+            Some(_) => self.text_recognition_failed(
+                true,
+                Some(tr!("appTextRecognition.abandonSelection").into()),
+            ),
             None => Vec::new(),
         }
     }
@@ -646,6 +885,8 @@ impl Core {
                 continue;
             };
             let rate = u64::from(self.document().sample_rate().hertz());
+            let all = 0..segment.len();
+            let chars = waiting.chars.unwrap_or_else(|| all.clone());
             let input = match waiting.extracted {
                 Some(chunk) if self.document().chunk(chunk).is_none() => continue,
                 Some(_) => {
@@ -655,13 +896,25 @@ impl Core {
                     };
                     input
                 }
+                None if chars != all => {
+                    let audio = self.recognition.audio.as_ref();
+                    let Some(input) = sound_of_chars(&segment, &chars)
+                        .and_then(|sound| audio.and_then(|a| a.with_context(sound)))
+                    else {
+                        continue;
+                    };
+                    input
+                }
                 None => sound_of(self.document(), &segment),
             };
-            if waiting.extracted.is_none() && input.len() * 1000 < rate * MIN_MILLISECONDS {
+            if chars == all
+                && waiting.extracted.is_none()
+                && input.len() * 1000 < rate * MIN_MILLISECONDS
+            {
                 continue;
             }
             return Some(Target {
-                chars: 0..segment.len(),
+                chars,
                 segment,
                 input,
                 asked: waiting.asked,
@@ -700,7 +953,7 @@ impl Core {
     /// 1 つの発話の再認識の終了。
     pub(crate) fn finish_text_recognition(&mut self, error: Option<String>) -> Vec<CoreEvent> {
         let Some(running) = self.recognition.text.running.take() else {
-            return Vec::new();
+            return self.finish_speaker_check(error);
         };
         let cancelled = self.recognition.job.take().is_some_and(|j| j.cancelling);
         let selecting = self.recognition.text.selection.is_some();
@@ -708,6 +961,7 @@ impl Core {
             self.recognition.text.selection = None;
             if cancelled && !selecting {
                 self.recognition.text.waiting.push_front(Waiting {
+                    chars: Some(running.target.chars),
                     segment: running.target.segment,
                     asked: running.target.asked,
                     extracted: running.target.extracted,
@@ -721,6 +975,9 @@ impl Core {
             let Some(result) = result else {
                 return vec![self.refresh_view()];
             };
+            if running.target.chars.len() < result.0.len() {
+                self.replace_original(&running.target, &result.1);
+            }
             let mut events = self.commit_text_results(None, std::slice::from_ref(&result));
             let id = Id16(result.1.id().to_string());
             events.extend(self.suggest_for_rerecognized(&running.finals, &running.texts, &[id]));
@@ -735,7 +992,12 @@ impl Core {
         let mut events = vec![self.status_event()];
         let changed = !done.is_empty();
         if changed {
-            events.extend(self.commit_text_results(Some("選択範囲の再認識"), &done));
+            events.extend(
+                self.commit_text_results(
+                    Some(tr!("appTextRecognition.finishTextRecognition")),
+                    &done,
+                ),
+            );
         } else {
             events.push(self.refresh_view());
         }
@@ -743,9 +1005,9 @@ impl Core {
             level: NoticeLevel::Info,
             code: "reRecognitionDone".into(),
             message: if changed {
-                "選んだ範囲を再認識しました。元に戻すと再認識前に戻ります。"
+                tr!("appTextRecognition.finishTextRecognition2")
             } else {
-                "選んだ範囲を再認識しました。文字は変わりませんでした。"
+                tr!("appTextRecognition.finishTextRecognition3")
             }
             .into(),
         });
@@ -757,22 +1019,30 @@ impl Core {
         selecting: bool,
         error: Option<String>,
     ) -> Vec<CoreEvent> {
-        let kept = "元の文字を残しています。";
+        let kept = tr!("appTextRecognition.textRecognitionFailed");
         let (level, code, message) = match error {
             None => (
                 NoticeLevel::Info,
                 "reRecognitionCancelled",
-                format!("再認識を取り消しました。{kept}"),
+                tr!("appTextRecognition.textRecognitionFailed2", kept = kept),
             ),
             Some(message) if selecting => (
                 NoticeLevel::Error,
                 "reRecognitionFailed",
-                format!("再認識が失敗しました: {message}。{kept}"),
+                tr!(
+                    "appTextRecognition.textRecognitionFailed3",
+                    message = message,
+                    kept = kept
+                ),
             ),
             Some(message) => (
                 NoticeLevel::Warning,
                 "splitRecognitionFailed",
-                format!("区切りを変えた発話を認識し直せませんでした: {message}。{kept}"),
+                tr!(
+                    "appTextRecognition.textRecognitionFailed4",
+                    message = message,
+                    kept = kept
+                ),
             ),
         };
         vec![
@@ -835,8 +1105,29 @@ impl Core {
         if chars.is_empty() {
             return None;
         }
-        let next = with_result(&now, &target.chars, chars)?;
+        // 結果から抜けた文字は、元の文字を残す。
+        let around = self.words_beside(&now, &target.chars);
+        let new = chars.iter().map(|c| (0, c.clone())).collect();
+        let heard = keep_unheard(&now.chars()[target.chars.clone()], new, &around);
+        let chars: Vec<TranscriptChar> = heard.into_iter().map(|h| h.char).collect();
+        let next = with_result(&now, &target.chars, &chars)?;
         (next.text() != now.text()).then(|| (now, Arc::new(next)))
+    }
+
+    /// 発話 `segment` の差し替えない文字と、隣の発話の文字。
+    fn words_beside<'a>(&'a self, segment: &'a Segment, range: &Range<usize>) -> Vec<&'a str> {
+        let segments = self.document().segments();
+        let beside = self.document().index_of(segment.id()).map(|i| {
+            let before = i.checked_sub(1).map(|i| &segments[i]);
+            before.into_iter().chain(segments.get(i + 1))
+        });
+        let beside = beside.into_iter().flatten().flat_map(|s| s.chars());
+        let own = segment.chars();
+        let own = own[..range.start].iter().chain(&own[range.end..]);
+        own.chain(beside)
+            .map(|c| c.text.as_str())
+            .filter(|text| text.chars().any(char::is_alphanumeric))
+            .collect()
     }
 
     /// 差し替えた発話を文書へ反映する。`label` が無ければ、発話を作った操作（改段落）の Undo に含める。
@@ -854,7 +1145,7 @@ impl Core {
                 Some(label) => core.record(label, change),
                 // 利用者の操作ではないので、やり直しを消さない。
                 None if !amended && !change.is_empty() => {
-                    let label = "分けた発話の再認識";
+                    let label = tr!("appTextRecognition.commitTextResults");
                     core.history
                         .record_result(label, change, Vec::new(), results);
                 }
@@ -862,11 +1153,7 @@ impl Core {
             }
             core.commit(document)
         });
-        let replaced = &mut self.recognition.text.replaced;
-        replaced.extend(results.iter().cloned());
-        while replaced.len() > KEPT_REPLACED {
-            replaced.pop_front();
-        }
+        self.remember_replaced(results.iter().cloned());
         events.push(CoreEvent::FinalCommitted {
             doc_revision: self.revision(),
             segment_ids: results
@@ -877,8 +1164,16 @@ impl Core {
         events
     }
 
+    pub(crate) fn remember_replaced(&mut self, results: impl IntoIterator<Item = Replaced>) {
+        let replaced = &mut self.recognition.text.replaced;
+        replaced.extend(results);
+        while replaced.len() > KEPT_REPLACED {
+            replaced.pop_front();
+        }
+    }
+
     /// 発話（同じ `Arc`）を差し替えた文書。1 つでも変わっていれば `None`。
-    fn with_replaced(&self, results: &[Replaced]) -> Option<TranscriptDocument> {
+    pub(crate) fn with_replaced(&self, results: &[Replaced]) -> Option<TranscriptDocument> {
         let document = self.document();
         let mut segments = document.segments().to_vec();
         for (old, new) in results {

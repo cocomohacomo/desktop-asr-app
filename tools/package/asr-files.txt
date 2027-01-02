@@ -13,7 +13,7 @@
 !models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt
 !models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx
 # 分割した話者埋め込み。無ければ全体のモデル
-!models/campplus_split|models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+!models/campplus_split|models/campplus_ja_k2.onnx
 # 正文化（かな漢字表は git に無く、release.yml の fetch_text_assets が作る）
 !models/seibunka
 =models/seibunka/kana_kanji.tsv

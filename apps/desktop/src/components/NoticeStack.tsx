@@ -14,6 +14,7 @@ import {
 } from "../app/noticeQueue.ts";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import styles from "./NoticeStack.module.css";
+import { tr } from "../i18n.ts";
 
 export interface NoticeHandlers {
   onDismiss: (id: number) => void;
@@ -53,22 +54,22 @@ function NoticeCard({
         .filter(Boolean)
         .join(" ")}
       role={notice.level === "error" ? "alert" : "status"}
-      title={`内部コード: ${notice.code}`}
+      title={tr("noticeStack.noticeCardTitle", { code: notice.code })}
     >
       <div className={styles.body}>
         <span className={styles.title}>{title}</span>
         {showMessage && <span className={styles.message}>{notice.message}</span>}
         {guide && (
           <dl className={styles.guide}>
-            <dt>影響</dt>
+            <dt>{tr("noticeStack.noticeCardText")}</dt>
             <dd>{guide.impact}</dd>
             {guide.preserved && (
               <>
-                <dt>データ</dt>
+                <dt>{tr("noticeStack.noticeCardText2")}</dt>
                 <dd>{guide.preserved}</dd>
               </>
             )}
-            <dt>次の操作</dt>
+            <dt>{tr("noticeStack.noticeCardText3")}</dt>
             <dd>{guide.next}</dd>
           </dl>
         )}
@@ -85,11 +86,11 @@ function NoticeCard({
         )}
         {notice.code === "termSuggested" && notice.term && onAcceptTerm && (
           <button type="button" className={styles.dismiss} onClick={() => onAcceptTerm(notice)}>
-            辞書に追加
+            {tr("noticeStack.noticeCardText4")}
           </button>
         )}
         <button type="button" className={styles.dismiss} onClick={() => onDismiss(notice.id)}>
-          閉じる
+          {tr("common.close")}
         </button>
       </div>
     </div>
@@ -196,23 +197,23 @@ export function NoticeBadge({
         type="button"
         className={[styles.badge, failed ? styles.badgeError : ""].join(" ")}
         aria-expanded={open}
-        title="確認が必要な知らせを開く"
+        title={tr("noticeStack.buttonTitle")}
         onClick={() => setOpen((v) => !v)}
       >
         <Bell size={14} aria-hidden />
-        知らせ <span className={styles.count}>{count}</span>
+        {tr("noticeStack.noticeBadgeText")}<span className={styles.count}>{count}</span>
       </button>
       {open && (
-        <div className={styles.panel} role="dialog" aria-label="確認が必要な知らせ">
+        <div className={styles.panel} role="dialog" aria-label={tr("noticeStack.noticeBadgeLabel")}>
           <div className={styles.panelHead}>
-            <span className={styles.title}>確認が必要な知らせ</span>
+            <span className={styles.title}>{tr("noticeStack.noticeBadgeLabel")}</span>
             {count > 1 && (
               <button
                 type="button"
                 className={styles.dismiss}
                 onClick={() => items.forEach((n) => handlers.onDismiss(n.id))}
               >
-                すべて閉じる
+                {tr("noticeStack.noticeBadgeText2")}
               </button>
             )}
           </div>

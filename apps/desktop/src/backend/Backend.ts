@@ -14,6 +14,7 @@ export type PathKind =
   | "openProject"
   | "importAudio"
   | "importVideo"
+  | "importMedia"
   | "relocateAudio"
   | "batchAudio"
   | "batchOutput"
@@ -62,6 +63,20 @@ export interface TaskbarStatus {
   progress: "none" | "normal" | "indeterminate" | "paused" | "recording";
   /** 0〜100（`normal`・`paused` のとき）。 */
   value?: number;
+}
+
+/** 画面が描くタイトルバーから行う、主のウィンドウの操作。 */
+export interface WindowFrame {
+  system: "windows" | "linux";
+  /** 押している間、ウィンドウを動かす。 */
+  drag(): void;
+  minimize(): void;
+  /** 最大化と元の大きさを切り替える。 */
+  toggleMaximize(): void;
+  /** OS の × と同じ（確認は `onCloseRequested` が受ける）。 */
+  close(): void;
+  /** 最大化しているかを、今の分から知らせる。 */
+  onMaximized(handler: (maximized: boolean) => void): Unsubscribe;
 }
 
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
@@ -127,6 +142,8 @@ export interface Backend {
   keepRecorderWindow?(recording: boolean): Promise<void>;
   /** ミニウィンドウを動かし始める（ミニウィンドウから、押している間）。 */
   dragRecorderWindow?(): Promise<void>;
+  /** 主のウィンドウのタイトルバーを画面が描くときの操作。OS の枠があるなら無い。 */
+  windowFrame?: WindowFrame;
   /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
   setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
   /**
@@ -136,6 +153,14 @@ export interface Backend {
   onCloseRequested?(handler: () => void): Unsubscribe;
   /** 確認のうえで主のウィンドウを閉じる（アプリが終わる）。 */
   confirmClose?(): Promise<void>;
+  /**
+   * 録音の予約の時計（1 つだけ。前の時刻とは置き換わる）。`null` でやめる。待つ間は PC を自動で眠らせない。
+   * 時刻になったら `onAlarm` で知らせる。無ければ予約を出さない。
+   */
+  setAlarm?(at: number | null): Promise<void>;
+  onAlarm?(handler: () => void): Unsubscribe;
+  /** 書類のフォルダー。 */
+  documentsDir?(): Promise<string>;
   /** OS の通知（トースト）を出す。 */
   notify?(title: string, body: string): Promise<void>;
   /**

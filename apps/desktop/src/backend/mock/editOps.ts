@@ -89,7 +89,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "PendingEdit",
-      message: "複数の発話への編集は 1 つの範囲操作で送ってください。",
+      message: "複数のセグメントへの編集は 1 つの範囲操作で送ってください。",
     };
   }
   const from = document.segments.findIndex(
@@ -102,7 +102,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "NoTargetSegment",
-      message: "対象の発話がありません。",
+      message: "対象のセグメントがありません。",
     };
   }
   const targets = document.segments
@@ -290,7 +290,7 @@ function newSegmentId(mutators: EditMutators): string {
   return next;
 }
 
-function withSpeaker(segment: SegmentView, speakerId: string | null): SegmentView {
+export function withSpeaker(segment: SegmentView, speakerId: string | null): SegmentView {
   const to = graphemes(segment.text).length;
   return { ...segment, speakerSpans: [{ from: 0, to, speakerId }] };
 }
@@ -347,6 +347,91 @@ function commitSegments(
   ]);
 }
 
+/** `range` の外の発話。掛かる発話は、外に残る文字だけにする（文字は等間隔とみなす）。 */
+function outsideOf(document: DocumentView, range: { start: number; end: number }, mutators: EditMutators) {
+  return document.segments
+    .flatMap((s): SegmentView[] => {
+      if (s.end <= range.start || range.end <= s.start) return [s];
+      const letters = graphemes(s.text);
+      const offsetAt = (at: number) => {
+        const share = (at - s.start) / (s.end - s.start);
+        return Math.round(Math.min(1, Math.max(0, share)) * letters.length);
+      };
+      const part = (id: string, from: number, to: number, start: number, end: number): SegmentView[] =>
+        to > from && end > start
+          ? [
+              {
+                ...s,
+                id,
+                start,
+                end,
+                text: letters.slice(from, to).join(""),
+                speakerSpans: [{ from: 0, to: to - from, speakerId: s.speakerSpans[0]?.speakerId ?? null }],
+                suggestions: [],
+              },
+            ]
+          : [];
+      const left = part(s.id, 0, offsetAt(range.start), s.start, range.start);
+      const id = left.length > 0 ? newSegmentId(mutators) : s.id;
+      return [...left, ...part(id, offsetAt(range.end), letters.length, range.end, s.end)];
+    })
+    .toSorted((a, b) => a.start - b.start);
+}
+
+/** `range` を空け（`text` があれば 1 つのチャンクにして入れ）、発話の残らない切れ端のチャンクを外す（コアと同じ）。 */
+function commitCut(
+  mutators: EditMutators,
+  range: { start: number; end: number },
+  outside: readonly SegmentView[],
+  text: string | null,
+  label: string,
+) {
+  const { start, end } = range;
+  const chunkId = newSegmentId(mutators);
+  const kept = mutators
+    .getDocument()
+    .chunks.flatMap((c): ChunkView[] => {
+      if (c.end <= start || end <= c.start) return [c];
+      const left = { ...c, end: start };
+      const right = { ...c, start: end };
+      const both = left.end > left.start && right.end > right.start;
+      return [left, both ? { ...right, id: newSegmentId(mutators) } : right].filter(
+        (side) => side.end > side.start && outside.some((s) => s.start < side.end && side.start < s.end),
+      );
+    });
+  const chunks = (
+    text === null
+      ? kept
+      : [
+          ...kept,
+          { id: chunkId, start, end, state: "recognized", representativeSpeaker: { kind: "unknown" } } as ChunkView,
+        ]
+  ).toSorted((a, b) => a.start - b.start);
+  const segments = outside.map((s) => withChunkIds(s, chunks));
+  if (text !== null) {
+    const at = segments.findIndex((s) => s.start >= end);
+    segments.splice(at < 0 ? segments.length : at, 0, {
+      id: newSegmentId(mutators),
+      chunkIds: [chunkId],
+      text,
+      start,
+      end,
+      speakerSpans: [{ from: 0, to: graphemes(text).length, speakerId: null }],
+      timePrecision: "segment",
+      language: null,
+      suggestions: [],
+      locked: false,
+      editProtected: true,
+    });
+  }
+  commitSegments(mutators, label, segments, chunks);
+}
+
+/** 認識の終わった範囲を、`text` の 1 つのチャンクに差し替える。 */
+export function commitRecut(mutators: EditMutators, range: { start: number; end: number }, text: string) {
+  commitCut(mutators, range, outsideOf(mutators.getDocument(), range, mutators), text, "範囲を切り出して再認識");
+}
+
 export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
@@ -371,7 +456,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (segment.locked) {
@@ -398,7 +483,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "SplitAtEdge",
-          message: "発話の端では分割できません。",
+          message: "セグメントの端では分割できません。",
         };
       }
       const split = splitAt(document, segment, offset, mutators);
@@ -422,10 +507,41 @@ export function handleEditCommand(
     );
     commitSegments(
       mutators,
-      breaks ? "改段落" : "発話分割",
+      breaks ? "改段落" : "セグメント分割",
       chunks === document.chunks ? segments : segments.map((s) => withChunkIds(s, chunks)),
       chunks,
     );
+    return { status: "accepted" };
+  }
+
+  if (command.type === "CreateChunk" && command.text !== null) {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const [start, end, text] = [command.from, command.to, command.text.trim()];
+    const within = (s: { start: number; end: number }) => s.start < end && start < s.end;
+    if (!text || end <= start || document.segments.some(within)) {
+      return {
+        status: "rejected",
+        code: "NoValidTime",
+        message: "文字のある所には、新しいチャンクを作れません。",
+      };
+    }
+    commitCut(mutators, { start, end }, document.segments, text, "新しいチャンクを作る");
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ClearRange") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const range = { start: command.from, end: command.to };
+    const segments = outsideOf(document, range, mutators);
+    const lengthOf = (all: readonly SegmentView[]) => all.reduce((n, s) => n + graphemes(s.text).length, 0);
+    if (lengthOf(segments) === lengthOf(document.segments)) {
+      return { status: "rejected", code: "NoValidTime", message: "選んだ範囲に文字がありません。" };
+    }
+    commitCut(mutators, range, segments, null, "範囲の文字を消す");
     return { status: "accepted" };
   }
 
@@ -503,7 +619,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "InvariantViolation",
-        message: "結合には 2 件以上の発話が必要です。",
+        message: "結合には 2 件以上のセグメントが必要です。",
       };
     }
     const indices = command.segmentIds.map((sid) =>
@@ -513,7 +629,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     const ordered = [...indices].sort((a, b) => a - b);
@@ -522,7 +638,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "MergeNotAdjacent",
-          message: "隣り合う発話だけ結合できます。",
+          message: "隣り合うセグメントだけ結合できます。",
         };
       }
     }
@@ -570,7 +686,7 @@ export function handleEditCommand(
     );
     const insertAt = ordered[0]!;
     segments.splice(insertAt, 0, merged);
-    mutators.pushHistory("発話結合");
+    mutators.pushHistory("セグメント結合");
     mutators.setDocument({
       ...document,
       segments,
@@ -613,14 +729,14 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "SegmentsNotAdjacent",
-        message: "同じチャンクで続く発話のあいだではないため、境界を動かせません。",
+        message: "同じチャンクで続くセグメントのあいだではないため、境界を動かせません。",
       };
     }
     if (command.to <= boundary.min || command.to >= boundary.max) {
       return {
         status: "rejected",
         code: "NoValidTime",
-        message: "境界は前の発話の始まりと後の発話の終わりの間に置いてください。",
+        message: "境界は前のセグメントの始まりと後のセグメントの終わりの間に置いてください。",
       };
     }
     const index = document.segments.findIndex((s) => s.id === command.segmentId);
@@ -633,7 +749,7 @@ export function handleEditCommand(
     const segments = [...document.segments];
     segments.splice(index, 2, ...moved);
     const baseRevision = document.docRevision;
-    mutators.pushHistory("発話境界の移動");
+    mutators.pushHistory("セグメント境界の移動");
     mutators.setDocument({ ...document, segments, docRevision: baseRevision + 1 });
     mutators.markDirty();
     mutators.emitAll([
@@ -741,7 +857,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     const missing = segmentIds.filter(
@@ -751,7 +867,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (
@@ -808,7 +924,7 @@ export function handleEditCommand(
     const bySegment = new Map<string, typeof command.ops>();
     for (const op of command.ops) {
       if (op.kind === "insert" || op.kind === "paragraphs" || op.range.start.segmentId !== op.range.end.segmentId) {
-        return { status: "rejected", code: "InvariantViolation", message: "置換は発話の中の範囲で指定してください。" };
+        return { status: "rejected", code: "InvariantViolation", message: "置換はセグメントの中の範囲で指定してください。" };
       }
       const list = bySegment.get(op.range.start.segmentId) ?? [];
       list.push(op);
@@ -844,7 +960,7 @@ export function handleEditCommand(
     }
     if (bySegment.size === 0) return { status: "accepted" };
     if ([...bySegment.keys()].some((sid) => !document.segments.some((s) => s.id === sid))) {
-      return { status: "rejected", code: "NoTargetSegment", message: "対象の発話がありません。" };
+      return { status: "rejected", code: "NoTargetSegment", message: "対象のセグメントがありません。" };
     }
     mutators.pushHistory("置換");
     mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
@@ -864,7 +980,7 @@ export function handleEditCommand(
     const ids =
       command.type === "SetSegmentsReviewed" ? command.segmentIds : [command.segmentId];
     if (ids.some((sid) => !document.segments.some((s) => s.id === sid))) {
-      return { status: "rejected", code: "InvariantViolation", message: "発話がありません。" };
+      return { status: "rejected", code: "InvariantViolation", message: "セグメントがありません。" };
     }
     if (document.segments.some((s) => ids.includes(s.id) && s.locked)) {
       return { status: "rejected", code: "Locked", message: "再認識中のため操作できません。" };
@@ -897,8 +1013,8 @@ export function handleEditCommand(
       command.type === "SetSegmentNote"
         ? "見出し・メモ"
         : command.reviewed
-          ? "確認済みにする"
-          : "確認済みを外す",
+          ? "校正済みにする"
+          : "校正済みを外す",
     );
     mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
     mutators.markDirty();

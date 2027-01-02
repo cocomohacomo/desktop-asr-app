@@ -263,3 +263,47 @@
   flex: none;
   gap: var(--space-2);
 }
+
+/* 狭い窓: 場所の一覧を上に並べ、一覧は名前と更新日時だけにする。 */
+@media (max-width: 600px) {
+  .window {
+    gap: var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .body {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    height: min(440px, calc(100vh - 230px));
+  }
+
+  .places {
+    flex-flow: row wrap;
+    padding: var(--space-1);
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .place {
+    padding: 3px 6px;
+    font-size: var(--type-meta-size);
+  }
+
+  .place svg {
+    display: none;
+  }
+
+  .crumbList {
+    flex-wrap: wrap;
+  }
+
+  .listHead,
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .listHead .num,
+  .row .num {
+    display: none;
+  }
+}

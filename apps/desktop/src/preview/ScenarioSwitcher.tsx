@@ -14,6 +14,7 @@ const LABELS: Record<(typeof SCENARIO_NAMES)[number], string> = {
   leftovers: "前回の残り",
   batch: "バッチ処理",
   rerecognition: "再認識中",
+  gaps: "文字の無い所",
   recoveries: "復旧の一覧",
   readOnly: "読み取り専用",
 };

@@ -3,6 +3,7 @@
 //! 確認中は選んだデバイスを開いてレベルだけを測る（音声は保存せず、認識へも渡さない）。
 //! 録音を始めるとき、デバイスを変えるとき、終了のときに止める。
 
+use messages::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -61,7 +62,7 @@ impl Actor {
     /// 選んだデバイス・チャンネルで音源を開く（録音・レベルの確認で共通）。
     pub(super) fn open_input(&mut self) -> Result<Box<dyn Source>, String> {
         let Some(microphone) = self.services.microphone.clone() else {
-            return Err("録音機能がありません。".into());
+            return Err(tr!("appActorLevelTest.openInput").into());
         };
         self.refresh_meeting();
         let source = microphone.open_device(self.core.input_device())?;
@@ -79,10 +80,7 @@ impl Actor {
         }
         if self.recorder.is_some() {
             return (
-                CommandResult::rejected(
-                    RejectCode::Locked,
-                    "録音中は入力レベルの確認を始められません（録音中のレベルは状態バーに出ます）。",
-                ),
+                CommandResult::rejected(RejectCode::Locked, tr!("appActorLevelTest.setLevelTest")),
                 Vec::new(),
             );
         }
@@ -123,7 +121,7 @@ impl Actor {
                     vec![self.core.set_input_level_test(true, &list)],
                 )
             }
-            Err(e) => unavailable(&format!("入力レベルの確認を始められません: {e}")),
+            Err(e) => unavailable(&tr!("appActorLevelTest.setLevelTest2", e = e)),
         }
     }
 
@@ -170,7 +168,7 @@ impl Actor {
             events.push(CoreEvent::Notice {
                 level: contract::NoticeLevel::Warning,
                 code: "inputLevelTestStopped".into(),
-                message: format!("入力レベルの確認を止めました: {reason}"),
+                message: tr!("appActorLevelTest.levelTestEnded", reason = reason),
             });
         }
         events

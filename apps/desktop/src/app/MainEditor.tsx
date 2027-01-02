@@ -5,14 +5,21 @@ import type {
   LeftoverView,
   RecordingState,
   RecoveryView,
+  RecognitionLock,
 } from "@desktop-asr/contract";
+import { Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
-import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
+import { ActivityControls, hasActivity } from "../components/ActivityControls.tsx";
+import { commandIcon } from "../components/menuCommandIcons.ts";
+import type { MenuCommands } from "../components/menuCommands.ts";
+import { ProjectName } from "../components/ProjectName.tsx";
+import { QuickMenu, keyOf, type HeaderSaveState } from "../components/QuickMenu.tsx";
+import { activeSource } from "../components/RecordingSourcePicker.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
 import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
 import { BODY_SIZE_MAX, BODY_SIZE_MIN, getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
-import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
+import { AsrSettingsPane, openDisplaySection } from "../components/AsrSettingsPane.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
 import type { SettingsPathKind } from "./pathKinds.ts";
 import { nextRecordingNote } from "./recordingStatus.ts";
@@ -25,20 +32,22 @@ import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
-import { LeaderLines } from "../components/LeaderLines.tsx";
+import { LeaderLines, type LeaderLinesApi } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
+import type { TimelineSelection } from "../components/TimelineEdit.tsx";
+import { StopRecordingDialog } from "../components/StopRecordingDialog.tsx";
 import { TrimBar } from "../components/TrimBar.tsx";
 import { FindBar } from "../components/FindBar.tsx";
 import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
 import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
-import { EditorHeaderControls } from "../components/EditorHeaderControls.tsx";
-import { SpeakerManager } from "../components/SpeakerManager.tsx";
+import { PlayerBar } from "../components/PlayerBar.tsx";
+import { SideMenu } from "../components/SideMenu.tsx";
+import { useSidePanel } from "./useSidePanel.ts";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
 import { buildParagraphs } from "./paragraphs.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
-import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
-import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
+import { resolvedScheme, toggleThemeMode } from "./appearance.ts";
 import { Transcript, type TranscriptApi } from "../components/Transcript.tsx";
 import type { HistoryDirection, SelectionRecognition } from "./bodyEditing.ts";
 import { loadTimelineZoom } from "./timelineView.ts";
@@ -63,12 +72,18 @@ import {
   type AppAction,
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
+import type { EditMode } from "./timelineEdit.ts";
 import { hasLoopPoints } from "./playbackMode.ts";
+import { carriedSegment, useReplacements } from "./carriedCaret.ts";
+import { useSelectionLoop } from "./useSelectionLoop.ts";
+import { metadataRows, recordedClock } from "./projectMetadata.ts";
 import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
+import type { VoiceprintRequest } from "./voiceprintSource.ts";
 import { exportCommands, type AskExportPath } from "./exportCommands.ts";
+import { editorStateLabel } from "./editorState.ts";
 import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
 import { SaveBannerView, useSaveBanner } from "./SaveBanner.tsx";
 import { useFindReplace } from "./useFindReplace.ts";
@@ -80,6 +95,8 @@ import { useSpeakerCommands } from "./useSpeakerCommands.ts";
 import { trimCommands } from "./trimCommands.ts";
 import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
+import { useChunkEdgeKeys } from "./useChunkEdgeKeys.ts";
+import { tr } from "../i18n.ts";
 
 export interface MainEditorProps {
   /** 確認が必要な知らせの件数（ステータスバーに出す）。 */
@@ -99,8 +116,16 @@ export interface MainEditorProps {
   recoveries: RecoveryView[];
   /** 増えるたびに設定のパネルを開く（知らせの「認識設定を開く」, C1）。 */
   asrSettingsRequest?: number;
+  /** 増えるたびに文書情報を出す（空のプロジェクトを作った）。 */
+  projectInfoRequest?: number;
   /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
   onStartRecording?: () => void;
+  /** 録音を予約する（使えないときは渡さない）。 */
+  onReserve?: () => void;
+  /** 予約している録音の表示。 */
+  reservationChip?: ReactNode;
+  /** 動画・音声ファイルを選び、新しい文書を作る確認へ進む。 */
+  onImportMedia: () => void;
   /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
   /** どの画面でも効く操作（開く・新規作成・ほかの画面への移動など）。 */
@@ -113,17 +138,25 @@ export interface MainEditorProps {
 const PENDING_EDIT: CommandResult = {
   status: "rejected",
   code: "PendingEdit",
-  message: "入力を文書に入れられませんでした",
+  message: tr("mainEditor.pendingEditMessage"),
 };
 const TRIM_KEPT: CommandResult = {
   status: "rejected",
   code: "UnsavedChanges",
-  message: "切り取った音声を保存していません",
+  message: tr("mainEditor.unsavedChangesMessage"),
 };
+/** 録音するもの（カードの説明）。 */
+const SOURCE_TEXT = {
+  meeting: tr("mainEditor.sourceTextMeeting"),
+  mic: tr("mainEditor.sourceTextMic"),
+  loopback: tr("mainEditor.sourceTextLoopback"),
+} as const;
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
+const NO_LOCKS: RecognitionLock[] = [];
+
 /**
- * APP-01〜07 Main Editor（v3.0: ヘッダー・縦タイムライン・引出線・段落の本文・ステータスバー）。
+ * APP-01〜07 Main Editor（v5.1: クイックメニュー（タイトルバーを兼ねる）・縦タイムライン・引出線・段落の本文・再生ツールバー・サイドメニュー・ステータスバー）。
  */
 export function MainEditor({
   backend,
@@ -138,7 +171,11 @@ export function MainEditor({
   leftovers,
   recoveries,
   asrSettingsRequest = 0,
+  projectInfoRequest = 0,
   onStartRecording,
+  onImportMedia,
+  onReserve,
+  reservationChip = null,
   commitDraftsRef,
   noticeBadge,
   onAppCommand,
@@ -147,15 +184,22 @@ export function MainEditor({
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
   const caretTime = useCaretTime(backend, session.document);
-  // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
+  // 認識設定と情報は設定のパネルにまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 次に開く設定を、詳細設定から始める（知らせ・メニューの並びから開いたとき）。 */
+  const [settingsDetail, setSettingsDetail] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
   useEffect(() => {
-    if (asrSettingsRequest) setSettingsOpen(true);
+    if (!asrSettingsRequest) return;
+    setSettingsDetail(true);
+    setSettingsOpen(true);
   }, [asrSettingsRequest]);
   const runNoticeAction = (action: NoticeAction) => {
     if (action === "saveAs") onSaveAs();
-    else if (action === "openAsrSettings") setSettingsOpen(true);
+    else if (action === "openAsrSettings") {
+      setSettingsDetail(true);
+      setSettingsOpen(true);
+    }
     else onOpenLibraries("settings");
   };
   /** 本文で選んだ発話（段落頭の名前で選ぶ。操作は段階 7 でショートカットへ）。 */
@@ -168,6 +212,26 @@ export function MainEditor({
   );
   const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
   const timelineApi = useRef<TimelineApi | null>(null);
+  /** 編集する対象（本文の文字か、タイムラインの区間）。 */
+  const [editMode, setEditMode] = useState<EditMode>("segment");
+  const editModeRef = useRef(editMode);
+  const changeEditMode = (next: EditMode) => {
+    if (editModeRef.current === next) return;
+    if (next === "timeline") leaveText();
+    else setSelectedSegments(new Set());
+    editModeRef.current = next;
+    setEditMode(next);
+  };
+  const changeMode = useRef(changeEditMode);
+  changeMode.current = changeEditMode;
+  // 本文を押した・本文へ移る操作をしたら、セグメント編集に戻す。
+  useEffect(() => {
+    const onFocus = (event: FocusEvent) => {
+      if ((event.target as Element).closest?.("[data-transcript-body]")) changeMode.current("segment");
+    };
+    window.document.addEventListener("focusin", onFocus);
+    return () => window.document.removeEventListener("focusin", onFocus);
+  }, []);
   /** キャレット位置のコマンドメニュー（Ctrl+Space）。 */
   const [caretMenu, setCaretMenu] = useState<{
     x: number;
@@ -175,17 +239,14 @@ export function MainEditor({
     segmentIds: string[];
     /** 文字を選んで開いた。 */
     ranged: boolean;
-    pointer: boolean;
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<BodySelection | null>(null);
-  const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
   /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
+  const [renameRequest, setRenameRequest] = useState(0);
+  const [confirmStop, setConfirmStop] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
-  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
-    segmentId: string;
-    displayName: string;
-  } | null>(null);
+  const [pendingVoiceprint, setPendingVoiceprint] = useState<VoiceprintRequest | null>(null);
   /** 名前欄を開く依頼（F2）。 */
   const [nameEditRequest, setNameEditRequest] = useState<{
     segmentId: string;
@@ -193,13 +254,37 @@ export function MainEditor({
   } | null>(null);
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
-  /** 変更履歴のダイアログ（segmentId が null なら全体）。 */
-  const [historyFor, setHistoryFor] = useState<{ segmentId: string | null } | null>(null);
+  const panel = useSidePanel();
+  const { showBeside, release } = panel;
+  const showInfo = useRef(showBeside);
+  showInfo.current = showBeside;
+  useEffect(() => {
+    if (projectInfoRequest) showInfo.current("projectInfo");
+  }, [projectInfoRequest]);
+  // 録音・読み込みが始まって空でなくなったら、横に並べた文書情報をしまう。
+  const releaseInfo = useRef(release);
+  releaseInfo.current = release;
+  const blank = !session.document?.audio && (session.document?.segments.length ?? 0) === 0;
+  useEffect(() => {
+    if (!blank) releaseInfo.current();
+  }, [blank]);
+  /** 文書情報を開き、録音開始時刻の欄へ移る。 */
+  const askStartTime = () => {
+    panel.show("projectInfo");
+    window.setTimeout(() =>
+      window.document.querySelector<HTMLInputElement>("[data-recorded-at]")?.focus(),
+    );
+  };
+  /** 発話の変更履歴のダイアログ（全体はサイドメニュー）。 */
+  const [historyFor, setHistoryFor] = useState<{ segmentId: string } | null>(null);
   const openHistory = (segmentId: string | null) => {
+    if (segmentId === null) return panel.show("history");
+    leaveText();
     setHistoryFor({ segmentId });
     void session.run({ type: "GetChangeHistory", segmentId });
   };
   const uiPrefs = useUiPrefs();
+  const nameInQuickMenu = Object.values(uiPrefs.quick).some((ids) => ids.includes("documentName"));
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
   useEffect(() => {
@@ -208,6 +293,7 @@ export function MainEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey]);
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const leaderApi = useRef<LeaderLinesApi>(null);
   /** 本文のその発話へ移る（同じ発話へ続けて移るときも scrollIntoView させる）。 */
   const jumpToSegment = (segmentId: string) => {
     setFocusSegmentId(null);
@@ -220,9 +306,15 @@ export function MainEditor({
   };
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+  // 発話が差し替わったら（再認識・結合・分割）、操作の対象も同じ所の発話にする。
+  const replacements = useReplacements(session.document?.segments);
+  useEffect(() => {
+    const now = session.document?.segments;
+    if (!now || activeSegmentId === null || now.some((s) => s.id === activeSegmentId)) return;
+    setActiveSegmentId(carriedSegment(replacements.current, activeSegmentId, now));
+  }, [session.document?.segments, activeSegmentId, replacements]);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [infoOpen, setInfoOpen] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [lineHeight, setLineHeight] = useState(loadLineHeight);
   useDisplayImported(() => {
@@ -247,7 +339,19 @@ export function MainEditor({
   const [editingDraft, setEditingDraft] = useState(false);
   /** 本文の選択・履歴の操作（Transcript が渡す）。 */
   const textApi = useRef<TranscriptApi | null>(null);
-  const runHistory = (direction: HistoryDirection) => textApi.current?.history(direction);
+  const runHistory = (direction: HistoryDirection) => {
+    // タイムライン編集では、本文へカーソルを移さない。
+    if (editModeRef.current === "timeline") {
+      // 頼んだばかりの文字起こしがあれば、先にそれを取り消す。
+      const back = direction === "undo" ? timelineApi.current?.takeBack() : null;
+      if (back === "running") {
+        const jobId = session.recognitionLocks.at(-1)?.jobId;
+        if (jobId) void session.run({ type: "CancelJob", jobId });
+      }
+      if (back) return;
+      void session.run({ type: direction === "undo" ? "Undo" : "Redo" });
+    } else textApi.current?.history(direction);
+  };
   /** 打っている途中の文字を文書へ入れる。断られたら false。 */
   const commitDrafts = async () => (await commitDraftsRef.current?.()) ?? true;
   /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
@@ -281,6 +385,10 @@ export function MainEditor({
   const waitingDevice =
     session.status?.recording.autoResume === "waitingForDevice";
   const recording = recordingState === "recording" || paused;
+  // 確認している間に録音が終わったら閉じる（次の録音で出したままにしない）。
+  useEffect(() => {
+    if (!recording) setConfirmStop(false);
+  }, [recording]);
   const hasContent = (session.document?.segments.length ?? 0) > 0;
   const saving = session.status?.save.state === "saving";
   // 停止・取り消しの途中も、終わるまでは次の認識・録音を始められない。
@@ -290,9 +398,22 @@ export function MainEditor({
   const engineUnavailable = session.status?.engines.live === "error";
   const engineUnavailableReason =
     session.status?.issues.find((i) => i.code === "asrUnavailable")?.message ??
-    "認識エンジンが使えません";
+    tr("mainEditor.engineUnavailableReason");
   const readOnly = Boolean(session.project?.readOnly);
-  const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
+  const startClock = recordedClock(session.project?.metadata?.recordedAt);
+  /** タイムラインの目盛りを、録音時間と録音時刻とで切り替える。 */
+  const toggleTimelineClock = () => {
+    const next = !getUiPrefs().timelineClock;
+    updateUiPrefs({ timelineClock: next });
+    if (!next || startClock !== null || !session.document) return;
+    if (readOnly) {
+      session.notify(tr("mainEditor.toggleTimelineClockNotify"));
+      return;
+    }
+    session.notify(tr("mainEditor.toggleTimelineClockNotify2"), "warning");
+    askStartTime();
+  };
+  const projectName = session.project?.name ?? tr("common.untitled");
   const hasAudio = Boolean(session.document?.audio);
 
   // ウィンドウのショートカット（v3.0 §5）。処理は描画ごとに最新へ差し替える（commandsRef）。
@@ -304,18 +425,32 @@ export function MainEditor({
   }, []);
 
   const recognitionDisabledReason = readOnly
-    ? (session.project?.readOnly ?? "読み取り専用です")
+    ? (session.project?.readOnly ?? tr("common.isReadOnly"))
     : engineUnavailable
       ? engineUnavailableReason
       : asrRunning
-        ? "認識中です"
+        ? tr("mainEditor.recognitionDisabledReason")
         : recording
-          ? "録音中です"
+          ? tr("mainEditor.recognitionDisabledReason2")
           : saving
-            ? "保存中です"
+            ? tr("mainEditor.recognitionDisabledReason3")
             : !hasAudio
-              ? "音声がありません（先に取り込むか録音してください）"
+              ? tr("mainEditor.recognitionDisabledReason4")
               : undefined;
+
+  // 再生バーの中に出す、録音・文字起こしの操作。
+  const activity = {
+    recording,
+    asr: session.status?.asr,
+    start:
+      recognitionDisabledReason !== undefined
+        ? null
+        : session.status?.asr.resumable
+          ? ("resume" as const)
+          : hasContent
+            ? null
+            : ("new" as const),
+  };
 
   const saveStateView: HeaderSaveState =
     session.status?.save.state === "saving"
@@ -327,8 +462,10 @@ export function MainEditor({
           : "saved";
   const segments = session.document?.segments ?? [];
   // ---- ショートカットの対象と操作（段階 7）----
-  /** 対象の発話: 本文の範囲選択 → 段落名で選んだ発話 → キャレットの発話。 */
+  /** 対象の発話: タイムライン編集で選んだチャンク → 本文の範囲選択 → 段落名で選んだ発話 → キャレットの発話。 */
   const targetSegmentIds = (): string[] => {
+    const inTimeline = timelineApi.current?.selection();
+    if (inTimeline) return inTimeline.segmentIds;
     const selection = window.getSelection();
     if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
       const range = selection.getRangeAt(0);
@@ -358,8 +495,26 @@ export function MainEditor({
     closeRename,
   } = useSpeakerCommands({ latestDocument, locked, run: session.run, runOnText });
   const spaceHeld = useRef(false);
+  const loopSelection = useSelectionLoop({
+    backend,
+    document: session.document,
+    enabled: Boolean(session.document?.audio) && !recording,
+    playback: session.playback,
+    run: session.run,
+  });
   const playback = usePlaybackCommands({
     session,
+    loopSelection: async () => {
+      const span = timelineApi.current?.selection();
+      return span?.ranged
+        ? loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) })
+        : loopSelection.settle();
+    },
+    timelineStart: () => {
+      const span = timelineApi.current?.selection();
+      return span?.ranged ? span.start : (timelineApi.current?.cursor() ?? null);
+    },
+    timelineRanged: () => timelineApi.current?.selection()?.ranged ?? false,
     stream,
     segments,
     activeSegmentId,
@@ -384,7 +539,8 @@ export function MainEditor({
     latestDocument,
     activeSegmentId,
     textApi,
-    replaceBlocked: readOnly ? "読み取り専用です" : saving ? "保存中です" : null,
+    onShow: (segmentId) => leaderApi.current?.center(segmentId),
+    replaceBlocked: readOnly ? tr("common.isReadOnly") : saving ? tr("mainEditor.recognitionDisabledReason3") : null,
   });
   const exporting = exportCommands({
     backend,
@@ -394,16 +550,16 @@ export function MainEditor({
     commitDrafts,
   });
   const trimBlocked = readOnly
-    ? "読み取り専用です"
+    ? tr("common.isReadOnly")
     : recording
-      ? "録音中は切り取れません"
+      ? tr("mainEditor.trimBlocked")
       : asrRunning
-        ? "認識中は切り取れません"
+        ? tr("mainEditor.trimBlocked2")
         : saving
-          ? "保存中です"
+          ? tr("mainEditor.recognitionDisabledReason3")
           : hasAudio
             ? null
-            : "音声がありません";
+            : tr("common.noAudio");
   const { trimTo, runTrim } = trimCommands({
     backend,
     session,
@@ -422,25 +578,28 @@ export function MainEditor({
   /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
   const leftAt = useRef<BodySelection | null>(null);
   const leaveText = () => {
-    leftAt.current = textApi.current?.selection() ?? null;
+    leftAt.current = textApi.current?.selection() ?? textApi.current?.lastSelection() ?? null;
   };
   const returnToText = (segmentId: string | null) => {
-    const selection = leftAt.current;
+    if (editModeRef.current === "timeline") {
+      window.setTimeout(() => timelineApi.current?.focusCursor());
+      return;
+    }
+    const selection = leftAt.current ?? textApi.current?.lastSelection();
     leftAt.current = null;
-    if (selection && (!segmentId || selection.focus.segmentId === segmentId)) {
-      queueMicrotask(() => textApi.current?.select(selection));
+    if (selection) {
+      // ほかの発話を直していたら、キャレットだけを戻し、見ている所は動かさない。
+      const reveal = !segmentId || selection.focus.segmentId === segmentId;
+      queueMicrotask(() => textApi.current?.select(selection, reveal));
     } else if (segmentId) queueMicrotask(() => jumpToSegment(segmentId));
-  };
-  /** 確認のあと本文へ戻る（段落の先頭の発話へキャレット）。 */
-  const backToText = (segmentId: string | undefined) => {
-    if (segmentId) goTo(segmentId);
   };
   const openCaretMenu = (at?: { x: number; y: number }) => {
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
     savedRange.current = textApi.current?.selection() ?? null;
-    let rect = range?.getBoundingClientRect();
+    const cursor = window.document.querySelector("[data-timeline-cursor]");
+    let rect = (at ? null : cursor)?.getBoundingClientRect() ?? range?.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
       const host = activeSegmentId
         ? window.document.getElementById(`segment-${activeSegmentId}`)
@@ -455,7 +614,6 @@ export function MainEditor({
       y: at?.y ?? rect.bottom,
       segmentIds: pressed && !ids.includes(pressed) ? [pressed] : ids,
       ranged: savedRange.current !== null && selection?.isCollapsed === false,
-      pointer: at !== undefined,
     });
   };
 
@@ -463,6 +621,10 @@ export function MainEditor({
   const resumeText = () => {
     const range = savedRange.current;
     savedRange.current = null;
+    if (editModeRef.current === "timeline") {
+      window.setTimeout(() => timelineApi.current?.focusCursor());
+      return;
+    }
     queueMicrotask(() => {
       if (range) textApi.current?.select(range, false);
     });
@@ -474,7 +636,7 @@ export function MainEditor({
     resumeText();
   };
 
-  /** コマンドメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
+  /** コマンドメニュー・クイックメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
   const editFromMenu = (action: BodyEditAction) => {
     // 読むのは押した直後（利用者の操作の中）でないと断られる。
     const text = action === "paste" ? navigator.clipboard?.readText() : undefined;
@@ -484,7 +646,7 @@ export function MainEditor({
         (value) => {
           if (value) textApi.current?.paste(value);
         },
-        () => session.notify("クリップボードを読めません。Ctrl+V で貼り付けてください。", "warning"),
+        () => session.notify(tr("mainEditor.editFromMenuNotify"), "warning"),
       );
       return;
     }
@@ -496,9 +658,57 @@ export function MainEditor({
     });
   };
 
+  // ---- タイムライン編集で選んだ区間への操作 ----
+  const onTimelineText = (command: Extract<Command, { baseDocRevision: number }>) => {
+    if (locked) return session.notify(tr("common.cannotEditNow"));
+    void runOnText(command);
+  };
+  /** 範囲を 1 つのチャンクに切り出して認識する。始められなければ理由を返す。 */
+  const recut = async ({ start, end }: { start: number; end: number }): Promise<string | null> => {
+    if (locked) return tr("common.cannotEditNow");
+    const result = await runOnText({
+      type: "RecutChunk",
+      baseDocRevision: 0,
+      from: Math.round(start),
+      to: Math.round(end),
+    });
+    return result.status === "rejected" ? result.message : null;
+  };
+  const recognizeChunks = (selection: TimelineSelection) => {
+    if (selection.segmentIds.length === 0 && !selection.ranged) return timelineApi.current?.openNewChunk();
+    timelineApi.current?.recognize(selection);
+  };
+  /** 鳴らしている間に別の区間を選んだら、少し待ってそこへ移る。 */
+  const following = useRef(0);
+  useEffect(() => () => window.clearTimeout(following.current), []);
+  const onSelectUnit = (selection: TimelineSelection) => {
+    setSelectedSegments(new Set(selection.segmentIds));
+    const first = selection.segmentIds[0];
+    if (first) {
+      setActiveSegmentId(first);
+      window.document.getElementById(`segment-${first}`)?.scrollIntoView({ block: "nearest" });
+    }
+    window.clearTimeout(following.current);
+    if (!playing || !selection.ranged || session.playback?.loopMode !== "range") return;
+    following.current = window.setTimeout(
+      () => void loopSelection.place({ a: Math.round(selection.start), b: Math.round(selection.end) }),
+      250,
+    );
+  };
+  /** 鳴らしている位置（止めていれば、その位置）で分ける。 */
+  const splitAtPlayback = () => {
+    const at = playing
+      ? stream.get().playbackPosition
+      : (timelineApi.current?.cursor() ?? session.playback?.cue);
+    if (at === null || at === undefined) return session.notify(tr("mainEditor.splitAtPlaybackNotify"));
+    onTimelineText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) });
+  };
+
   const reRecognizeSelection = (mode: SelectionRecognition) => {
+    const inTimeline = timelineApi.current?.selection();
+    if (inTimeline) return recognizeChunks(inTimeline);
     if (!textApi.current?.reRecognizeSelection(mode)) {
-      session.notify("再認識したい文字を本文で選んでください");
+      session.notify(tr("mainEditor.reRecognizeSelectionNotify"));
     }
   };
 
@@ -544,8 +754,8 @@ export function MainEditor({
     const at = textApi.current?.selection()?.focus;
     const segment = session.document?.segments.find((s) => s.id === (at?.segmentId ?? activeSegmentId));
     const suggestion = segment && nearestSuggestion(segment, at?.codeUnit ?? 0);
-    if (!segment || !suggestion) return session.notify("この発話に提案はありません");
-    if (locked || segment.locked) return session.notify("いまは編集できません");
+    if (!segment || !suggestion) return session.notify(tr("mainEditor.resolveSuggestionNotify"));
+    if (locked || segment.locked) return session.notify(tr("common.cannotEditNow"));
     const target = { segmentId: segment.id, suggestionId: suggestion.id };
     if (apply) void runOnText({ type: "ApplySuggestion", baseDocRevision: 0, ...target });
     else void session.run({ type: "DismissSuggestion", ...target });
@@ -556,6 +766,10 @@ export function MainEditor({
   };
   const startRecording =
     onStartRecording ?? (() => void session.run({ type: "StartRecording" }));
+  const edgeMoved = useChunkEdgeKeys({
+    commit: () => timelineApi.current?.commitChunkEdge(),
+    cancel: () => timelineApi.current?.cancelChunkEdge(),
+  });
   const runShortcut = (action: ShortcutAction, repeat = false) => {
     switch (action) {
       case "unassignSpeaker":
@@ -575,10 +789,54 @@ export function MainEditor({
         if (caretMenu) closeCaretMenu();
         return;
       }
-      // 本文と、タイムラインの境界がそれぞれ受ける。
+      case "toggleEditMode":
+        if (!hasAudio) session.notify(tr("timelineEdit.nothing"));
+        else if (editMode === "timeline") timelineApi.current?.exit();
+        else timelineApi.current?.enter();
+        return;
+      case "splitAtPlayback":
+        splitAtPlayback();
+        return;
+      // 本文と、タイムラインがそれぞれ受ける。
       case "breakParagraph":
       case "splitSpeaker":
       case "mergeSelection":
+      case "timelinePrev":
+      case "timelineNext":
+      case "timelinePrevFine":
+      case "timelineNextFine":
+      case "timelinePrevSegment":
+      case "timelineNextSegment":
+      case "timelinePrevChunk":
+      case "timelineNextChunk":
+      case "timelineFirst":
+      case "timelineLast":
+      case "timelineExtendPrev":
+      case "timelineExtendNext":
+      case "timelineExtendPrevFine":
+      case "timelineExtendNextFine":
+      case "timelineExtendPrevSegment":
+      case "timelineExtendNextSegment":
+      case "timelineExtendPrevChunk":
+      case "timelineExtendNextChunk":
+      case "timelineExtendPrevWhole":
+      case "timelineExtendNextWhole":
+      case "timelineExtendFirst":
+      case "timelineExtendLast":
+      case "timelinePrevGap":
+      case "timelineNextGap":
+      case "timelineOpen":
+      case "timelineMerge":
+      case "timelineClear":
+      case "timelineJoinPrev":
+      case "timelineSegmentStart":
+      case "timelineSegmentEnd":
+      case "timelinePrevPage":
+      case "timelineNextPage":
+      case "timelineExtendSegmentStart":
+      case "timelineExtendSegmentEnd":
+      case "timelineExtendPrevPage":
+      case "timelineExtendNextPage":
       case "boundaryEarlier":
       case "boundaryLater":
       case "boundaryEarlierFine":
@@ -600,8 +858,19 @@ export function MainEditor({
       case "cancelTrim":
         void runTrim(action);
         return;
+      case "renameProject":
+        if (!session.project || readOnly) return;
+        if (nameInQuickMenu) setRenameRequest((n) => n + 1);
+        else {
+          // 名前の欄はサイドメニューの文書情報にある。出てから開く。
+          panel.show("projectInfo");
+          window.setTimeout(() => setRenameRequest((n) => n + 1));
+        }
+        return;
       case "projectInfo":
-        if (session.project) setInfoOpen(true);
+        if (!session.project) return;
+        if (panel.open && panel.tab === "projectInfo") panel.close();
+        else panel.show("projectInfo");
         return;
       case "mergeSegments":
         return onSegments((c) => c.mergeBlock ?? setConfirmMerge(c.targets.map((s) => s.id)));
@@ -613,11 +882,11 @@ export function MainEditor({
         return onSegments((c) => c.recognizeBlock ?? c.reRecognizeChunks());
       case "cancelReRecognition":
         return onSegments((c) =>
-          c.cancelReRecognition ? c.cancelReRecognition() : "この発話は再認識中ではありません",
+          c.cancelReRecognition ? c.cancelReRecognition() : tr("mainEditor.cancelReRecognitionOnSegments"),
         );
       case "enrollVoiceprint":
         return onSegments(({ targets: [segment, ...rest] }) => {
-          if (!segment || rest.length > 0) return "発話を 1 件だけ選んでください";
+          if (!segment || rest.length > 0) return tr("mainEditor.enrollVoiceprintOnSegments");
           const rate = session.document?.audio?.sampleRate ?? 16_000;
           const reason = voiceprintEnrollBlocker(segment, rate, hasAudio, locked);
           if (reason) return reason;
@@ -625,7 +894,7 @@ export function MainEditor({
           const name = primarySpeakerLabel(segment, names);
           setPendingVoiceprint({
             segmentId: segment.id,
-            displayName: name === "未割当" ? "新規話者" : name,
+            displayName: name === tr("common.unassigned") ? tr("mainEditor.enrollVoiceprintDisplayName") : name,
           });
         });
       case "applySuggestion":
@@ -641,13 +910,13 @@ export function MainEditor({
         openHistory(null);
         return;
       case "manageSpeakers":
-        setSpeakerManagerOpen((v) => !v);
+        panel.show("speakers");
         return;
       case "toggleSpeakerNames":
         toggleSpeakerNames();
         return;
       case "toggleRecording":
-        if (recording) void session.run({ type: "StopRecording" });
+        if (recording) setConfirmStop(true);
         else if (!readOnly && !asrRunning && !saving) startRecording();
         return;
       case "pauseRecording":
@@ -674,7 +943,7 @@ export function MainEditor({
       case "loopRange":
         if (!hasAudio) return;
         if (action === "loopRange" && !hasLoopPoints(session.playback)) {
-          session.notify("A と B を置くと選べます");
+          session.notify(tr("mainEditor.loopRangeNotify"));
           return;
         }
         void session.run({
@@ -700,6 +969,9 @@ export function MainEditor({
       case "zoomReset":
         timelineApi.current?.zoomBy(0);
         return;
+      case "toggleTimelineClock":
+        toggleTimelineClock();
+        return;
       case "bodyLarger":
       case "bodySmaller": {
         const size = getUiPrefs().bodySize + (action === "bodyLarger" ? 1 : -1);
@@ -719,7 +991,7 @@ export function MainEditor({
         onGoHome();
         return;
       case "loopFromCaret":
-        playback.toggleLoopFromCaret();
+        void playback.toggleLoopFromCaret();
         return;
       case "playFromCaret":
         playback.togglePlayFromCaret();
@@ -768,6 +1040,9 @@ export function MainEditor({
       case "toggleTheme":
         toggleThemeMode();
         return;
+      case "togglePanel":
+        panel.toggle();
+        return;
       case "focusMode":
         updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
         return;
@@ -776,10 +1051,18 @@ export function MainEditor({
         return;
       case "seekBack":
       case "seekForward":
-        playback.seekBy(action === "seekBack" ? -3 : 3);
+        playback.seekBy((action === "seekBack" ? -1 : 1) * getUiPrefs().assist.seekSec);
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {
+        if (editMode === "timeline") {
+          const span = timelineApi.current?.step(action === "prevSegmentPlay" ? -1 : 1);
+          if (!span) return;
+          void loopSelection.place({ a: Math.round(span.start), b: Math.round(span.end) }).then(() => {
+            if (!playing) void session.run({ type: "SetPlaybackMode", mode: "playing" });
+          });
+          return;
+        }
         const at = segments.findIndex((s) => s.id === activeSegmentId);
         const step = action === "prevSegmentPlay" ? -1 : 1;
         const next =
@@ -791,10 +1074,12 @@ export function MainEditor({
       }
       case "chunkStartEarlier":
       case "chunkStartLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("start", action === "chunkStartEarlier" ? -1 : 1, repeat);
         return;
       case "chunkEndEarlier":
       case "chunkEndLater":
+        if (!spaceHeld.current) edgeMoved();
         timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
         return;
       case "recognizeAsChunk":
@@ -829,6 +1114,9 @@ export function MainEditor({
       case "focusBoundary":
         timelineApi.current?.focusNearestBoundary();
         return;
+      case "newChunk":
+        timelineApi.current?.openNewChunk();
+        return;
       case "findInText":
         find.openFind();
         return;
@@ -842,6 +1130,7 @@ export function MainEditor({
         find.openFindList();
         return;
       case "openSettings":
+        setSettingsDetail(false);
         setSettingsOpen((v) => !v);
         return;
       case "shortcutList":
@@ -899,64 +1188,127 @@ export function MainEditor({
       return;
     }
     event.preventDefault();
-    runShortcut(decision.action);
+    runShortcut(decision.action, event.repeat);
   };
 
-  const openMiniWindow =
-    backend.openRecorderWindow && (() => void backend.openRecorderWindow?.());
+  const dark = resolvedScheme(uiPrefs) === "dark";
+  const commandState = (id: Parameters<MenuCommands["state"]>[0]): Omit<ReturnType<MenuCommands["state"]>, "icon"> => {
+    switch (id) {
+      case "undo":
+        return {
+          disabled: !(session.canUndo || editingDraft) || locked,
+          ...(session.undoLabel ? { tip: tr("mainEditor.undoTip", { undoLabel: session.undoLabel }) } : {}),
+        };
+      case "redo":
+        return {
+          disabled: !session.canRedo || locked,
+          ...(session.redoLabel ? { tip: tr("mainEditor.redoTip", { redoLabel: session.redoLabel }) } : {}),
+        };
+      case "save":
+        return { disabled: locked };
+      case "saveAs":
+        return { disabled: saving };
+      case "copyAll":
+      case "copyWithSpeakers":
+      case "copySelection":
+        return { disabled: !hasContent };
+      case "exportText":
+        return { disabled: !session.document };
+      case "projectInfo":
+        return { disabled: !session.project, pressed: panel.open && panel.tab === "projectInfo" };
+      case "findInText":
+        return { pressed: find.open };
+      case "openSettings":
+        return { pressed: settingsOpen };
+      case "pasteText":
+      case "editNote":
+      case "toggleProofread":
+        return { disabled: locked || !hasContent };
+      case "newRecording":
+        return { disabled: recording || asrRunning || saving };
+      case "reserveRecording":
+        return { disabled: !onReserve };
+      case "openMiniWindow":
+        return { disabled: !backend.openRecorderWindow };
+      case "toggleSpeakerNames":
+        return { pressed: showSpeakers };
+      case "focusMode":
+        return { pressed: uiPrefs.focusMode };
+      case "toggleTimelineClock":
+        return { pressed: uiPrefs.timelineClock };
+      case "toggleTheme":
+        return { text: dark ? tr("mainEditor.toggleThemeText") : tr("mainEditor.toggleThemeText2") };
+      default:
+        return {};
+    }
+  };
+  const menuCommands: MenuCommands = {
+    state: (id) => ({
+      icon: id === "toggleTheme" && dark ? Sun : commandIcon(id),
+      ...commandState(id),
+    }),
+    run: (id) => {
+      switch (id) {
+        case "findInText":
+          return find.open ? find.closeFind(false) : find.openFind();
+        case "copySelection":
+          return editFromMenu("copy");
+        case "pasteText":
+          return editFromMenu("paste");
+        case "segment":
+        case "speakers":
+        case "dictionary":
+        case "history":
+          return panel.show(id);
+        case "documentName":
+        case "saveState":
+          return;
+        default:
+          return runShortcut(id);
+      }
+    },
+    keyOf: keyOf(bindings),
+    remember: () => {
+      savedRange.current = textApi.current?.selection() ?? null;
+    },
+  };
+  /** 右クリックから、メニューの割り付けを変える所を開く。 */
+  const customizeMenus = () => {
+    openDisplaySection();
+    setSettingsDetail(true);
+    setSettingsOpen(true);
+    window.setTimeout(() =>
+      window.document.querySelector("[data-menu-editor]")?.scrollIntoView({ block: "center" }),
+    );
+  };
+  const renameProps = {
+    name: projectName,
+    unsaved: !session.project?.path,
+    request: renameRequest,
+    onRename: (name: string) => session.run({ type: "RenameProject", name }),
+    onDone: () => {
+      if (activeSegmentId) returnToText(activeSegmentId);
+    },
+  };
 
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
       <div className={styles.shell}>
-        <AppHeader
+        <QuickMenu
           projectName={projectName}
+          versionNote={versionNote}
+          unsaved={renameProps.unsaved}
+          onRename={session.project && !readOnly ? renameProps.onRename : undefined}
+          renameRequest={renameRequest}
+          onRenameDone={renameProps.onDone}
           projectTitle={session.project?.metadata?.title ?? null}
-          onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
           fileProgress={session.fileProgress}
-          canUndo={session.canUndo || editingDraft}
-          canRedo={session.canRedo}
-          undoLabel={session.undoLabel}
-          redoLabel={session.redoLabel}
           saving={saving}
           readOnly={readOnly}
-          searchOpen={find.open}
-          onOpenMiniWindow={openMiniWindow}
-          controls={
-            <EditorHeaderControls
-              recording={recording}
-              paused={paused}
-              waitingDevice={waitingDevice}
-              hasContent={hasContent}
-              hasAudio={hasAudio}
-              readOnly={readOnly}
-              saving={saving}
-              asrRunning={asrRunning}
-              recognitionDisabledReason={recognitionDisabledReason}
-              inputDevices={session.inputDevices}
-              asr={session.status?.asr}
-              playback={session.playback}
-              sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-              bindings={bindings}
-              run={runAfterDrafts}
-              onStartRecording={startRecording}
-              onOpenMiniWindow={openMiniWindow}
-              onTogglePlay={() => playback.togglePlay()}
-              onSeekBy={playback.seekBy}
-              onSetPoint={(point) => void playback.setLoopPoint(point)}
-            />
-          }
-          onSave={onSave}
-          onSaveAs={onSaveAs}
-          onExport={session.document ? openExport : undefined}
-          onUndo={() => runHistory("undo")}
-          onRedo={() => runHistory("redo")}
-          onGoHome={onGoHome}
-          onToggleSearch={() => (find.open ? find.closeFind(false) : find.openFind())}
-          onCopyAll={session.document ? () => void exporting.copyAll() : undefined}
-          settingsOpen={settingsOpen}
-          onOpenSettings={() => setSettingsOpen((v) => !v)}
-          onToggleShortcuts={() => setShowShortcuts((v) => !v)}
+          commands={menuCommands}
+          reservation={reservationChip}
+          onCustomize={customizeMenus}
         />
         {session.project?.readOnly && (
           <ReadOnlyBanner
@@ -970,12 +1322,228 @@ export function MainEditor({
           onGoHome={onGoHome}
         />
         <AsrJobsBar
-          locks={session.recognitionLocks}
+          // タイムライン編集では、出入りするたびに画面の高さが変わらないように、案内と再生バーにだけ出す。
+          locks={editMode === "timeline" ? NO_LOCKS : session.recognitionLocks}
           candidates={session.asrRecoveryCandidates}
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
           onCommand={runAfterDrafts}
         />
+        <div className={`${styles.workspace} ${uiPrefs.focusMode ? styles.focus : ""}`}>
+          <div className={styles.column}>
+          <div className={styles.editor}>
+            {find.open && <FindBar {...find.barProps} />}
+            <PlayingHighlight store={stream} segments={segments} active={playing} />
+            <Timeline
+              document={session.document}
+              store={stream}
+              caretTime={caretTime}
+              zoom={timelineZoom}
+              onZoomChange={setTimelineZoom}
+              activeSegmentId={activeSegmentId}
+              selectedSegments={selectedSegments}
+              onSeek={(position) => void playback.seekTo(Math.round(position))}
+              onJumpToSegment={jumpToSegment}
+              clock={uiPrefs.timelineClock}
+              startClock={startClock}
+              onToggleClock={toggleTimelineClock}
+              onSetStart={readOnly ? undefined : askStartTime}
+              scrollRef={timelineScrollRef}
+              apiRef={timelineApi}
+              readOnly={saving || readOnly}
+              recognitionLocks={session.recognitionLocks}
+              onMoveBoundary={async (chunkId, edge, to) => {
+                let caret: { forget: () => void } | undefined;
+                const result = await runOnText(
+                  {
+                    type: "MoveChunkBoundary",
+                    baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                    chunkId,
+                    edge,
+                    to: Math.round(to),
+                  },
+                  () => {
+                    caret = textApi.current?.rememberForUndo();
+                  },
+                );
+                if (result.status === "rejected") caret?.forget();
+                return result.status === "rejected"
+                  ? result.message || tr("mainEditor.onMoveBoundary")
+                  : null;
+              }}
+              onMoveSegmentBoundary={async (segmentId, to) => {
+                const doc = latestDocument.current ?? session.document;
+                if (!doc) return tr("mainEditor.onMoveSegmentBoundary");
+                const result = await runOnText({
+                  type: "MoveSegmentBoundary",
+                  baseDocRevision: doc.docRevision,
+                  segmentId,
+                  to: Math.round(to),
+                });
+                return result.status === "rejected"
+                  ? result.message || tr("mainEditor.onMoveBoundary")
+                  : null;
+              }}
+              onCreateChunk={async (span, text) => {
+                const result = await runOnText({
+                  type: "CreateChunk",
+                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                  from: span.start,
+                  to: span.end,
+                  text,
+                });
+                return result.status === "rejected"
+                  ? result.message || tr("mainEditor.onCreateChunk")
+                  : null;
+              }}
+              createBlocked={trimBlocked}
+              recognizeBlocked={engineUnavailable ? engineUnavailableReason : null}
+              recognizing={asrRunning || saving}
+              trimBlocked={trimBlocked}
+              onTrim={(keep) => void trimTo(keep)}
+              mode={editMode}
+              onModeChange={changeEditMode}
+              playing={playing}
+              playingSegmentId={session.playback?.segmentId ?? null}
+              onSelectUnit={onSelectUnit}
+              onExitTimeline={(segmentId) => {
+                changeEditMode("segment");
+                if (segmentId) goTo(segmentId);
+                else if (leftAt.current ?? textApi.current?.lastSelection()) returnToText(null);
+                else if (activeSegmentId) goTo(activeSegmentId);
+              }}
+              onMergeSelection={({ segmentIds }) =>
+                onTimelineText({ type: "JoinIntoChunk", baseDocRevision: 0, segmentIds })
+              }
+              onClearRange={({ start, end }) =>
+                onTimelineText({
+                  type: "ClearRange",
+                  baseDocRevision: 0,
+                  from: Math.round(start),
+                  to: Math.round(end),
+                })
+              }
+              onRecut={recut}
+              onSplit={async (at) => {
+                if (locked) return tr("common.cannotEditNow");
+                const result = await runOnText({ type: "SplitAt", baseDocRevision: 0, at: Math.round(at) });
+                return result.status === "rejected" ? result.message : null;
+              }}
+              onRegistered={(segmentId) =>
+                window.document.getElementById(`segment-${segmentId}`)?.scrollIntoView({ block: "nearest" })
+              }
+              rangeBlocked={
+                readOnly
+                  ? tr("common.isReadOnly")
+                  : recording
+                    ? tr("timelineEdit.recording")
+                    : hasAudio
+                      ? null
+                      : tr("common.noAudio")
+              }
+              onCopySelection={({ segmentIds }) => void exporting.copySegments(segmentIds)}
+              onEnterBoundary={leaveText}
+              onExitBoundary={() => {
+                returnToText(activeSegmentId);
+              }}
+            />
+            <LeaderLines
+              document={session.document}
+              zoom={timelineZoom}
+              timelineRef={timelineScrollRef}
+              linked={!playing}
+              centering={editMode === "segment"}
+              apiRef={leaderApi}
+              activeSegmentId={activeSegmentId}
+              selectedSegments={selectedSegments}
+            />
+            <div className={styles.text}>
+            <Transcript
+              document={session.document}
+              partial={session.partial}
+              partialRate={partialRate}
+              recognizing={asrRunning || recording}
+              listening={
+                recordingState === "recording" &&
+                asrRunning &&
+                !engineUnavailable &&
+                session.asrSettings?.livePartials === false
+                  ? session.status?.engines.live === "ready" ? "ready" : "preparing"
+                  : null
+              }
+              lineHeight={lineHeight}
+              onCommand={session.run}
+              readOnly={saving || readOnly}
+              focusSegmentId={focusSegmentId}
+              followSegmentId={asrRunning || recording ? session.followSegmentId : null}
+              onUserScrollTranscript={session.clearFollowSegment}
+              onEditingChange={setEditingDraft}
+              commitDraftsRef={commitDraftsRef}
+              apiRef={textApi}
+              selectedSegments={selectedSegments}
+              onSelectedSegmentsChange={setSelectedSegments}
+              onRenameParagraph={renameParagraph}
+              nameEditRequest={nameEditRequest}
+              showSpeakers={showSpeakers}
+              onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
+              empty={
+                !recording && (
+                  <EmptyTranscript
+                    hasAudio={hasAudio}
+                    startBlocked={
+                      saving ? tr("mainEditor.recognitionDisabledReason3") : asrRunning ? tr("mainEditor.recognitionDisabledReason") : undefined
+                    }
+                    recognitionDisabledReason={recognitionDisabledReason}
+                    source={SOURCE_TEXT[activeSource(session.inputDevices).kind]}
+                    onRecord={startRecording}
+                    onReserve={onReserve}
+                    onImport={onImportMedia}
+                    onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
+                  />
+                )
+              }
+              onBodyMenu={openCaretMenu}
+              banner={
+                saveBanner.banner && (
+                  <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
+                )
+              }
+              onActiveSegment={(segmentId) => {
+                setActiveSegmentId(segmentId);
+                // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
+                if (segmentId && session.playback?.segmentId !== segmentId) {
+                  void session.run({
+                    type: "SetLoopSegment",
+                    segmentId,
+                  });
+                }
+              }}
+            />
+            <PlayerBar
+              store={stream}
+              recording={recording}
+              playback={session.playback}
+              audio={session.document?.audio ?? null}
+              run={runAfterDrafts}
+              onAction={runShortcut}
+              onSetPoint={(point) => void playback.setLoopPoint(point)}
+              activity={
+                hasActivity(activity) && (
+                  <ActivityControls
+                    {...activity}
+                    store={stream}
+                    sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+                    paused={paused}
+                    waitingDevice={waitingDevice}
+                    run={runAfterDrafts}
+                    onAction={runShortcut}
+                  />
+                )
+              }
+            />
+            </div>
+          </div>
+        {/* 本文の下に置く（上に出すと、本文が動き、クイックメニューの説明や一覧と重なる）。 */}
         {session.document?.trim && (
           <TrimBar
             document={session.document}
@@ -983,144 +1551,32 @@ export function MainEditor({
             onCancel={() => void trimTo(null)}
           />
         )}
-        <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
-          {find.open && <FindBar {...find.barProps} />}
-          <PlayingHighlight store={stream} segments={segments} active={playing} />
-          <Timeline
-            document={session.document}
-            store={stream}
-            caretTime={caretTime}
-            zoom={timelineZoom}
-            onZoomChange={setTimelineZoom}
+          </div>
+          <SideMenu
+            panel={panel}
+            session={session}
+            commands={menuCommands}
+            nameField={
+              !nameInQuickMenu &&
+              (readOnly ? projectName : <ProjectName hint={projectName} {...renameProps} />)
+            }
             activeSegmentId={activeSegmentId}
-            selectedSegments={selectedSegments}
-            onSeek={(position) =>
-              void session.run({ type: "Seek", position: Math.round(position) })
-            }
-            onJumpToSegment={jumpToSegment}
-            scrollRef={timelineScrollRef}
-            apiRef={timelineApi}
-            readOnly={saving || readOnly}
-            recognitionLocks={session.recognitionLocks}
-            onMoveBoundary={async (chunkId, edge, to) => {
-              let caret: { forget: () => void } | undefined;
-              const result = await runOnText(
-                {
-                  type: "MoveChunkBoundary",
-                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
-                  chunkId,
-                  edge,
-                  to: Math.round(to),
-                },
-                () => {
-                  caret = textApi.current?.rememberForUndo();
-                },
-              );
-              if (result.status === "rejected") caret?.forget();
-              return result.status === "rejected"
-                ? result.message || "境界を動かせません"
-                : null;
-            }}
-            onMoveSegmentBoundary={async (segmentId, to) => {
-              const doc = latestDocument.current ?? session.document;
-              if (!doc) return "文書がありません";
-              const result = await runOnText({
-                type: "MoveSegmentBoundary",
-                baseDocRevision: doc.docRevision,
-                segmentId,
-                to: Math.round(to),
-              });
-              return result.status === "rejected"
-                ? result.message || "境界を動かせません"
-                : null;
-            }}
-            trimBlocked={trimBlocked}
-            onTrim={(keep) => void trimTo(keep)}
-            onEnterBoundary={leaveText}
-            onExitBoundary={() => {
-              returnToText(activeSegmentId);
-            }}
-          />
-          <LeaderLines
-            document={session.document}
-            zoom={timelineZoom}
-            timelineRef={timelineScrollRef}
-            activeSegmentId={activeSegmentId}
-            selectedSegments={selectedSegments}
-          />
-          <Transcript
-            document={session.document}
-            partial={session.partial}
-            partialRate={partialRate}
-            recognizing={asrRunning || recording}
-            listening={
-              recordingState === "recording" &&
-              asrRunning &&
-              !engineUnavailable &&
-              session.asrSettings?.livePartials === false
-                ? session.status?.engines.live === "ready" ? "ready" : "preparing"
-                : null
-            }
-            lineHeight={lineHeight}
-            onCommand={session.run}
-            readOnly={saving || readOnly}
-            focusSegmentId={focusSegmentId}
-            followSegmentId={asrRunning || recording ? session.followSegmentId : null}
-            onUserScrollTranscript={session.clearFollowSegment}
-            onEditingChange={setEditingDraft}
-            commitDraftsRef={commitDraftsRef}
-            apiRef={textApi}
-            selectedSegments={selectedSegments}
-            onSelectedSegmentsChange={setSelectedSegments}
-            onRenameParagraph={renameParagraph}
-            nameEditRequest={nameEditRequest}
-            showSpeakers={showSpeakers}
-            onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
-            empty={
-              !recording && (
-                <EmptyTranscript
-                  hasAudio={hasAudio}
-                  recordDisabled={readOnly || asrRunning || saving}
-                  recognitionDisabledReason={recognitionDisabledReason}
-                  onRecord={startRecording}
-                  onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
-                />
-              )
-            }
-            onBodyMenu={openCaretMenu}
-            banner={
-              saveBanner.banner && (
-                <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
-              )
-            }
-            onActiveSegment={(segmentId) => {
-              setActiveSegmentId(segmentId);
-              // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
-              if (segmentId && session.playback?.segmentId !== segmentId) {
-                void session.run({
-                  type: "SetLoopSegment",
-                  segmentId,
-                });
-              }
-            }}
+            selectedSegmentIds={[...selectedSegments]}
+            locked={locked}
+            historyBusy={historyFor !== null}
+            run={session.run}
+            onAction={runShortcut}
+            onPlay={(segmentId) => void playback.playFromSegment(segmentId)}
+            onEnroll={setPendingVoiceprint}
+            onJump={jumpToSegment}
+            onExportHistory={(records) => void exporting.exportHistoryCsv(records)}
+            onCustomize={customizeMenus}
           />
         </div>
-        {infoOpen && session.project && (
-          <ProjectInfoDialog
-            metadata={session.project.metadata ?? emptyMetadata()}
-            facts={projectFacts(
-              session.project,
-              session.document?.audio,
-              session.document?.segments.length ?? 0,
-            )}
-            readOnly={Boolean(session.project.readOnly)}
-            onSave={(metadata) => session.run({ type: "SetProjectMetadata", metadata })}
-            onClose={() => setInfoOpen(false)}
-          />
-        )}
         {exportOpen && (
           <ExportDialog
             segmentCount={session.document?.segments.length ?? 0}
+            infoLabels={metadataRows(session.project?.metadata).map((r) => r.label)}
             asksPath={Boolean(backend.writeFile && askExportPath)}
             audioAvailable={Boolean(session.document?.audio) && !recording}
             aacAvailable={Boolean(backend.aacExport)}
@@ -1145,20 +1601,22 @@ export function MainEditor({
           lastResult={session.lastResult}
           recordingNote={recordingNote}
           onAction={runNoticeAction}
+          badge={noticeBadge}
+          state={editorStateLabel({
+            saving,
+            recording,
+            locked: session.recognitionLocks.length > 0,
+            editing: editingDraft,
+            playing,
+          })}
         >
-          {noticeBadge}
           <EditorStatusItems
             store={stream}
             sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+            editMode={editMode}
+            onToggleMode={hasAudio ? () => runShortcut("toggleEditMode") : undefined}
             reviewCount={proofreading.reviewCount}
             proofread={proofreading.proofread}
-            state={{
-              saving,
-              recording,
-              locked: session.recognitionLocks.length > 0,
-              editing: editingDraft,
-              playing,
-            }}
             onNextReview={proofreading.goNextReview}
             onNextUnproofed={() => proofreading.goUnproofed(1)}
           />
@@ -1167,7 +1625,7 @@ export function MainEditor({
           <EditorCommandMenu
             document={session.document}
             at={caretMenu}
-            session={session}
+            session={{ run: runAfterDrafts, recognitionLocks: session.recognitionLocks }}
             bindings={bindings}
             paragraphs={paragraphs}
             activeSegmentId={activeSegmentId}
@@ -1189,7 +1647,7 @@ export function MainEditor({
             onAssign={assignSpeaker}
             onCreate={(ids, name) => void createAndAssign(ids, name)}
             onRename={(segmentId) => setNameEditRequest({ segmentId, nonce: Date.now() })}
-            onManageSpeakers={() => setSpeakerManagerOpen(true)}
+            onManageSpeakers={() => panel.show("speakers")}
             onToggleShowSpeakers={toggleSpeakerNames}
             onVoiceprint={(segmentId, displayName) =>
               setPendingVoiceprint({ segmentId, displayName })
@@ -1220,7 +1678,7 @@ export function MainEditor({
             onClose={() => {
               const id = historyFor.segmentId;
               setHistoryFor(null);
-              if (id) queueMicrotask(() => jumpToSegment(id));
+              returnToText(id);
             }}
           />
         )}
@@ -1233,6 +1691,9 @@ export function MainEditor({
               heading={segment.heading ?? ""}
               note={segment.note ?? ""}
               onSave={(heading, note) => saveNote(segment.id, heading, note)}
+              onDelete={
+                segment.heading || segment.note ? () => saveNote(segment.id, "", "") : undefined
+              }
               onCancel={() => {
                 setNoteFor(null);
                 returnToText(segment.id);
@@ -1240,14 +1701,27 @@ export function MainEditor({
             />
           );
         })()}
+        {confirmStop && recording && (
+          <StopRecordingDialog
+            paused={paused}
+            onStop={() => {
+              setConfirmStop(false);
+              void session.run({ type: "StopRecording" });
+            }}
+            onPause={() => {
+              setConfirmStop(false);
+              void session.run({ type: "PauseRecording" });
+            }}
+            onCancel={() => setConfirmStop(false)}
+          />
+        )}
         {confirmMerge && (
           <ConfirmDialog
-            title="選択した発話を結合します"
+            title={tr("mainEditor.title")}
             body={
-              `${confirmMerge.length} 件を 1 つの発話に結合します。\n` +
-              "元に戻すで戻せます。再認識中の発話は結合できません。"
+              tr("mainEditor.body", { count: confirmMerge.length })
             }
-            confirmLabel="結合する"
+            confirmLabel={tr("mainEditor.confirmLabel")}
             onCancel={() => {
               setConfirmMerge(null);
               resumeText();
@@ -1273,6 +1747,7 @@ export function MainEditor({
             <VoiceprintDialog
               segment={segment}
               initialName={pendingVoiceprint.displayName}
+              adding={pendingVoiceprint.profileId !== undefined}
               sampleRate={session.document.audio?.sampleRate ?? 16_000}
               onCancel={() => {
                 setPendingVoiceprint(null);
@@ -1282,7 +1757,7 @@ export function MainEditor({
                 void session
                   .run({
                     type: "EnrollVoiceprint",
-                    profileId: null,
+                    profileId: pendingVoiceprint.profileId ?? null,
                     displayName,
                     from: segment.start,
                     to: segment.end,
@@ -1298,51 +1773,37 @@ export function MainEditor({
         })()}
         {pendingRename && (
           <ConfirmDialog
-            title="話者を変更します"
+            title={tr("mainEditor.title2")}
             body={
-              `話者分離で「${pendingRename.plan.from}」と判定したほかの発話（${pendingRename.plan.others} 件）も、` +
-              `まとめて「${pendingRename.plan.to}」に変えますか？\n` +
+              tr("mainEditor.body2", { from: pendingRename.plan.from, others: pendingRename.plan.others, to: pendingRename.plan.to }) +
               (pendingRename.plan.all.type === "merge"
-                ? `すべてを選ぶと「${pendingRename.plan.from}」は「${pendingRename.plan.to}」に統合されます。`
-                : `すべてを選ぶと話者「${pendingRename.plan.from}」の名前を「${pendingRename.plan.to}」に変えます。`) +
-              "元に戻すで戻せます。"
+                ? tr("mainEditor.body3", { from: pendingRename.plan.from, to: pendingRename.plan.to })
+                : tr("mainEditor.body4", { from: pendingRename.plan.from, to: pendingRename.plan.to })) +
+              tr("mainEditor.body5")
             }
-            cancelLabel="取消"
-            secondaryLabel={`すべて（ほか ${pendingRename.plan.others} 件も）`}
-            confirmLabel="この段落だけ"
+            cancelLabel={tr("common.cancelShort")}
+            secondaryLabel={tr("mainEditor.secondaryLabel", { others: pendingRename.plan.others })}
+            confirmLabel={tr("mainEditor.confirmLabel2")}
             onCancel={() => {
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
             onSecondary={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.all);
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
             onConfirm={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.paragraph);
               closeRename();
-              backToText(pendingRename.segmentIds[0]);
+              returnToText(pendingRename.segmentIds[0] ?? null);
             }}
           />
-        )}
-        {speakerManagerOpen && session.document && (
-          <SettingsPanel
-            label="話者の管理"
-            onClose={() => setSpeakerManagerOpen(false)}
-          >
-            <SpeakerManager
-              document={session.document}
-              readOnly={readOnly || saving}
-              onCommand={session.run}
-              onClose={() => setSpeakerManagerOpen(false)}
-              selectedSegmentIds={[...selectedSegments]}
-            />
-          </SettingsPanel>
         )}
         {settingsOpen && (
           <SettingsPanel onClose={() => setSettingsOpen(false)}>
             <AsrSettingsPane
+              initialDetail={settingsDetail}
               projectName={session.project?.name ?? null}
               settings={session.asrSettings}
               features={session.features}

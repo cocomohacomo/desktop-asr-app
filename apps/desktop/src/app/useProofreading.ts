@@ -1,6 +1,7 @@
 import type { Command, CommandResult, DocumentView, SegmentView } from "@desktop-asr/contract";
 import { useMemo, type RefObject } from "react";
 import { nextInOrder, reviewQueues } from "./editAssist.ts";
+import { tr } from "../i18n.ts";
 
 /** 要確認の発話・未校正の発話への移動と、校正済みの印。 */
 export function useProofreading({
@@ -59,7 +60,7 @@ export function useProofreading({
     if (next) {
       goTo(next);
     } else if (unproofedIds.length === 0 && segments.length > 0) {
-      notify("すべての発話が校正済みです");
+      notify(tr("useProofreading.goUnproofedNotify"));
     }
   };
   const toggleProofread = (ids: string[]) => {

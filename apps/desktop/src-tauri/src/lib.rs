@@ -1,6 +1,7 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
 mod about;
+mod alarm;
 mod applog;
 mod export_file;
 mod hung_page;
@@ -10,6 +11,7 @@ mod linux_render;
 mod startup;
 mod window_ui;
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -80,7 +82,7 @@ fn subscribe_events(
         .subscribe_posted(Box::new(move |event| {
             keep_subscription(on_event.send(event.clone()))
         }))
-        .ok_or_else(|| "イベント購読を登録できません。".into())
+        .ok_or_else(|| tr!("shell.subscribeEvents").into())
 }
 
 #[tauri::command]
@@ -159,10 +161,10 @@ impl LiveEngines {
         let english = if missing.is_empty() {
             Ok(dir)
         } else {
-            Err(format!(
-                "英語モデルがありません（{}: {}）。",
-                dir.display(),
-                missing.join(", ")
+            Err(tr!(
+                "shell.liveEnginesNew",
+                dir = dir.display(),
+                join = missing.join(", ")
             ))
         };
         Self {
@@ -214,12 +216,12 @@ impl EngineFactory for LiveEngines {
         let diarization = if self.library.info().diarization_available {
             S::Available
         } else {
-            unavailable("このライブラリには話者分離が含まれていません。")
+            unavailable(tr!("shell.features"))
         };
         let voiceprint = if self.voiceprints {
             S::Available
         } else {
-            unavailable("声紋ストアを使えません。")
+            unavailable(tr!("shell.features2"))
         };
         let english = match &self.english {
             Ok(_) => S::ModelDependent,
@@ -228,7 +230,7 @@ impl EngineFactory for LiveEngines {
         let correction = if correction_ready(&self.root) {
             S::Available
         } else {
-            unavailable("文脈補正のモデルがありません。")
+            unavailable(tr!("shell.features3"))
         };
         vec![
             FeatureEntry {
@@ -351,7 +353,7 @@ impl LiveEngines {
         // 区切り文字を含むパスなどは作る前に断る。
         options
             .to_options_string()
-            .map_err(|e| format!("エンジンの設定が正しくありません: {e}"))?;
+            .map_err(|e| tr!("shell.spawn", e = e))?;
         let config = LiveConfig {
             options,
             turn,
@@ -390,12 +392,11 @@ impl Microphone for DefaultMicrophone {
 /// 環境変数で指定された ASR ライブラリとモデルを読み込む。
 fn load_asr(bundled: &[PathBuf]) -> Result<(Library, PathBuf), String> {
     let (lib, root) = asr_location(bundled)?;
-    let library = Library::load(Path::new(&lib)).map_err(|e| {
-        format!("同梱の音声認識ライブラリを読み込めません（{e}）。{REINSTALL_HINT}")
-    })?;
-    let missing = library.bundle_check(Some(&root)).map_err(|e| {
-        format!("同梱の音声認識のモデルを確かめられません（{e}）。{REINSTALL_HINT}")
-    })?;
+    let library = Library::load(Path::new(&lib))
+        .map_err(|e| tr!("shell.loadAsr", e = e, reinstall_hint = reinstall_hint()))?;
+    let missing = library
+        .bundle_check(Some(&root))
+        .map_err(|e| tr!("shell.loadAsr2", e = e, reinstall_hint = reinstall_hint()))?;
     if !missing.is_empty() {
         return Err(missing_models_message(&missing));
     }
@@ -403,7 +404,9 @@ fn load_asr(bundled: &[PathBuf]) -> Result<(Library, PathBuf), String> {
 }
 
 /// 同梱の音声認識が欠けている・壊れているときの案内（W3-4）。編集・録音・保存は使える。
-const REINSTALL_HINT: &str = "ZIP 版は展開し直し、インストール版は入れ直してください（編集・録音・保存はそのまま使えます）。";
+fn reinstall_hint() -> &'static str {
+    tr!("shell.reinstallHint")
+}
 
 fn missing_models_message(missing: &[String]) -> String {
     const SHOWN: usize = 3;
@@ -415,9 +418,14 @@ fn missing_models_message(missing: &[String]) -> String {
         .join("、");
     let more = match missing.len().saturating_sub(SHOWN) {
         0 => String::new(),
-        n => format!(" ほか {n} 件"),
+        n => tr!("shell.shown", n = n),
     };
-    format!("同梱の音声認識のモデルが欠けています（{list}{more}）。{REINSTALL_HINT}")
+    tr!(
+        "shell.shown2",
+        list = list,
+        more = more,
+        reinstall_hint = reinstall_hint()
+    )
 }
 
 /// ASR ライブラリのファイル名（OS ごと）。
@@ -446,9 +454,7 @@ fn asr_location(bundled: &[PathBuf]) -> Result<(PathBuf, PathBuf), String> {
             ));
         }
     }
-    Err(format!(
-        "同梱の音声認識（asr フォルダ）が見つかりません。{REINSTALL_HINT}"
-    ))
+    Err(tr!("shell.asrLocation", reinstall_hint = reinstall_hint()))
 }
 
 /// 同梱の ASR を探す場所: 実行ファイルの隣の `asr/`（持ち運び用）、インストール先のリソース。
@@ -539,59 +545,74 @@ async fn choose_paths(
     let one = |p: Option<tauri_plugin_dialog::FilePath>| p.map(|p| to_strings(vec![p]));
     let picked = match kind.as_str() {
         "openProject" => one(dialog
-            .set_title("プロジェクトを開く")
-            .add_filter("プロジェクト（.vdoc）", &["vdoc"])
+            .set_title(tr!("shell.choosePaths"))
+            .add_filter(tr!("shell.choosePaths2"), &["vdoc"])
             .blocking_pick_file()),
         "relocateAudio" => one(dialog
-            .set_title("入力ファイルの場所")
-            .add_filter("音声", AUDIO_EXTENSIONS)
+            .set_title(tr!("shell.choosePaths3"))
+            .add_filter(tr!("shell.choosePaths4"), AUDIO_EXTENSIONS)
             .blocking_pick_file()),
         "importAudio" => dialog
-            .set_title("音声ファイルを選ぶ")
-            .add_filter("音声", AUDIO_EXTENSIONS)
+            .set_title(tr!("shell.choosePaths5"))
+            .add_filter(tr!("shell.choosePaths4"), AUDIO_EXTENSIONS)
             .blocking_pick_files()
             .map(to_strings),
         "importVideo" => dialog
-            .set_title("動画ファイルを選ぶ")
-            .add_filter("動画", VIDEO_EXTENSIONS)
+            .set_title(tr!("shell.choosePaths6"))
+            .add_filter(tr!("shell.choosePaths7"), VIDEO_EXTENSIONS)
+            .blocking_pick_files()
+            .map(to_strings),
+        "importMedia" => dialog
+            .set_title(tr!("shell.choosePaths8"))
+            .add_filter(
+                tr!("shell.choosePaths9"),
+                &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat(),
+            )
             .blocking_pick_files()
             .map(to_strings),
         "batchAudio" => dialog
-            .set_title("まとめて文字起こしする音声・動画")
-            .add_filter("音声・動画", &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat())
-            .add_filter("音声", AUDIO_EXTENSIONS)
-            .add_filter("動画", VIDEO_EXTENSIONS)
+            .set_title(tr!("shell.choosePaths10"))
+            .add_filter(
+                tr!("shell.choosePaths9"),
+                &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat(),
+            )
+            .add_filter(tr!("shell.choosePaths4"), AUDIO_EXTENSIONS)
+            .add_filter(tr!("shell.choosePaths7"), VIDEO_EXTENSIONS)
             .blocking_pick_files()
             .map(to_strings),
-        "batchOutput" => one(dialog.set_title("出力先のフォルダ").blocking_pick_folder()),
+        "batchOutput" => one(dialog
+            .set_title(tr!("shell.choosePaths11"))
+            .blocking_pick_folder()),
         "saveProject" => one(dialog
-            .set_title("名前を付けて保存")
-            .add_filter("プロジェクト（.vdoc）", &["vdoc"])
-            .set_file_name(suggested.unwrap_or_else(|| "無題.vdoc".into()))
+            .set_title(tr!("shell.choosePaths12"))
+            .add_filter(tr!("shell.choosePaths2"), &["vdoc"])
+            .set_file_name(suggested.unwrap_or_else(|| tr!("shell.choosePaths13").into()))
             .blocking_save_file()),
         "exportSettings" => one(dialog
-            .set_title("設定の書き出し先")
-            .add_filter("設定（.json）", &["json"])
+            .set_title(tr!("shell.choosePaths14"))
+            .add_filter(tr!("shell.choosePaths15"), &["json"])
             .set_file_name(suggested.unwrap_or_else(|| "asr-settings.json".into()))
             .blocking_save_file()),
         "importSettings" => one(dialog
-            .set_title("設定の取り込み元")
-            .add_filter("設定（.json）", &["json"])
+            .set_title(tr!("shell.choosePaths16"))
+            .add_filter(tr!("shell.choosePaths15"), &["json"])
             .blocking_pick_file()),
         "exportKeyBindings" => one(dialog
-            .set_title("キーの割り当ての書き出し先")
-            .add_filter("キーの割り当て（.json）", &["json"])
+            .set_title(tr!("shell.choosePaths17"))
+            .add_filter(tr!("shell.choosePaths18"), &["json"])
             .set_file_name(suggested.unwrap_or_else(|| "vdoc-keys.json".into()))
             .blocking_save_file()),
         "importKeyBindings" => one(dialog
-            .set_title("キーの割り当ての取り込み元")
-            .add_filter("キーの割り当て（.json）", &["json"])
+            .set_title(tr!("shell.choosePaths19"))
+            .add_filter(tr!("shell.choosePaths18"), &["json"])
             .blocking_pick_file()),
         "exportFile" => {
-            let name = suggested.unwrap_or_else(|| "書き出し.txt".into());
-            let dialog = dialog.set_title("書き出し先");
+            let name = suggested.unwrap_or_else(|| tr!("shell.choosePaths20").into());
+            let dialog = dialog.set_title(tr!("shell.choosePaths21"));
             let dialog = match export_file::extension_of(&name) {
-                Some(ext) => dialog.add_filter(format!("書き出し（.{ext}）"), &[ext.as_str()]),
+                Some(ext) => {
+                    dialog.add_filter(tr!("shell.choosePaths22", ext = ext), &[ext.as_str()])
+                }
                 None => dialog,
             };
             let picked = one(dialog.set_file_name(name).blocking_save_file());
@@ -603,7 +624,7 @@ async fn choose_paths(
             }
             picked
         }
-        other => return Err(format!("選ぶものの種類が分かりません: {other}")),
+        other => return Err(tr!("shell.choosePaths23", other = other)),
     };
     Ok(picked.filter(|paths| !paths.is_empty()))
 }
@@ -620,10 +641,10 @@ fn write_export_file(
         .headers()
         .get("path")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| "書き出し先がありません".to_string())?;
+        .ok_or_else(|| tr!("shell.writeExportFile").to_string())?;
     let path = PathBuf::from(export_file::percent_decode(raw)?);
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("書き出す内容がありません".into());
+        return Err(tr!("shell.writeExportFile2").into());
     };
     let prompt_mode = std::env::var_os("DESKTOP_ASR_PATH_PROMPT").is_some();
     let expected_parent = if prompt_mode {
@@ -632,11 +653,11 @@ fn write_export_file(
         Some(
             grants
                 .take(&path)
-                .ok_or_else(|| "書き出し先を選び直してください".to_string())?,
+                .ok_or_else(|| tr!("shell.writeExportFile3").to_string())?,
         )
     };
     export_file::write_atomically_in_parent(&path, data, expected_parent.as_deref())
-        .map_err(|error| format!("書き出せませんでした: {error}"))
+        .map_err(|error| tr!("shell.writeExportFile4", error = error))
 }
 
 /// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
@@ -679,14 +700,11 @@ fn voiceprint_store() -> Option<PathBuf> {
 /// 暗号化できない環境では使わない（平文へ退避しない）。
 fn voiceprints(library: &Library, options: &EngineOptions) -> VoiceprintService {
     if !library.info().seal_available {
-        return VoiceprintService::Unavailable(
-            "この環境では声紋を暗号化できないため、声紋は使えません（平文では保存しません）。"
-                .into(),
-        );
+        return VoiceprintService::Unavailable(tr!("shell.voiceprints").into());
     }
     match library.open_voiceprint_store(&options.voiceprint_store_options()) {
         Ok(store) => VoiceprintService::Store(Box::new(store)),
-        Err(e) => VoiceprintService::Unavailable(format!("声紋ストアを開けません: {e}")),
+        Err(e) => VoiceprintService::Unavailable(tr!("shell.voiceprints2", e = e)),
     }
 }
 
@@ -718,7 +736,7 @@ fn open_player(sink: PlaybackSink) -> Option<audio::Player> {
     audio::DeviceOutput::open_default()
         .map_err(|e| e.to_string())
         .and_then(|output| audio::Player::start(Box::new(output), sink).map_err(|e| e.to_string()))
-        .inspect_err(|e| applog::log(&format!("再生を使えません: {e}")))
+        .inspect_err(|e| applog::log(&tr!("shell.openPlayer", e = e)))
         .ok()
 }
 
@@ -754,9 +772,9 @@ fn start_core(
             let asr = load_asr(&bundled);
             (player.join().unwrap_or_default(), asr)
         });
-        startup::mark("音声認識のライブラリと再生の装置");
+        startup::mark(tr!("shell.startCore"));
         let (prepared, outcome) = prepare_core(asr, devices(player, data_dir), &bundled);
-        startup::mark("コア");
+        startup::mark(tr!("shell.startCore2"));
         on_asr(outcome);
         prepared
     });
@@ -787,11 +805,11 @@ fn prepare_core(
     match asr {
         Ok((library, root)) => {
             let outcome = Ok((library.info().version.clone(), root.clone()));
-            applog::log(&format!(
-                "ASR: ライブラリ {}（話者分離 {}）、モデル {}",
-                library.info().version,
-                library.info().diarization_available,
-                root.display()
+            applog::log(&tr!(
+                "shell.prepareCore",
+                version = library.info().version,
+                diarization_available = library.info().diarization_available,
+                root = root.display()
             ));
             let mut options = EngineOptions::live(&root);
             options.voiceprint_store = voiceprint_store();
@@ -822,9 +840,10 @@ fn prepare_core(
             (prepared, outcome)
         }
         Err(reason) => {
-            applog::log(&format!(
-                "ASR を使えません: {reason}（探した場所: {}）",
-                bundled
+            applog::log(&tr!(
+                "shell.prepareCore2",
+                reason = reason,
+                join = bundled
                     .iter()
                     .map(|d| d.display().to_string())
                     .collect::<Vec<_>>()
@@ -855,7 +874,7 @@ fn subscribe_stream(
         .subscribe_stream_posted(Box::new(move |event| {
             keep_subscription(on_event.send(event.clone()))
         }))
-        .ok_or_else(|| "ストリーム購読を登録できません。".into())
+        .ok_or_else(|| tr!("shell.subscribeStream").into())
 }
 
 #[tauri::command]
@@ -874,6 +893,11 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     // 右クリックのメニューの「貼り付け」で、クリップボードを読む。
     let mut builder =
         tauri::WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access();
+    // タイトルバーは画面が描く（`main_window_action`）。画面の端での大きさの変更は Tauri が受ける。
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false);
+    }
     if let Some(dir) = &app.state::<window_ui::WebviewData>().0 {
         builder = builder.data_directory(dir.clone());
     }
@@ -895,6 +919,7 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 ///
 /// # Panics
 /// Tauri の起動に失敗した場合。
+#[allow(clippy::too_many_lines)] // 起動の手順とコマンドの一覧を、上から順に読めるように並べる
 pub fn run() {
     #[cfg(target_os = "linux")]
     linux_render::prepare();
@@ -923,14 +948,14 @@ pub fn run() {
             let portable = portable_root();
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             applog::init(data_dir.as_deref());
-            applog::log(&format!(
-                "起動: desktop-asr {}（{} {}）",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH
+            applog::log(&tr!(
+                "shell.run",
+                env = env!("CARGO_PKG_VERSION"),
+                os = std::env::consts::OS,
+                arch = std::env::consts::ARCH
             ));
             if let Some(dir) = &portable {
-                applog::log(&format!("持ち運び版: データは {}", dir.display()));
+                applog::log(&tr!("shell.run2", dir = dir.display()));
             }
             if let Err(e) = asr_adapter::power::disable_power_throttling() {
                 applog::log(&e);
@@ -945,14 +970,13 @@ pub fn run() {
             app.manage(about.clone());
             // コアの準備は裏で進め、主のスレッドはすぐに画面を作り始める。
             let core = start_core(data_dir, bundled, move |asr| about.set_asr(asr));
-            app.manage(hung_page::HungPage::default());
-            hung_page::watch_recording(app.handle(), &core);
+            hung_page::watch(app.handle(), &core);
             app.manage(CoreState(Arc::new(core)));
             window_ui::manage(app, portable.as_ref().map(|dir| dir.join("webview")));
             app.manage(export_file::ExportGrants::default());
             // 画面はコアの状態を使うので、すべて用意してから作る。
             open_main_window(app.handle())?;
-            startup::mark("画面の枠");
+            startup::mark(tr!("shell.run3"));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -974,12 +998,17 @@ pub fn run() {
             window_ui::close_recorder_window,
             window_ui::keep_recorder_window,
             window_ui::drag_recorder_window,
+            window_ui::main_window_action,
+            window_ui::main_window_maximized,
             window_ui::set_taskbar_status,
             window_ui::notify,
             window_ui::set_close_guard,
             window_ui::confirm_close,
             hung_page::close_request_received,
-            launch_files::take_launch_files
+            hung_page::page_alive,
+            launch_files::take_launch_files,
+            alarm::set_alarm,
+            alarm::documents_dir
         ])
         .on_window_event(window_ui::on_window_event)
         .build(tauri::generate_context!())
@@ -1000,7 +1029,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event
                 && let Some(core) = app.try_state::<CoreState>()
             {
-                applog::log("終了: コアを止めています");
+                applog::log(tr!("shell.run4"));
                 core.0.shutdown();
             }
         });

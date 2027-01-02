@@ -195,6 +195,7 @@ impl Recognizer for FakeRecognizer {
 struct FakeFactory {
     created: Mutex<Vec<EngineConfig>>,
     fail_english: bool,
+    warnings: Vec<String>,
     hotwords: Arc<Mutex<Vec<Vec<String>>>>,
     partials: Arc<Mutex<Vec<bool>>>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
@@ -231,7 +232,7 @@ impl EngineFactory for FakeFactory {
         } else {
             sink(Delivery::Ready(EngineInfo {
                 create_time: Duration::ZERO,
-                init_warnings: Vec::new(),
+                init_warnings: self.warnings.clone(),
                 effective_options: serde_json::Value::Null,
             }));
         }
@@ -610,6 +611,57 @@ fn 認識中の変更は終わってから反映する() {
     let configs = created(&factory);
     assert_eq!(configs.len(), 2);
     assert!(!configs[1].normalize);
+}
+
+#[cfg(unix)]
+#[test]
+fn 認識中に足した語は空の辞書からでもすぐ効く() {
+    let dir = dir("live-term");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, RATE);
+    let (release, hold) = mpsc::channel();
+    let factory = Arc::new(FakeFactory::default());
+    *factory.hold.lock().unwrap() = Some(hold);
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    for command in [
+        Command::ImportAudio {
+            path: wav.to_str().unwrap().into(),
+        },
+        Command::SaveAs {
+            path: dir.join("live-term.vdoc").to_str().unwrap().into(),
+        },
+    ] {
+        assert_eq!(handle.execute(command), CommandResult::Accepted);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を開始できません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+    assert_eq!(
+        handle.execute(Command::AddDictionaryTerm {
+            dictionary_id: "common".into(),
+            term: "落石".into(),
+            alias: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.engine == SettingsApply::WaitingForIdle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while factory.hotwords.lock().unwrap().last() != Some(&vec!["落石".to_owned()]) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "今のエンジンに語が届きません"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(created(&factory).len(), 1, "エンジンは作り直していない");
+    release.send(()).unwrap();
+    wait_settings(&rx, |s| s.engine == SettingsApply::Applied);
+    assert!(created(&factory)[1].dictionary.is_some());
 }
 
 /// 作ったエンジンの報告の送り先を、試験から使えるように残す生成。
@@ -1533,4 +1585,35 @@ fn カテゴリの登録_語の移動とコピー_csvの取り込み() {
     let (terms, categories) = terms_of(&events);
     assert_eq!(categories, ["氏名"]);
     assert_eq!(terms[1].category.as_deref(), Some("氏名"));
+}
+
+/// 前の話者モデルで登録した声紋は、英語の警告ではなく、登録し直しの案内にする。
+#[test]
+fn voiceprints_of_the_old_speaker_model_ask_for_enrolling_again() {
+    let dir = dir("other-speaker-model");
+    let factory = Arc::new(FakeFactory {
+        // ライブラリの 1 つの説明が「;」で 2 つに分かれて届く。
+        warnings: vec![
+            "voiceprint_store: the voiceprints were made with another speaker model and cannot be compared".into(),
+            "enroll again with this one (a new store, or after deleting them)".into(),
+            "seibunka_unavailable".into(),
+        ],
+        ..FakeFactory::default()
+    });
+    let (_handle, rx) = start(&factory, &dir.join("data"));
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "voiceprintOtherModel"),
+    );
+    let CoreEvent::Notice { message, .. } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInitWarnings"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.contains("seibunka_unavailable"));
+    assert!(
+        !message.contains("enroll") && !message.contains("speaker model"),
+        "{message}"
+    );
 }

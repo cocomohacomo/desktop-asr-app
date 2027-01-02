@@ -4,6 +4,7 @@
 //! 溜まった音声を捨てるときは、コールバック側で捨てたことを確認してから戻る
 //! （確認前に送った新しい音声まで捨てないため）。ストリームは専用スレッドが持つ。
 
+use messages::tr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -27,7 +28,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 使用中の 1 本と、応答しないまま手放したもの。
-static WORKERS: DeviceWorkers = DeviceWorkers::new("再生", 4);
+static WORKERS: DeviceWorkers = DeviceWorkers::new(|| tr!("audioOutput.workers"), 4);
 
 struct Shared {
     flush_requested: AtomicU64,
@@ -72,9 +73,7 @@ impl DeviceOutput {
         // 手放した後に終わったスレッドを片付けてから、枠を予約する。
         workers.orphaned();
         let Some(slot) = workers.reserve() else {
-            return Err(AudioError::Device(
-                "再生デバイスが応答しません。アプリを再起動してから再生してください。".into(),
-            ));
+            return Err(AudioError::Device(tr!("audioOutput.deviceworkers").into()));
         };
         let shared = Arc::new(Shared {
             flush_requested: AtomicU64::new(0),
@@ -103,18 +102,16 @@ impl DeviceOutput {
                     }
                 }
             })
-            .map_err(|e| AudioError::Device(format!("再生スレッドを起動できません: {e}")))?;
+            .map_err(|e| AudioError::Device(tr!("audioOutput.deviceworkers2", e = e)))?;
         // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
         let (producer, rate, channels) = match ready_rx.recv_timeout(limit) {
             Ok(opened) => opened?,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 workers.join_within(worker, Duration::ZERO);
-                return Err(AudioError::Device(
-                    "再生デバイスが応答しません。デバイスの接続を確かめてください。".into(),
-                ));
+                return Err(AudioError::Device(tr!("audioOutput.deviceworkers3").into()));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(AudioError::Device("再生デバイスを開けません。".into()));
+                return Err(AudioError::Device(tr!("audioOutput.deviceworkers4").into()));
             }
         };
         Ok(Self {
@@ -198,10 +195,10 @@ fn open_stream(shared: &Arc<Shared>) -> Result<Opened, AudioError> {
     let host = crate::host::default_host();
     let device = host
         .default_output_device()
-        .ok_or_else(|| AudioError::Device("再生デバイスが見つかりません。".into()))?;
+        .ok_or_else(|| AudioError::Device(tr!("audioOutput.openStream").into()))?;
     let supported = device
         .default_output_config()
-        .map_err(|e| AudioError::Device(format!("再生形式を取得できません: {e}")))?;
+        .map_err(|e| AudioError::Device(tr!("audioOutput.openStream2", e = e)))?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let (rate, channels) = (config.sample_rate, config.channels);
@@ -213,11 +210,14 @@ fn open_stream(shared: &Arc<Shared>) -> Result<Opened, AudioError> {
         SampleFormat::U16 => build::<u16>(&device, &config, consumer, shared),
         SampleFormat::F32 => build::<f32>(&device, &config, consumer, shared),
         SampleFormat::F64 => build::<f64>(&device, &config, consumer, shared),
-        other => Err(AudioError::Device(format!("未対応の再生形式です: {other}"))),
+        other => Err(AudioError::Device(tr!(
+            "audioOutput.openStream3",
+            other = other
+        ))),
     }?;
     stream
         .play()
-        .map_err(|e| AudioError::Device(format!("再生を開始できません: {e}")))?;
+        .map_err(|e| AudioError::Device(tr!("audioOutput.openStream4", e = e)))?;
     Ok((stream, producer, rate, channels))
 }
 
@@ -273,14 +273,12 @@ where
                     K::DeviceNotAvailable | K::StreamInvalidated | K::BackendError
                 ) && let Ok(mut failure) = error_shared.failure.lock()
                 {
-                    failure.get_or_insert_with(|| {
-                        format!("再生デバイスを使えなくなりました: {error}")
-                    });
+                    failure.get_or_insert_with(|| tr!("audioOutput.build", error = error));
                 }
             },
             None,
         )
-        .map_err(|e| AudioError::Device(format!("再生を開始できません: {e}")))
+        .map_err(|e| AudioError::Device(tr!("audioOutput.openStream4", e = e)))
 }
 
 #[cfg(test)]
@@ -288,7 +286,7 @@ mod tests {
     use super::*;
 
     fn workers() -> &'static DeviceWorkers {
-        Box::leak(Box::new(DeviceWorkers::new("試験", 2)))
+        Box::leak(Box::new(DeviceWorkers::new(|| "試験", 2)))
     }
 
     /// 破棄で知らせる、試験用のストリーム。`linger` だけ破棄に時間がかかる。

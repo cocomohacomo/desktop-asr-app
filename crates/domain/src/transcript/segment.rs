@@ -1,5 +1,6 @@
 //! 確定Segmentと本文の文字。
 
+use messages::tr;
 use std::fmt;
 
 use crate::error::{DomainResult, ErrorKind, fail};
@@ -118,12 +119,15 @@ impl SegmentMarks {
         let note = clean(self.note);
         if let Some(h) = &heading {
             if h.chars().any(text::is_line_break) {
-                return fail(ErrorKind::InvalidMark, "見出しに改行は入れられません。");
+                return fail(ErrorKind::InvalidMark, tr!("domainSegment.normalized"));
             }
             if h.chars().count() > MAX_HEADING_CHARS {
                 return fail(
                     ErrorKind::InvalidMark,
-                    format!("見出しは {MAX_HEADING_CHARS} 文字までです。"),
+                    tr!(
+                        "domainSegment.normalized2",
+                        max_heading_chars = MAX_HEADING_CHARS
+                    ),
                 );
             }
         }
@@ -133,7 +137,7 @@ impl SegmentMarks {
         {
             return fail(
                 ErrorKind::InvalidMark,
-                format!("メモは {MAX_NOTE_CHARS} 文字までです。"),
+                tr!("domainSegment.normalized3", max_note_chars = MAX_NOTE_CHARS),
             );
         }
         Ok(Self {
@@ -175,10 +179,10 @@ impl Segment {
         language: Option<String>,
     ) -> DomainResult<Self> {
         if chars.is_empty() {
-            return fail(ErrorKind::SegmentEmpty, "空の発話は確定できません。");
+            return fail(ErrorKind::SegmentEmpty, tr!("domainSegment.segmentNew"));
         }
         if chars.iter().any(|c| c.text.is_empty()) {
-            return fail(ErrorKind::SegmentEmpty, "空の文字は保持できません。");
+            return fail(ErrorKind::SegmentEmpty, tr!("domainSegment.segmentNew2"));
         }
         if chars
             .iter()
@@ -186,14 +190,14 @@ impl Segment {
         {
             return fail(
                 ErrorKind::SegmentContainsLineBreak,
-                "発話内に改行文字は保持できません。",
+                tr!("domainSegment.segmentNew3"),
             );
         }
         let texts: Vec<&str> = chars.iter().map(|c| c.text.as_str()).collect();
         let Some(text) = text::join_stable(&texts) else {
             return fail(
                 ErrorKind::GraphemeBoundary,
-                "書記素クラスタの境界が崩れる文字列は確定できません（結合文字等が隣接文字と結合します）。",
+                tr!("domainSegment.segmentNew4"),
             );
         };
         // 先頭の文字の印は、発話の印にそろえる（同じ区切りを 2 通りに持たない）。
@@ -274,6 +278,13 @@ impl Segment {
     #[must_use]
     pub fn mark_edited(mut self, edited: bool) -> Self {
         self.edited = self.edited || edited;
+        self
+    }
+
+    /// 編集済みの印を外したSegment（分けた発話のうち、利用者が直していない側）。
+    #[must_use]
+    pub fn unmark_edited(mut self) -> Self {
+        self.edited = false;
         self
     }
 

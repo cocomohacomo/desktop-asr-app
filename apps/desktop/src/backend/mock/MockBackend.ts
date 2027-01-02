@@ -1,4 +1,5 @@
 // Mock Backend（UI担当）。Tauri なしでブラウザ・Storybook から画面を確認するための実装。
+import { emptyMetadata, localTimestamp } from "../../app/projectMetadata.ts";
 import { MockChangeLog } from "./changeLog.ts";
 import {
   CONTRACT_VERSION,
@@ -21,7 +22,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
-import { handleEditCommand, opSegmentIds } from "./editOps.ts";
+import { commitRecut, handleEditCommand, opSegmentIds, type EditMutators } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -93,7 +94,7 @@ function speakerSpansForText(
 function defaultPlayback(): PlaybackView {
   return {
     mode: "stop",
-    loopMode: "off",
+    loopMode: "segment",
     loopA: null,
     loopB: null,
     cue: null,
@@ -107,6 +108,9 @@ function defaultPlayback(): PlaybackView {
 export const MOCK_EXISTING_PATHS = [
   "C:/Users/mock/Documents/サンプル会議.vdoc",
 ];
+
+let mockMaximized = false;
+const mockFrameHandlers = new Set<(maximized: boolean) => void>();
 
 export function createMockBackend(name: ScenarioName = "idle"): Backend {
   const scenario = loadScenario(name);
@@ -222,6 +226,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     markProjectDirty(projectBundle);
   };
 
+  /** 録音の開始・終了時刻を、まだ入っていなければ文書情報に入れる（コアと同じ）。 */
+  const fillRecordedTime = (key: "recordedAt" | "recordedEndAt") => {
+    const metadata = projectBundle.project.metadata ?? emptyMetadata();
+    if (metadata[key]) return;
+    projectBundle.project = {
+      ...projectBundle.project,
+      metadata: { ...metadata, [key]: localTimestamp(new Date()) },
+    };
+    markDirty();
+    emitAll([{ type: "ProjectChanged", project: structuredClone(projectBundle.project) }]);
+  };
+
   const patchSegment = (
     segmentId: string,
     mutate: (segment: SegmentView) => SegmentView | null,
@@ -233,7 +249,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の発話がありません。",
+        message: "対象のセグメントがありません。",
       };
     }
     if (current.locked) {
@@ -344,7 +360,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     mode: PlaybackView["loopMode"],
   ): { start: number; end: number; looping: boolean } | null => {
     const total = document.audio?.totalSamples ?? RATE * 60;
-    if (mode === "off") return { start: 0, end: total, looping: false };
+    if (mode === "off" || (mode === "segment" && document.segments.length === 0)) return { start: 0, end: total, looping: false };
     if (mode === "segment") {
       const seg = document.segments.find((s) => s.id === playback.segmentId);
       return seg && seg.end > seg.start ? { start: seg.start, end: seg.end, looping: true } : null;
@@ -395,10 +411,11 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       status: "rejected",
       code: "Locked",
       message:
-        projectBundle.project.readOnly + " 別名で保存すると編集できます。",
+        projectBundle.project.readOnly + " 名前を付けて保存すると編集できます。",
     };
   };
 
+  const alarm = { timer: 0, handlers: new Set<() => void>() };
   return {
     kind: "mock",
     contractVersion: async () => CONTRACT_VERSION,
@@ -425,6 +442,21 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       !path.toLowerCase().includes("nowrite"),
     tempDir: async () => "C:/Users/mock/AppData/Local/Temp/desktop-asr",
     // ブラウザでは別のタブ（小窓）で録音のミニウィンドウを開く（同じ録音シナリオの Mock）。
+    windowFrame: {
+      system: "linux",
+      drag: () => {},
+      minimize: () => {},
+      toggleMaximize() {
+        mockMaximized = !mockMaximized;
+        for (const handler of mockFrameHandlers) handler(mockMaximized);
+      },
+      close: () => {},
+      onMaximized(handler) {
+        mockFrameHandlers.add(handler);
+        handler(mockMaximized);
+        return () => mockFrameHandlers.delete(handler);
+      },
+    },
     openRecorderWindow: async () => {
       window.open(
         `${window.location.pathname}?view=recorder#recording`,
@@ -440,6 +472,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       window.close();
     },
     // タスクバーの代わりにタブの題で見せる。
+    setAlarm: async (at) => {
+      window.clearTimeout(alarm.timer);
+      if (at === null) return;
+      alarm.timer = window.setTimeout(() => {
+        for (const handler of alarm.handlers) handler();
+      }, Math.min(2 ** 31 - 1, Math.max(0, at - Date.now() + 5)));
+    },
+    onAlarm(handler) {
+      alarm.handlers.add(handler);
+      return () => alarm.handlers.delete(handler);
+    },
+    documentsDir: async () => "C:/Users/mock/Documents",
     setTaskbarStatus: async ({ label }) => {
       window.document.title = label ? `${label} — VDoc Studio` : "VDoc Studio";
     },
@@ -514,6 +558,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           },
         ]);
         startRecordingStreams();
+        fillRecordedTime("recordedAt");
         return { status: "accepted" };
       }
 
@@ -555,6 +600,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           };
         }
         clearStreamTimers();
+        fillRecordedTime("recordedEndAt");
         const jobId = recordingJobId;
         emitAll([{ type: "PartialCleared", jobId }]);
         status = {
@@ -576,13 +622,16 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
               code: playback.loopMode === "segment" ? "NoTargetSegment" : "InvariantViolation",
               message:
                 playback.loopMode === "segment"
-                  ? "ループする発話がありません。本文にカーソルを置いてください。"
+                  ? "くり返すセグメントがありません。本文にカーソルを置いてください。"
                   : "A-B ループの A と B を両方決めてください。",
             };
           }
           const caret = document.segments.find((s) => s.id === playback.segmentId)?.start;
           const at = playback.cue ?? caret ?? span.start;
-          playbackPosition = Math.min(Math.max(at, span.start), span.end - 1);
+          playbackPosition =
+            span.looping && (at < span.start || at >= span.end)
+              ? span.start
+              : Math.min(Math.max(at, span.start), span.end - 1);
           playback = { ...playback, mode: "playing", cue: null };
           startPlaybackStreams();
         } else if (command.mode === "paused") {
@@ -606,7 +655,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             code: command.mode === "segment" ? "NoTargetSegment" : "InvariantViolation",
             message:
               command.mode === "segment"
-                ? "ループする発話がありません。本文にカーソルを置いてください。"
+                ? "くり返すセグメントがありません。本文にカーソルを置いてください。"
                 : "A-B ループの A と B を両方決めてください。",
           };
         }
@@ -630,7 +679,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         }
         playback = { ...playback, loopA: a, loopB: b };
         if (playback.loopMode === "range" && !loopSpan("range")) {
-          playback = { ...playback, loopMode: "off" };
+          playback = { ...playback, loopMode: loopSpan("segment") || playback.mode !== "playing" ? "segment" : "off" };
         }
         emitPlayback();
         return { status: "accepted" };
@@ -646,7 +695,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             playback = { ...playback, cue: null };
           }
         } else if (playback.loopMode === "segment" && segment) {
-          playbackPosition = segment.start;
+          if (playbackPosition < segment.start || playbackPosition >= segment.end) playbackPosition = segment.start;
           emitStream({ type: "PlaybackPosition", position: playbackPosition });
         }
         emitPlayback();
@@ -660,7 +709,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         const span = segment && loopSpan(command.loopMode);
         if (!segment || !span) {
           playback = before;
-          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+          return { status: "rejected", code: "NoTargetSegment", message: "セグメントが見つかりません。" };
         }
         // 文字ごとの時刻は持たないので、文字の位置で割り振る。
         const { length } = graphemes(segment.text);
@@ -778,9 +827,13 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "MoveChunkBoundary" ||
         command.type === "JoinIntoChunk" ||
         command.type === "ExtractChunk" ||
+        command.type === "CreateChunk" ||
+        command.type === "RecutChunk" ||
+        command.type === "ClearRange" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
+        command.type === "SplitAt" ||
         command.type === "BreakParagraph" ||
         command.type === "JoinParagraph" ||
         command.type === "MergeSegments" ||
@@ -830,6 +883,24 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      const editMutators: EditMutators = {
+        getDocument: () => document,
+        setDocument: (next) => {
+          document = next;
+        },
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        pushHistory,
+        undoEvent,
+        emitAll,
+        nextSegmentSerial: () => nextSegmentSerial,
+        bumpSegmentSerial: () => {
+          nextSegmentSerial += 1;
+        },
+        markDirty,
+      };
       const recognitionResult = handleRecognitionCommand(
         command,
         recognitionBundle,
@@ -843,6 +914,23 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             status = next;
           },
           emitAll,
+          // 1 秒に満たない区間では、文字が出なかったことにする。
+          insertHeard: (heard) => {
+            if (heard.to - heard.from < RATE) {
+              emitAll([
+                {
+                  type: "Notice",
+                  level: "info",
+                  code: "chunkNotHeard",
+                  message: "選んだ区間から文字は出ませんでした（Mock）。",
+                },
+              ]);
+              return;
+            }
+            const text = "ここは新しく認識した文です。";
+            if (heard.type === "RecutChunk") commitRecut(editMutators, { start: heard.from, end: heard.to }, text);
+            else void this.invoke({ ...heard, baseDocRevision: document.docRevision, text });
+          },
         },
       );
       if (recognitionResult) return recognitionResult;
@@ -894,24 +982,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      const editResult = handleEditCommand(command, {
-        getDocument: () => document,
-        setDocument: (next) => {
-          document = next;
-        },
-        getStatus: () => status,
-        setStatus: (next) => {
-          status = next;
-        },
-        pushHistory,
-        undoEvent,
-        emitAll,
-        nextSegmentSerial: () => nextSegmentSerial,
-        bumpSegmentSerial: () => {
-          nextSegmentSerial += 1;
-        },
-        markDirty,
-      });
+      const editResult = handleEditCommand(command, editMutators);
       if (editResult) return editResult;
 
       if (command.type === "TrimAudio") {
@@ -956,12 +1027,23 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      if (command.type === "SplitAt") {
+        // Mock は文字の時刻を持たないので、等間隔とみなす。
+        const segment = document.segments.findLast((s) => s.start < command.at && command.at < s.end);
+        const length = segment ? graphemes(segment.text).length : 0;
+        if (!segment || length < 2) {
+          return { status: "rejected", code: "SplitAtEdge", message: "ここには分けられる文字がありません。" };
+        }
+        const share = (command.at - segment.start) / (segment.end - segment.start);
+        const offset = Math.min(length - 1, Math.max(1, Math.round(share * length)));
+        return this.invoke({ ...command, type: "SplitSegment", at: { segmentId: segment.id, offset } });
+      }
       if (command.type === "LocateText") {
         const { at } = command;
         const index = document.segments.findIndex((s) => s.id === at.segmentId);
         const segment = document.segments[index];
         if (!segment) {
-          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+          return { status: "rejected", code: "NoTargetSegment", message: "セグメントが見つかりません。" };
         }
         // Mock は文字の時刻を持たないので、等間隔とみなす。
         const length = graphemes(segment.text).length;
@@ -1261,7 +1343,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           level: "warning",
           code: "readOnly",
           message:
-            projectBundle.project.readOnly + " 別名で保存すると編集できます。",
+            projectBundle.project.readOnly + " 名前を付けて保存すると編集できます。",
         });
       }
       emit(openEvents, [handler]);

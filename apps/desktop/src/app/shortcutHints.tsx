@@ -4,6 +4,7 @@ import {
   type Bindings,
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * 部品のツールチップに出すキー（UX-11, C3）。保存した割り当てを編集画面が渡し、
@@ -19,14 +20,14 @@ export function withShortcut(
   action: ShortcutAction,
 ): string {
   const keys = bindings[action];
-  return keys.length === 0 ? text : `${text}（${keys.join(" / ")}）`;
+  return keys.length === 0 ? text : tr("common.withKey", { text, key: keys.join(" / ") });
 }
 
 /** 今の割り当てで、いくつかの操作のキーを「（キー / キー）」にする。どれにも無ければ空。 */
 export function useShortcutKeys(...actions: ShortcutAction[]): string {
   const bindings = useContext(ShortcutBindingsContext);
   const keys = actions.flatMap((action) => bindings[action][0] ?? []);
-  return keys.length === 0 ? "" : `（${keys.join(" / ")}）`;
+  return keys.length === 0 ? "" : tr("common.paren", { text: keys.join(" / ") });
 }
 
 /** 今の割り当てで「文言（キー）」を作る。 */

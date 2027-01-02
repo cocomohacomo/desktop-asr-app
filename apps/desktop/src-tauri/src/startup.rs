@@ -5,6 +5,7 @@
 //! 読み終わった知らせが来ないとき（[`SHOW_ANYWAY`]）も主の画面を出し、隠れたままにしない。
 //! 起動に失敗したときは、プロセスと一緒に小さな窓も消える。
 
+use messages::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -38,9 +39,10 @@ pub fn begin() {
 /// `begin` からの時間をログに残す（どこで待たせているかを利用者の PC で確かめるため）。
 pub fn mark(stage: &str) {
     if let Some(started) = STARTED.get() {
-        applog::log(&format!(
-            "起動の時間: {stage} {} ms",
-            started.elapsed().as_millis()
+        applog::log(&tr!(
+            "shellStartup.mark",
+            stage = stage,
+            as_millis = started.elapsed().as_millis()
         ));
     }
 }
@@ -50,8 +52,8 @@ pub fn show_splash(app: &AppHandle) {
     let splash = startup_splash::Splash::show(
         startup_splash::Text {
             name: "VDoc Studio",
-            status: "起動しています…",
-            slow: "初めての起動は、時間がかかることがあります。",
+            status: tr!("shellStartup.showSplash"),
+            slow: tr!("shellStartup.showSplash2"),
         },
         SHOW_ANYWAY,
     );
@@ -61,7 +63,7 @@ pub fn show_splash(app: &AppHandle) {
         std::thread::spawn(move || {
             std::thread::sleep(SHOW_ANYWAY);
             if let Some(window) = app.get_webview_window(window_ui::MAIN) {
-                reveal(&window, "画面（読み込みを待たずに表示）");
+                reveal(&window, tr!("shellStartup.showSplash3"));
             }
         });
     }
@@ -69,7 +71,7 @@ pub fn show_splash(app: &AppHandle) {
 
 /// 主の画面の中身を読み終えた。
 pub fn page_loaded(window: &WebviewWindow) {
-    reveal(window, "画面");
+    reveal(window, tr!("shellStartup.pageLoaded"));
     let (loaded, changed) = &PAGE;
     *loaded.lock().unwrap_or_else(PoisonError::into_inner) = true;
     changed.notify_all();
@@ -109,6 +111,6 @@ pub fn engine_event(event: &CoreEvent) {
         && status.engines.live == LiveEngineState::Ready
         && !ENGINE_READY.swap(true, Ordering::AcqRel)
     {
-        mark("音声認識の準備");
+        mark(tr!("shellStartup.engineEvent"));
     }
 }

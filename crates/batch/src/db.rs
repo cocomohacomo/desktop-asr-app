@@ -3,6 +3,7 @@
 //! 設定・辞書の DB（`store`）とは別のファイルにする: 設定のバックアップから戻しても
 //! Job の状態が巻き戻らない（巻き戻ると完了済みを再処理しうる）ようにするため。
 
+use messages::tr;
 use std::path::Path;
 
 use rand::Rng;
@@ -81,11 +82,13 @@ fn add_staging_id(conn: &mut Connection) -> BatchResult<()> {
 
 /// 大きさ・フレーム数を DB の整数にする。収まらない値は、別の値に化けさせず断る。
 fn to_i64(v: u64) -> BatchResult<i64> {
-    i64::try_from(v).map_err(|_| BatchError(format!("バッチの記録に書けない大きな値です: {v}")))
+    i64::try_from(v).map_err(|_| BatchError(tr!("batchDb.toI64", v = v)))
 }
 
 /// 負の数・知らない状態など、書いたはずのない値。
-const BROKEN_VALUES: &str = "バッチの記録の値が壊れています。もう一度ファイルを追加してください。";
+fn broken_values() -> &'static str {
+    tr!("batchDb.brokenValues")
+}
 
 fn now() -> String {
     vdoc::now_iso8601()
@@ -138,7 +141,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         done,
         total,
         error: if broken {
-            Some(BROKEN_VALUES.into())
+            Some(broken_values().into())
         } else {
             error
         },
@@ -156,8 +159,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 impl JobDb {
     /// 開く（無ければ作る）。壊れている・新しい版なら作り直さずにエラー。
     pub fn open(path: &Path) -> BatchResult<Self> {
-        let conn = Connection::open(path)
-            .map_err(|e| BatchError(format!("バッチの記録を開けません: {e}")))?;
+        let conn = Connection::open(path).map_err(|e| BatchError(tr!("batchDb.open", e = e)))?;
         Self::init(conn)
     }
 
@@ -173,13 +175,11 @@ impl JobDb {
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
         let ok: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if ok != "ok" {
-            return Err(BatchError(format!("バッチの記録が壊れています: {ok}")));
+            return Err(BatchError(tr!("batchDb.init", ok = ok)));
         }
         let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
-            return Err(BatchError(format!(
-                "バッチの記録が新しい版（{version}）のアプリで作られています。"
-            )));
+            return Err(BatchError(tr!("batchDb.init2", version = version)));
         }
         if version == 0 {
             let tx = conn.transaction()?;
@@ -189,9 +189,7 @@ impl JobDb {
                 |r| r.get(0),
             )?;
             if tables > 0 {
-                return Err(BatchError(
-                    "バッチの記録が壊れています（版の記録が無いのに表があります）。".into(),
-                ));
+                return Err(BatchError(tr!("batchDb.init3").into()));
             }
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -292,7 +290,7 @@ impl JobDb {
             all.as_slice(),
         )?;
         if changed == 0 {
-            return Err(BatchError("そのバッチの Job はありません。".into()));
+            return Err(BatchError(tr!("batchDb.update").into()));
         }
         Ok(())
     }
@@ -526,7 +524,7 @@ mod tests {
                 .unwrap();
             let jobs = db.jobs().unwrap();
             assert_eq!(jobs[0].state, JobState::Failed, "{broken}");
-            assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+            assert_eq!(jobs[0].error.as_deref(), Some(broken_values()));
             assert_eq!(jobs[1].state, JobState::Queued);
             assert_eq!(jobs[1].input.size, 2);
             // 壊れた Job に止められず、次の Job へ進む。
@@ -548,7 +546,7 @@ mod tests {
         db.progress(&ids[1], Stage::Recognizing, 11, 10).unwrap();
         let jobs = db.jobs().unwrap();
         assert_eq!(jobs[0].state, JobState::Failed);
-        assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+        assert_eq!(jobs[0].error.as_deref(), Some(broken_values()));
         assert_eq!(jobs[1].state, JobState::Running);
         assert_eq!(jobs[1].error, None);
     }

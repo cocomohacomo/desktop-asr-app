@@ -10,6 +10,7 @@
 //! - それぞれ 7 世代まで。目録（`.json`: 作成日時・種類・大きさ・SHA-256・人数）の無い世代は
 //!   有効としない。戻す前に SHA-256 を確かめ、今のストアを `before-restore-*.oed` に退避する。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 
 use contract::{VoiceprintBackupKind, VoiceprintBackupView};
@@ -96,12 +97,8 @@ fn extension(kind: VoiceprintBackupKind) -> &'static str {
 
 impl VoiceprintBackups {
     pub fn open(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "声紋のバックアップの置き場を作れません（{}）: {e}",
-                dir.display()
-            )
-        })?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| tr!("appVoiceprintBackup.open", dir = dir.display(), e = e))?;
         Ok(Self {
             dir: dir.to_owned(),
         })
@@ -176,7 +173,7 @@ impl VoiceprintBackups {
         };
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         write_atomically(&self.meta_path(id), &json)
-            .map_err(|e| format!("バックアップの目録を書けません: {e}"))?;
+            .map_err(|e| tr!("appVoiceprintBackup.commit", e = e))?;
         self.prune(kind);
         Ok(VoiceprintBackupInfo {
             id: id.to_owned(),
@@ -198,10 +195,10 @@ impl VoiceprintBackups {
         let bytes = match std::fs::read(store_file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("声紋ストアを読めません: {e}")),
+            Err(e) => return Err(tr!("appVoiceprintBackup.backupStore", e = e)),
         };
         if !bytes.starts_with(SEALED_STORE) {
-            return Err("声紋ストアが暗号化されていないため、バックアップを作りません。".into());
+            return Err(tr!("appVoiceprintBackup.backupStore2").into());
         }
         let sha = sha256_hex(&bytes);
         if self
@@ -214,7 +211,8 @@ impl VoiceprintBackups {
         }
         let (id, created_ms) = self.new_id();
         let body = self.body_path(&id, VoiceprintBackupKind::Device);
-        write_atomically(&body, &bytes).map_err(|e| format!("バックアップを書けません: {e}"))?;
+        write_atomically(&body, &bytes)
+            .map_err(|e| tr!("appVoiceprintBackup.backupStore3", e = e))?;
         self.commit(
             &id,
             created_ms,
@@ -238,9 +236,9 @@ impl VoiceprintBackups {
         let body = self.body_path(&id, VoiceprintBackupKind::Passphrase);
         let result = export(&body).and_then(|()| {
             let bytes = std::fs::read(&body)
-                .map_err(|e| format!("書き出したバックアップを読めません: {e}"))?;
+                .map_err(|e| tr!("appVoiceprintBackup.backupWithPassphrase", e = e))?;
             if !bytes.starts_with(SEALED_FILE) {
-                return Err("書き出したバックアップが封印されていません。".into());
+                return Err(tr!("appVoiceprintBackup.backupWithPassphrase2").into());
             }
             self.commit(
                 &id,
@@ -280,12 +278,12 @@ impl VoiceprintBackups {
                     .list()
                     .into_iter()
                     .find(|b| b.id == *id)
-                    .ok_or_else(|| "そのバックアップはありません。".to_owned())?;
+                    .ok_or_else(|| tr!("appVoiceprintBackup.source").to_owned())?;
                 let path = self.body_path(id, info.kind);
                 let bytes =
-                    std::fs::read(&path).map_err(|e| format!("バックアップを読めません: {e}"))?;
+                    std::fs::read(&path).map_err(|e| tr!("appVoiceprintBackup.source2", e = e))?;
                 if sha256_hex(&bytes) != info.sha256 {
-                    return Err("バックアップが目録と一致しません（壊れています）。".into());
+                    return Err(tr!("appVoiceprintBackup.source3").into());
                 }
                 Ok((path, info.kind))
             }
@@ -295,9 +293,7 @@ impl VoiceprintBackups {
                     .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
                     .is_ok();
                 if !ok || head != SEALED_FILE {
-                    return Err(
-                        "パスフレーズで作った声紋のバックアップのファイルではありません。".into(),
-                    );
+                    return Err(tr!("appVoiceprintBackup.source4").into());
                 }
                 Ok((path.clone(), VoiceprintBackupKind::Passphrase))
             }
@@ -313,7 +309,7 @@ impl VoiceprintBackups {
             .dir
             .join(format!("before-restore-{:013}.oed", now_ms()));
         std::fs::copy(store_file, &aside)
-            .map_err(|e| format!("今の声紋ストアを退避できません: {e}"))?;
+            .map_err(|e| tr!("appVoiceprintBackup.setAside", e = e))?;
         self.trim_aside();
         Ok(Some(aside))
     }
@@ -341,11 +337,12 @@ impl VoiceprintBackups {
 
 /// 端末用の世代でストアを置き換える（一時ファイルから）。
 pub fn replace_store(store_file: &Path, backup: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(backup).map_err(|e| format!("バックアップを読めません: {e}"))?;
+    let bytes = std::fs::read(backup).map_err(|e| tr!("appVoiceprintBackup.source2", e = e))?;
     if !bytes.starts_with(SEALED_STORE) {
-        return Err("声紋ストアのバックアップではありません。".into());
+        return Err(tr!("appVoiceprintBackup.replaceStore").into());
     }
-    write_atomically(store_file, &bytes).map_err(|e| format!("声紋ストアを書けません: {e}"))
+    write_atomically(store_file, &bytes)
+        .map_err(|e| tr!("appVoiceprintBackup.replaceStore2", e = e))
 }
 
 /// 退避したストアを元へ戻す（ストアが無かったなら消す）。

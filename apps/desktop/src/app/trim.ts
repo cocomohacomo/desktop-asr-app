@@ -1,6 +1,7 @@
 // 音声の前後の切り取り（ADR-0003 §7.3）。保存するまでは残す範囲を持つだけで、音声も本文も変わらない。
 import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
 import { formatDuration } from "./format.ts";
+import { tr } from "../i18n.ts";
 
 /** 残す範囲の端。`start` より前と `end` より後ろを切り取る。 */
 export type TrimEdge = "start" | "end";
@@ -38,11 +39,11 @@ export function trimTarget({ audio }: TrimDocument, span: SampleSpan): SampleSpa
 export function trimSummary({ audio, trim }: TrimDocument): string | null {
   if (!audio || !trim) return null;
   const parts = [
-    ["先頭", trim.keep.start],
-    ["末尾", audio.totalSamples - trim.keep.end],
+    [tr("trim.trimSummaryParts"), trim.keep.start],
+    [tr("trim.trimSummaryParts2"), audio.totalSamples - trim.keep.end],
   ] as const;
   return parts
     .filter(([, length]) => length > 0)
     .map(([where, length]) => `${where} ${formatDuration(length, audio.sampleRate)}`)
-    .join("と");
+    .join(tr("trim.trimSummaryJoin"));
 }

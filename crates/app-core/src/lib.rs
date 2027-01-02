@@ -42,11 +42,13 @@ mod projector;
 mod recognition;
 mod recording;
 mod recovery;
+mod rename;
 mod replacing;
 mod rerecognition;
 pub mod resources;
 mod settings;
 mod settings_file;
+mod speaker_check;
 mod speaker_fix;
 mod speakers;
 
@@ -55,6 +57,7 @@ mod text_match;
 mod text_recognition;
 mod text_stage;
 mod trim;
+mod unheard;
 mod voiceprint;
 mod voiceprint_backup;
 

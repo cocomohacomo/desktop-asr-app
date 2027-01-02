@@ -479,6 +479,20 @@ fn one_operation_at_a_time() {
     );
 }
 
+/// 前の話者モデルの声紋が残っていると足せない。全員を消せば登録できるので、一覧は使えるままにする。
+#[test]
+fn voiceprints_of_the_old_speaker_model_refuse_a_new_one_but_stay_usable() {
+    let s = with_store("other-model");
+    import(&s, 4, 1);
+    s.store.fail_next(VoiceprintErrorKind::OtherModel);
+    assert_eq!(enroll(&s, None, "佐藤", 0.0, 4.0), CommandResult::Accepted);
+    assert_eq!(settled(&s.events).state, VoiceprintStoreState::Ready);
+    assert_eq!(
+        notice(&s.events),
+        (NoticeLevel::Error, "voiceprintOtherModel".into())
+    );
+}
+
 #[test]
 fn a_store_that_cannot_be_opened_is_read_only() {
     let s = setup("denied", |store| {

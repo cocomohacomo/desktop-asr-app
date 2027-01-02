@@ -15,6 +15,7 @@ use contract::{
     CommandResult, CoreEvent, NoticeLevel, RejectCode, SamplePos, VoiceprintLibraryView,
     VoiceprintProfileView, VoiceprintStoreState,
 };
+use messages::tr;
 
 use std::sync::Arc;
 
@@ -37,6 +38,8 @@ pub enum VoiceprintErrorKind {
     Busy,
     /// ストアを開けない（上書きしない）。
     AccessDenied,
+    /// 登録済みの声紋が別の話者モデルで作られている（比べられないので、足せない）。
+    OtherModel,
     /// その人が居ない。
     NotFound,
     /// 登録に使う話者モデルが無い。
@@ -87,10 +90,31 @@ pub trait Voiceprints: Send {
     }
 }
 
+/// ライブラリの説明が「別の話者モデルで作った声紋」を指すか（ライブラリの `VOICEPRINT_DB.md` §7。
+/// 専用の番号は無く、開けないストアと同じ番号で返る）。
+pub(crate) fn made_with_another_model(message: &str) -> bool {
+    message.contains("another speaker model")
+}
+
+/// 準備の警告から、別の話者モデルの声紋についてのものを抜く。あったら真。
+/// 説明は「;」を含み、2 つの警告に分かれて届く。
+pub(crate) fn take_other_model(warnings: &mut Vec<String>) -> bool {
+    let before = warnings.len();
+    warnings.retain(|w| !made_with_another_model(w));
+    let found = warnings.len() < before;
+    if found {
+        warnings.retain(|w| !w.starts_with("enroll again with this one"));
+    }
+    found
+}
+
 fn adapter_error(error: &asr_adapter::AsrError) -> VoiceprintError {
     use asr_adapter::sys;
     let kind = match error.code() {
         Some(sys::ERR_BUSY) => VoiceprintErrorKind::Busy,
+        Some(sys::ERR_ACCESS_DENIED) if made_with_another_model(&error.to_string()) => {
+            VoiceprintErrorKind::OtherModel
+        }
         Some(sys::ERR_ACCESS_DENIED | sys::ERR_PASSPHRASE_REQUIRED) => {
             VoiceprintErrorKind::AccessDenied
         }
@@ -164,7 +188,7 @@ pub enum VoiceprintService {
 
 impl Default for VoiceprintService {
     fn default() -> Self {
-        Self::Unavailable("ASRライブラリが設定されていません。".into())
+        Self::Unavailable(tr!("appVoiceprint.default").into())
     }
 }
 
@@ -312,22 +336,23 @@ fn backup(
     let backups = ctx
         .backups
         .as_ref()
-        .ok_or_else(|| other("バックアップの置き場がありません。"))?;
+        .ok_or_else(|| other(tr!("appVoiceprint.backup")))?;
     let count = store.list()?.len();
     match passphrase {
         None => {
             let file = store
                 .store_file()
-                .ok_or_else(|| other("声紋ストアの場所がわかりません。"))?;
+                .ok_or_else(|| other(tr!("appVoiceprint.backup2")))?;
             backups
                 .backup_store(&file, count)
                 .map(|made| usize::from(made.is_some()))
                 .map_err(other)
         }
         Some(passphrase) => {
-            let recognizer = ctx.recognizer.as_ref().ok_or_else(|| {
-                other("話者識別の有効な音声認識エンジンが動いていないため、作れません。")
-            })?;
+            let recognizer = ctx
+                .recognizer
+                .as_ref()
+                .ok_or_else(|| other(tr!("appVoiceprint.backup3")))?;
             backups
                 .backup_with_passphrase(count, |path| {
                     recognizer.export_voiceprints(path, &passphrase.0)
@@ -347,11 +372,11 @@ fn restore(
     let backups = ctx
         .backups
         .as_ref()
-        .ok_or_else(|| other("バックアップの置き場がありません。"))?;
+        .ok_or_else(|| other(tr!("appVoiceprint.backup")))?;
     let (path, kind) = backups.source(source).map_err(other)?;
     let file = store
         .store_file()
-        .ok_or_else(|| other("声紋ストアの場所がわかりません。"))?;
+        .ok_or_else(|| other(tr!("appVoiceprint.backup2")))?;
     match kind {
         VoiceprintBackupKind::Device => {
             let aside = backups.set_aside(&file).map_err(other)?;
@@ -361,28 +386,20 @@ fn restore(
                 // 鍵が合わない（別の PC・利用者の世代）: 元のストアへ戻す。
                 put_back(&file, aside.as_deref());
                 let _ = store.reload();
-                return Err(VoiceprintError::new(
-                    e.kind,
-                    "このバックアップはこの PC・この利用者の鍵では開けないため、戻しませんでした。\
-                     別の PC へ移すときはパスフレーズのバックアップを使ってください。",
-                ));
+                return Err(VoiceprintError::new(e.kind, tr!("appVoiceprint.restore")));
             }
             Ok(0)
         }
         VoiceprintBackupKind::Passphrase => {
-            let passphrase =
-                passphrase.ok_or_else(|| other("このバックアップにはパスフレーズが要ります。"))?;
-            let recognizer = ctx.recognizer.as_ref().ok_or_else(|| {
-                other("話者識別の有効な音声認識エンジンが動いていないため、戻せません。")
-            })?;
+            let passphrase = passphrase.ok_or_else(|| other(tr!("appVoiceprint.restore2")))?;
+            let recognizer = ctx
+                .recognizer
+                .as_ref()
+                .ok_or_else(|| other(tr!("appVoiceprint.restore3")))?;
             backups.set_aside(&file).map_err(other)?;
             recognizer
                 .import_voiceprints(&path, &passphrase.0)
-                .map_err(|e| {
-                    other(format!(
-                        "戻せません（パスフレーズが違う、または壊れています。声紋ストアは変えていません）: {e}"
-                    ))
-                })?;
+                .map_err(|e| other(tr!("appVoiceprint.restore4", e = e)))?;
             let _ = store.reload();
             Ok(0)
         }
@@ -398,7 +415,7 @@ fn read_mono(
     let failed = |e: audio::AudioError| {
         VoiceprintError::new(
             VoiceprintErrorKind::Other,
-            format!("登録する音声を読めません: {e}"),
+            tr!("appVoiceprint.readMono", e = e),
         )
     };
     let mut reader = audio::open_source(source).map_err(failed)?;
@@ -490,7 +507,7 @@ impl Default for VoiceprintState {
     fn default() -> Self {
         Self {
             store: VoiceprintStoreState::Unavailable {
-                reason: "ASRライブラリが設定されていません。".into(),
+                reason: tr!("appVoiceprint.default").into(),
             },
             profiles: Vec::new(),
             working: false,
@@ -570,7 +587,7 @@ impl Core {
         if self.voiceprints.working {
             return rejected(
                 RejectCode::VoiceprintBusy,
-                "声紋ストアの前の操作が終わるまでお待ちください。",
+                tr!("appVoiceprint.voiceprintReady"),
             );
         }
         Ok(())
@@ -597,36 +614,46 @@ impl Core {
         self.voiceprint_ready(true)?;
         let name = display_name.trim();
         if name.is_empty() {
-            return reject(RejectCode::InvariantViolation, "名前を入力してください。");
+            return reject(
+                RejectCode::InvariantViolation,
+                tr!("appVoiceprint.enrollVoiceprint"),
+            );
         }
         if self.recording.is_some() {
-            return reject(RejectCode::Locked, "録音中は声紋を登録できません。");
+            return reject(RejectCode::Locked, tr!("appVoiceprint.enrollVoiceprint2"));
         }
         let Some(audio) = &self.recognition.audio else {
-            return reject(RejectCode::FeatureUnavailable, "登録する音声がありません。");
+            return reject(
+                RejectCode::FeatureUnavailable,
+                tr!("appVoiceprint.enrollVoiceprint3"),
+            );
         };
         let (source, rate, frames) = (audio.source.clone(), audio.sample_rate, audio.frames);
         let (start, end) = (from.0, to.0.min(frames));
         if start >= end {
-            return reject(RejectCode::NoValidTime, "登録する音声の範囲がありません。");
+            return reject(
+                RejectCode::NoValidTime,
+                tr!("appVoiceprint.enrollVoiceprint4"),
+            );
         }
         #[allow(clippy::cast_precision_loss)] // 2^52 フレームを超える音声は無い
         let seconds = (end - start) as f64 / f64::from(rate.max(1));
         if seconds < *ENROLL_SECONDS.start() {
             return reject(
                 RejectCode::NoValidTime,
-                format!(
-                    "声紋の登録には {:.0} 秒以上の音声が必要です（選んだ範囲は {seconds:.1} 秒）。",
-                    ENROLL_SECONDS.start()
+                tr!(
+                    "appVoiceprint.enrollVoiceprint5",
+                    start = format_args!("{:.0}", ENROLL_SECONDS.start()),
+                    seconds = format_args!("{:.1}", seconds)
                 ),
             );
         }
         if seconds > *ENROLL_SECONDS.end() {
             return reject(
                 RejectCode::InvariantViolation,
-                format!(
-                    "一度に登録できるのは {:.0} 秒までです。",
-                    ENROLL_SECONDS.end()
+                tr!(
+                    "appVoiceprint.enrollVoiceprint6",
+                    end = format_args!("{:.0}", ENROLL_SECONDS.end())
                 ),
             );
         }
@@ -634,7 +661,7 @@ impl Core {
             Some(id) if self.profile(id).is_none() => {
                 return reject(
                     RejectCode::UnknownVoiceprint,
-                    "その人は声紋ストアにいません。",
+                    tr!("appVoiceprint.enrollVoiceprint7"),
                 );
             }
             Some(id) => id.to_owned(),
@@ -657,7 +684,10 @@ impl Core {
         self.voiceprint_ready(true)?;
         let name = display_name.trim();
         if name.is_empty() {
-            return reject(RejectCode::InvariantViolation, "名前を入力してください。");
+            return reject(
+                RejectCode::InvariantViolation,
+                tr!("appVoiceprint.enrollVoiceprint"),
+            );
         }
         self.known_profile(id)?;
         Ok(self.start_voiceprint_op(VoiceprintOp::Rename {
@@ -700,17 +730,14 @@ impl Core {
     ) -> Outcome {
         self.voiceprint_ready(false)?;
         if self.recording.is_some() || self.current_job().is_some() {
-            return reject(
-                RejectCode::Locked,
-                "録音・認識の間は声紋を戻せません。終わってからやり直してください。",
-            );
+            return reject(RejectCode::Locked, tr!("appVoiceprint.restoreVoiceprints"));
         }
         let (source, kind) = match (backup_id, path) {
             (Some(id), None) => {
                 let Some(info) = self.voiceprints.backups.iter().find(|b| b.id == id) else {
                     return reject(
                         RejectCode::UnknownItem,
-                        "そのバックアップはありません。一覧を読み直してください。",
+                        tr!("appVoiceprint.restoreVoiceprints2"),
                     );
                 };
                 (RestoreSource::Backup(id.to_owned()), info.kind)
@@ -722,7 +749,7 @@ impl Core {
             _ => {
                 return reject(
                     RejectCode::InvalidSetting,
-                    "戻すバックアップ（一覧の世代かファイル）を 1 つ選んでください。",
+                    tr!("appVoiceprint.restoreVoiceprints3"),
                 );
             }
         };
@@ -731,7 +758,7 @@ impl Core {
             (VoiceprintBackupKind::Passphrase, None) => {
                 return reject(
                     RejectCode::InvalidSetting,
-                    "このバックアップを戻すにはパスフレーズが要ります。",
+                    tr!("appVoiceprint.restoreVoiceprints4"),
                 );
             }
             (VoiceprintBackupKind::Device, _) => None,
@@ -745,13 +772,16 @@ impl Core {
         if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
             return rejected(
                 RejectCode::InvalidSetting,
-                format!("パスフレーズは {MIN_PASSPHRASE_CHARS} 文字以上にしてください。"),
+                tr!(
+                    "appVoiceprint.passphraseForEngine",
+                    min_passphrase_chars = MIN_PASSPHRASE_CHARS
+                ),
             );
         }
         if passphrase.chars().any(char::is_control) {
             return rejected(
                 RejectCode::InvalidSetting,
-                "パスフレーズに改行・タブなどは使えません。".into(),
+                tr!("appVoiceprint.passphraseForEngine2").into(),
             );
         }
         if !matches!(
@@ -761,8 +791,7 @@ impl Core {
         {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                "パスフレーズのバックアップには、話者識別を有効にした音声認識エンジンの準備が要ります。"
-                    .into(),
+                tr!("appVoiceprint.passphraseForEngine3").into(),
             );
         }
         Ok(Passphrase(passphrase.to_owned()))
@@ -774,7 +803,7 @@ impl Core {
         } else {
             Err(CommandResult::rejected(
                 RejectCode::UnknownVoiceprint,
-                "その人は声紋ストアにいません。",
+                tr!("appVoiceprint.enrollVoiceprint7"),
             ))
         }
     }
@@ -787,13 +816,11 @@ impl Core {
             Ok(()) => VoiceprintStoreState::Ready,
             Err(e) if e.kind == VoiceprintErrorKind::AccessDenied => {
                 VoiceprintStoreState::AccessDenied {
-                    reason: "声紋ストアを開けません（別のユーザー・PCで作られた、鍵が無い、または改ざんされています）。\
-                             元のPC・ユーザーで開いてください。ストアは上書きしません。"
-                        .into(),
+                    reason: tr!("appVoiceprint.voiceprintFinished").into(),
                 }
             }
             Err(e) => VoiceprintStoreState::Unavailable {
-                reason: format!("声紋ストアを使えません: {}", e.message),
+                reason: tr!("appVoiceprint.voiceprintFinished2", message = e.message),
             },
         };
         match &done.profiles {
@@ -805,7 +832,7 @@ impl Core {
             Err(e) if done.status.is_ok() => events.push(notice(
                 NoticeLevel::Error,
                 "voiceprintReadFailed",
-                format!("声紋の一覧を読めません: {}", e.message),
+                tr!("appVoiceprint.voiceprintFinished3", message = e.message),
             )),
             Err(_) => self.voiceprints.profiles.clear(),
         }
@@ -816,7 +843,7 @@ impl Core {
             events.push(notice(
                 NoticeLevel::Warning,
                 "voiceprintBackupFailed",
-                format!("声紋のバックアップを作れません: {reason}"),
+                tr!("appVoiceprint.voiceprintFinished4", reason = reason),
             ));
         }
         match (&done.op, &done.outcome) {
@@ -824,31 +851,36 @@ impl Core {
                 NoticeLevel::Info,
                 "voiceprintBackedUp",
                 String::from(match (passphrase, made) {
-                    (Some(_), _) => "パスフレーズで封印した声紋のバックアップを作りました。パスフレーズは保存していません（忘れると戻せません）。",
-                    (None, 0) => "声紋は前のバックアップから変わっていません。",
-                    (None, _) => "声紋のバックアップを作りました（この PC・この利用者でだけ戻せます）。",
+                    (Some(_), _) => tr!("appVoiceprint.voiceprintFinished5"),
+                    (None, 0) => tr!("appVoiceprint.voiceprintFinished6"),
+                    (None, _) => tr!("appVoiceprint.voiceprintFinished7"),
                 }),
             )),
             (VoiceprintOp::Restore { .. }, Ok(_)) => events.push(notice(
                 NoticeLevel::Info,
                 "voiceprintRestored",
-                format!(
-                    "声紋をバックアップから戻しました（{} 人）。戻す前のストアはバックアップの置き場に残しています。",
-                    self.voiceprints.profiles.len()
+                tr!(
+                    "appVoiceprint.voiceprintFinished8",
+                    count = self.voiceprints.profiles.len()
                 ),
             )),
             (VoiceprintOp::Enroll { name, .. }, Ok(0)) => events.push(notice(
                 NoticeLevel::Warning,
                 "voiceprintTooShort",
-                format!(
-                    "{name} さんの声紋を登録できませんでした。無音を除いて {:.0} 秒以上の声が必要です。",
-                    ENROLL_SECONDS.start()
+                tr!(
+                    "appVoiceprint.voiceprintFinished9",
+                    name = name,
+                    start = format_args!("{:.0}", ENROLL_SECONDS.start())
                 ),
             )),
             (VoiceprintOp::Enroll { name, .. }, Ok(added)) => events.push(notice(
                 NoticeLevel::Info,
                 "voiceprintEnrolled",
-                format!("{name} さんの声紋を登録しました（{added} 区間）。"),
+                tr!(
+                    "appVoiceprint.voiceprintFinished10",
+                    name = name,
+                    added = added
+                ),
             )),
             (_, Ok(_)) => {}
             (op, Err(e)) => events.push(failure_notice(op, e)),
@@ -860,45 +892,47 @@ impl Core {
 
 fn failure_notice(op: &VoiceprintOp, error: &VoiceprintError) -> CoreEvent {
     let what = match op {
-        VoiceprintOp::Refresh => "声紋ストアを読み込めません",
-        VoiceprintOp::Enroll { .. } => "声紋を登録できませんでした",
-        VoiceprintOp::Rename { .. } => "名前を変えられませんでした",
-        VoiceprintOp::SetActive { .. } => "識別に使うかを変えられませんでした",
-        VoiceprintOp::Delete { .. } => "声紋を削除できませんでした",
-        VoiceprintOp::Backup { .. } => "声紋のバックアップを作れませんでした",
-        VoiceprintOp::Restore { .. } => "声紋を戻せませんでした",
+        VoiceprintOp::Refresh => tr!("appVoiceprint.failureNotice"),
+        VoiceprintOp::Enroll { .. } => tr!("appVoiceprint.failureNotice2"),
+        VoiceprintOp::Rename { .. } => tr!("appVoiceprint.failureNotice3"),
+        VoiceprintOp::SetActive { .. } => tr!("appVoiceprint.failureNotice4"),
+        VoiceprintOp::Delete { .. } => tr!("appVoiceprint.failureNotice5"),
+        VoiceprintOp::Backup { .. } => tr!("appVoiceprint.failureNotice6"),
+        VoiceprintOp::Restore { .. } => tr!("appVoiceprint.failureNotice7"),
     };
     match error.kind {
         VoiceprintErrorKind::Busy => notice(
             NoticeLevel::Warning,
             "voiceprintBusy",
-            format!(
-                "{what}。別のプログラムが声紋ストアを書き込み中です。何も変えていないので、しばらくしてからやり直してください。"
-            ),
+            tr!("appVoiceprint.failureNotice8", what = what),
         ),
         VoiceprintErrorKind::AccessDenied => notice(
             NoticeLevel::Error,
             "voiceprintAccessDenied",
-            format!("{what}。声紋ストアを開けません（上書きしません）。"),
+            tr!("appVoiceprint.failureNotice9", what = what),
+        ),
+        VoiceprintErrorKind::OtherModel => notice(
+            NoticeLevel::Error,
+            "voiceprintOtherModel",
+            tr!("appVoiceprint.failureNotice13", what = what),
         ),
         VoiceprintErrorKind::NotFound => notice(
             NoticeLevel::Warning,
             "voiceprintNotFound",
-            format!(
-                "{what}。その人は声紋ストアにいません（別のプログラムで削除された可能性があります）。"
-            ),
+            tr!("appVoiceprint.failureNotice10", what = what),
         ),
         VoiceprintErrorKind::NotReady => notice(
             NoticeLevel::Error,
             "voiceprintModelMissing",
-            format!("{what}。話者モデルが見つかりません。"),
+            tr!("appVoiceprint.failureNotice11", what = what),
         ),
         VoiceprintErrorKind::Quality => notice(
             NoticeLevel::Warning,
             "voiceprintQualityLow",
-            format!(
-                "{what}。{}。雑音の少ない、ひとりの声がはっきり入った区間を選んでください。",
-                error.message
+            tr!(
+                "appVoiceprint.failureNotice12",
+                what = what,
+                message = error.message
             ),
         ),
         VoiceprintErrorKind::Other => notice(

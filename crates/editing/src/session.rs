@@ -4,6 +4,7 @@
 //! - 未確定の変更がある間、編集対象外のSegmentへのキャレット移動・編集を抑止する。
 //! - 確定は1つのUndo単位。編集中に届いた変更範囲外の更新（ASRのFinal等）を保持したまま適用する。
 
+use messages::tr;
 use std::collections::HashSet;
 
 use domain::{
@@ -25,7 +26,9 @@ pub struct EditSession {
     caret: Option<TextPosition>,
 }
 
-const PENDING_MESSAGE: &str = "ほかの発話の編集が途中です。編集を分けて行ってください。";
+fn pending_message() -> &'static str {
+    tr!("editingSession.pendingMessage")
+}
 
 impl EditSession {
     pub fn begin(document: &TranscriptDocument, caret: TextPosition) -> Self {
@@ -69,7 +72,7 @@ impl EditSession {
 
     pub fn move_caret(&mut self, position: TextPosition) -> DomainResult<TextPosition> {
         if !self.can_move_caret_to(position) {
-            return Err(DomainError::new(ErrorKind::PendingEdit, PENDING_MESSAGE));
+            return Err(DomainError::new(ErrorKind::PendingEdit, pending_message()));
         }
         self.caret = Some(position);
         Ok(position)
@@ -79,7 +82,7 @@ impl EditSession {
         let Some(caret) = self.caret else {
             return Err(DomainError::new(
                 ErrorKind::NoTargetSegment,
-                "キャレット位置がありません。",
+                tr!("editingSession.insert"),
             ));
         };
         let result = text_edit::insert(&self.working, caret, input);
@@ -132,7 +135,7 @@ impl EditSession {
                 .segments_before()
                 .any(|id| !self.scope.contains(&id))
             {
-                return Err(DomainError::new(ErrorKind::PendingEdit, PENDING_MESSAGE));
+                return Err(DomainError::new(ErrorKind::PendingEdit, pending_message()));
             }
         }
         // 最初の変更では working == base なので、今回の差分がそのまま scope になる。

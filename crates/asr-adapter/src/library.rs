@@ -1,5 +1,6 @@
 //! ライブラリの読み込みと、エンジンを使わない関数。
 
+use messages::tr;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::ptr;
@@ -117,23 +118,25 @@ fn check_version(version: &str) -> Result<()> {
     }
     let expected = parse(sys::HEADER_VERSION).expect("HEADER_VERSION は x.y.z");
     let Some(actual) = parse(version) else {
-        return Err(AsrError::Incompatible(format!(
-            "ライブラリの版を読めません: {version:?}（想定 {} 以降）",
-            sys::HEADER_VERSION
+        return Err(AsrError::Incompatible(tr!(
+            "asrLibrary.parse",
+            version = format_args!("{:?}", version),
+            header_version = sys::HEADER_VERSION
         )));
     };
     if actual.0 != expected.0 || actual < expected {
-        return Err(AsrError::Incompatible(format!(
-            "ライブラリの版 {version} は使えません（想定 {} 以降、major {}）",
-            sys::HEADER_VERSION,
-            expected.0
+        return Err(AsrError::Incompatible(tr!(
+            "asrLibrary.parse2",
+            version = version,
+            header_version = sys::HEADER_VERSION,
+            expected = expected.0
         )));
     }
     Ok(())
 }
 
 pub(crate) fn cstring(text: &str) -> Result<CString> {
-    CString::new(text).map_err(|_| AsrError::InvalidOptions(format!("NUL を含みます: {text}")))
+    CString::new(text).map_err(|_| AsrError::InvalidOptions(tr!("asrLibrary.cstring", text = text)))
 }
 
 fn c_buffer_text(buffer: &[u8]) -> String {
@@ -165,27 +168,25 @@ impl Library {
         check_version(&info.version)?;
         // 欄は末尾にだけ足される: ネイティブが写し以上なら、写しの範囲は読める。
         if info.event_struct_size < size_of::<sys::AsrEvent>() {
-            return Err(AsrError::Incompatible(format!(
-                "AsrEvent がネイティブ {} バイト < 想定 {} バイト（ライブラリ {}、想定 {} 以降）",
-                info.event_struct_size,
-                size_of::<sys::AsrEvent>(),
-                info.version,
-                sys::HEADER_VERSION
+            return Err(AsrError::Incompatible(tr!(
+                "asrLibrary.load",
+                event_struct_size = info.event_struct_size,
+                asrevent = size_of::<sys::AsrEvent>(),
+                version = info.version,
+                header_version = sys::HEADER_VERSION
             )));
         }
         if info.config_struct_size == 0 {
-            return Err(AsrError::Incompatible(
-                "AsrConfig の大きさを取得できません".into(),
-            ));
+            return Err(AsrError::Incompatible(tr!("asrLibrary.load2").into()));
         }
         // 写しより小さい AsrConfig のライブラリは、写しの末尾の設定を黙って読まない（ABI-001）。
         if info.config_struct_size < size_of::<sys::AsrConfig>() {
-            return Err(AsrError::Incompatible(format!(
-                "AsrConfig がネイティブ {} バイト < 想定 {} バイト（ライブラリ {}、想定 {} 以降）",
-                info.config_struct_size,
-                size_of::<sys::AsrConfig>(),
-                info.version,
-                sys::HEADER_VERSION
+            return Err(AsrError::Incompatible(tr!(
+                "asrLibrary.load3",
+                config_struct_size = info.config_struct_size,
+                asrconfig = size_of::<sys::AsrConfig>(),
+                version = info.version,
+                header_version = sys::HEADER_VERSION
             )));
         }
         Ok(Self {
@@ -234,7 +235,7 @@ impl Library {
             unsafe { (self.api.asr_options_dump)(&raw const config, text.as_ptr(), out, len) }
         })
         .map(|s| serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s)))
-        .ok_or_else(|| AsrError::InvalidOptions("asr_options_dump が失敗しました".into()))
+        .ok_or_else(|| AsrError::InvalidOptions(tr!("asrLibrary.config").into()))
     }
 
     /// モデルをこのライブラリの ONNX Runtime 向けに最適化して保存する（起動の短縮）。
@@ -309,9 +310,7 @@ impl Library {
             return if n == 0 {
                 Ok(Vec::new())
             } else {
-                Err(AsrError::Decode(format!(
-                    "asr_file_unseal: バッファが無いのに {n} バイト"
-                )))
+                Err(AsrError::Decode(tr!("asrLibrary.unsealFile", n = n)))
             };
         }
         let len = buffer_len(n);
@@ -320,7 +319,7 @@ impl Library {
             len.map(|len| unsafe { std::slice::from_raw_parts(out.cast::<u8>(), len) }.to_vec());
         // SAFETY: このライブラリが確保したバッファ（長さが不正でも放す）。
         unsafe { (self.api.asr_buffer_free)(out) };
-        bytes.ok_or_else(|| AsrError::Decode(format!("asr_file_unseal: 不正な大きさ {n}")))
+        bytes.ok_or_else(|| AsrError::Decode(tr!("asrLibrary.unsealFile2", n = n)))
     }
 
     fn file_result(&self, call: &'static str, rc: i32, err: &[u8]) -> Result<()> {

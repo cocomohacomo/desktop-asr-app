@@ -8,6 +8,7 @@
 //!   `asr_engine_set_hotwords`）。
 //! - プロジェクトごとの上書き・追加辞書・既知話者は .vdoc に保存する（ADR-0005 §5・§6）。
 
+use messages::tr;
 use std::path::Path;
 
 use contract::{
@@ -126,7 +127,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self {
             store: None,
-            storage_problem: Some("設定の保存先がありません。".into()),
+            storage_problem: Some(tr!("appSettings.default").into()),
             english: false,
             normalize: true,
             speakers: true,
@@ -147,7 +148,7 @@ impl Default for Settings {
             input_channels: None,
             input_level_test: false,
             rejected: Vec::new(),
-            english_unavailable: Some("音声認識のエンジンがありません。".into()),
+            english_unavailable: Some(tr!("appSettings.default2").into()),
             engine_apply: SettingsApply::Applied,
             hotwords_apply: SettingsApply::Applied,
             dictionaries: Vec::new(),
@@ -239,7 +240,7 @@ impl Settings {
                 Vec::new()
             }
             Err(e) => {
-                let message = format!("{e}（変更はアプリを閉じると失われます）");
+                let message = tr!("appSettings.persist", e = e);
                 self.storage_problem = Some(message.clone());
                 vec![notice(NoticeLevel::Warning, "settingsNotSaved", message)]
             }
@@ -248,18 +249,20 @@ impl Settings {
 }
 
 /// 主言語の候補（コードと表示名）。
-const LANGUAGES: [(&str, &str); 2] = [(MAIN_LANGUAGE, "日本語"), ("en", "英語")];
+fn languages() -> [(&'static str, &'static str); 2] {
+    [
+        (MAIN_LANGUAGE, tr!("appSettings.languages")),
+        ("en", tr!("appSettings.languages2")),
+    ]
+}
 
 /// 主言語にできない理由。主モデルは日本語だけなので、ほかの言語は追加モデル（英語認識）として
 /// 使い、主言語にはできない。
 pub(crate) fn language_unavailable(code: &str) -> Option<String> {
     match code {
         MAIN_LANGUAGE => None,
-        "en" => Some(
-            "英語は追加の言語として認識します（英語認識）。主モデルは日本語だけを同梱しています。"
-                .into(),
-        ),
-        _ => Some(format!("「{code}」のモデルがありません。")),
+        "en" => Some(tr!("appSettings.languageUnavailable").into()),
+        _ => Some(tr!("appSettings.languageUnavailable2", code = code)),
     }
 }
 
@@ -267,10 +270,7 @@ pub(crate) fn language_unavailable(code: &str) -> Option<String> {
 fn mode_note(mode: RecognitionMode) -> Option<String> {
     match mode {
         RecognitionMode::Mix | RecognitionMode::Auto => None,
-        RecognitionMode::Separate => Some(
-            "チャンネルごとに 1 人の話者として認識します。1 チャンネルの音声は mix と同じ結果になります。"
-                .into(),
-        ),
+        RecognitionMode::Separate => Some(tr!("appSettings.modeNote").into()),
     }
 }
 
@@ -298,28 +298,28 @@ fn store_rejection(error: &StoreError) -> (CommandResult, Vec<CoreEvent>) {
 /// ホットワードの規則（ライブラリは `語:重み` を重みとして読むので `:` とタブは使えない）。
 pub fn check_hotwords(terms: &[String]) -> Result<(), String> {
     if terms.len() > MAX_HOTWORDS {
-        return Err(format!("ホットワードは {MAX_HOTWORDS} 語までです。"));
+        return Err(tr!(
+            "appSettings.checkHotwords",
+            max_hotwords = MAX_HOTWORDS
+        ));
     }
     let mut seen = std::collections::HashSet::new();
     for term in terms {
         if term.trim().is_empty() || term.trim() != term {
-            return Err(format!(
-                "ホットワードが空か、前後に空白があります: 「{term}」"
-            ));
+            return Err(tr!("appSettings.checkHotwords2", term = term));
         }
         if term.chars().count() > store::MAX_TEXT_CHARS {
-            return Err(format!(
-                "ホットワードは {} 文字までです: 「{term}」",
-                store::MAX_TEXT_CHARS
+            return Err(tr!(
+                "appSettings.checkHotwords3",
+                max_text_chars = store::MAX_TEXT_CHARS,
+                term = term
             ));
         }
         if term.chars().any(|c| c.is_control() || c == ':') {
-            return Err(format!(
-                "ホットワードに「:」・改行・タブは使えません: 「{term}」"
-            ));
+            return Err(tr!("appSettings.checkHotwords4", term = term));
         }
         if !seen.insert(term.as_str()) {
-            return Err(format!("同じホットワードが 2 回あります: 「{term}」"));
+            return Err(tr!("appSettings.checkHotwords5", term = term));
         }
     }
     Ok(())
@@ -371,9 +371,10 @@ impl Core {
                 }
                 events
             }
-            Err(e) => self.attach_settings_failed(&format!(
-                "{e}。ファイルはそのまま残しています: {}",
-                path.display()
+            Err(e) => self.attach_settings_failed(&tr!(
+                "appSettings.attachSettings",
+                e = e,
+                path = path.display()
             )),
         }
     }
@@ -392,7 +393,7 @@ impl Core {
 
     /// アプリ管理 DB を使えない: メモリ上の設定のまま動き、保存できないことを知らせる。
     pub(crate) fn attach_settings_failed(&mut self, reason: &str) -> Vec<CoreEvent> {
-        let message = format!("{reason}。設定・辞書は保存されません。");
+        let message = tr!("appSettings.attachSettingsFailed", reason = reason);
         self.settings.storage_problem = Some(message.clone());
         self.settings.changed = true;
         vec![notice(NoticeLevel::Error, "settingsUnavailable", message)]
@@ -432,6 +433,11 @@ impl Core {
     pub(crate) fn project_settings_changed(&mut self) {
         self.settings.dictionary_version += 1;
         self.settings.changed = true;
+    }
+
+    /// この文書で話者を識別するか。
+    pub(crate) fn recognizes_speakers(&self) -> bool {
+        self.effective().2
     }
 
     /// 実際に使う英語認識・正文化・話者識別（プロジェクトの上書き、無ければアプリ共通の値）。
@@ -517,7 +523,7 @@ impl Core {
                 effective_recognition_mode: self.effective_recognition_mode(),
                 input_mode_used: s.input_mode_used.clone(),
                 primary_language: s.primary_language.clone(),
-                languages: LANGUAGES
+                languages: languages()
                     .iter()
                     .map(|(code, label)| LanguageOption {
                         code: (*code).into(),
@@ -747,7 +753,7 @@ impl Core {
         {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                format!("英語認識は使えません: {reason}"),
+                tr!("appSettings.setAsrSettings", reason = reason),
             );
         }
         let mut events = Vec::new();
@@ -819,7 +825,10 @@ impl Core {
         {
             return rejected(
                 RejectCode::InvalidSetting,
-                format!("編集者名は改行なしで {MAX_EDITOR_NAME_CHARS} 文字までです。"),
+                tr!(
+                    "appSettings.setChangeHistorySettings",
+                    max_editor_name_chars = MAX_EDITOR_NAME_CHARS
+                ),
             );
         }
         let mut events = Vec::new();
@@ -855,7 +864,7 @@ impl Core {
         {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                format!("主言語にできません: {reason}"),
+                tr!("appSettings.setRecognitionOptions", reason = reason),
             );
         }
         let mut events = Vec::new();
@@ -926,7 +935,7 @@ impl Core {
         {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                format!("英語認識は使えません: {reason}"),
+                tr!("appSettings.setAsrSettings", reason = reason),
             );
         }
         let slot = match setting {
@@ -948,16 +957,19 @@ impl Core {
         if ids.len() > vdoc::MAX_PROJECT_DICTIONARIES {
             return rejected(
                 RejectCode::InvalidSetting,
-                format!(
-                    "プロジェクトで使う辞書は {} 個までです。",
-                    vdoc::MAX_PROJECT_DICTIONARIES
+                tr!(
+                    "appSettings.setProjectDictionaries",
+                    max_project_dictionaries = vdoc::MAX_PROJECT_DICTIONARIES
                 ),
             );
         }
         let mut refs: Vec<vdoc::DictionaryRef> = Vec::new();
         for id in ids {
             if refs.iter().any(|r| r.id == *id) {
-                return rejected(RejectCode::InvalidSetting, "同じ辞書が 2 回あります。");
+                return rejected(
+                    RejectCode::InvalidSetting,
+                    tr!("appSettings.setProjectDictionaries2"),
+                );
             }
             let here = self.settings.dictionaries.iter().find(|d| d.id == *id);
             let known = self
@@ -970,7 +982,7 @@ impl Core {
                 (Some(d), _) if d.common => {
                     return rejected(
                         RejectCode::InvalidSetting,
-                        "共通辞書は常に使うので選ぶ必要はありません。",
+                        tr!("appSettings.setProjectDictionaries3"),
                     );
                 }
                 (Some(d), _) => refs.push(vdoc::DictionaryRef {
@@ -978,7 +990,12 @@ impl Core {
                     name: d.name.clone(),
                 }),
                 (None, Some(r)) => refs.push(r.clone()),
-                (None, None) => return rejected(RejectCode::UnknownItem, "辞書がありません。"),
+                (None, None) => {
+                    return rejected(
+                        RejectCode::UnknownItem,
+                        tr!("appSettings.setProjectDictionaries4"),
+                    );
+                }
             }
         }
         if refs == self.project.settings.dictionaries {
@@ -1001,7 +1018,10 @@ impl Core {
                 if ids.len() > vdoc::MAX_PROJECT_DICTIONARIES {
                     return rejected(
                         RejectCode::InvalidSetting,
-                        format!("既知話者は {} 人までです。", vdoc::MAX_PROJECT_DICTIONARIES),
+                        tr!(
+                            "appSettings.setProjectKnownSpeakers",
+                            max_project_dictionaries = vdoc::MAX_PROJECT_DICTIONARIES
+                        ),
                     );
                 }
                 let profiles = self.voiceprint_profiles();
@@ -1014,7 +1034,10 @@ impl Core {
                 let mut refs: Vec<vdoc::DictionaryRef> = Vec::new();
                 for id in ids {
                     if refs.iter().any(|r| r.id == *id) {
-                        return rejected(RejectCode::InvalidSetting, "同じ人が 2 回あります。");
+                        return rejected(
+                            RejectCode::InvalidSetting,
+                            tr!("appSettings.setProjectKnownSpeakers2"),
+                        );
                     }
                     if let Some(p) = profiles.iter().find(|p| p.id == *id) {
                         refs.push(vdoc::DictionaryRef {
@@ -1026,7 +1049,7 @@ impl Core {
                     } else {
                         return rejected(
                             RejectCode::UnknownVoiceprint,
-                            "声紋ストアにその人が居ません。",
+                            tr!("appSettings.setProjectKnownSpeakers3"),
                         );
                     }
                 }
@@ -1078,7 +1101,7 @@ impl Core {
         let Some(store) = self.settings.store.as_mut() else {
             return Err(rejected(
                 RejectCode::FeatureUnavailable,
-                "辞書を保存できません。",
+                tr!("appSettings.withStore"),
             ));
         };
         f(store).map_err(|e| store_rejection(&e))
@@ -1147,7 +1170,7 @@ impl Core {
             match original {
                 Some(original) => {
                     let Some(slot) = terms.iter_mut().find(|t| t.term == original) else {
-                        return Err(format!("用語「{original}」が見つかりません。"));
+                        return Err(tr!("appSettings.updateDictionaryTerm", original = original));
                     };
                     *slot = term;
                 }
@@ -1167,7 +1190,7 @@ impl Core {
             let before = terms.len();
             terms.retain(|t| t.term != term);
             if terms.len() == before {
-                return Err(format!("用語「{term}」が見つかりません。"));
+                return Err(tr!("appSettings.deleteDictionaryTerm", term = term));
             }
             Ok(())
         })
@@ -1308,21 +1331,26 @@ impl Core {
             .dictionaries
             .iter()
             .find(|d| d.id == target)
-            .map_or_else(|| "ほかの辞書".to_owned(), |d| format!("「{}」", d.name));
+            .map_or_else(
+                || tr!("appSettings.transferDictionaryTerms").to_owned(),
+                |d| format!("「{}」", d.name),
+            );
         let verb = if remove {
-            "移しました"
+            tr!("appSettings.transferDictionaryTerms2")
         } else {
-            "コピーしました"
+            tr!("appSettings.transferDictionaryTerms3")
         };
         let mut events = self.dictionary_terms_event(id);
         events.push(CoreEvent::Notice {
             level: NoticeLevel::Info,
             code: "dictionaryTermsTransferred".into(),
-            message: format!(
-                "{} 語を{name}へ{verb}（追加 {}・同じ用語の置き換え {}）。",
-                summary.added + summary.replaced,
-                summary.added,
-                summary.replaced
+            message: tr!(
+                "appSettings.transferDictionaryTerms4",
+                replaced = summary.added + summary.replaced,
+                name = name,
+                verb = verb,
+                added = summary.added,
+                replaced2 = summary.replaced
             ),
         });
         (CommandResult::Accepted, events)
@@ -1339,7 +1367,7 @@ impl Core {
             CsvSource::Path { path } => crate::dictionary_csv::read_path(Path::new(path)),
             CsvSource::Text { text } => {
                 if text.len() as u64 > crate::dictionary_csv::MAX_CSV_BYTES {
-                    Err("CSV が大きすぎます（16 MB まで）。".into())
+                    Err(crate::dictionary_csv::too_large())
                 } else {
                     Ok(text.clone())
                 }
@@ -1361,11 +1389,13 @@ impl Core {
         }
         self.refresh_dictionaries(true);
         let message = if replace {
-            format!("CSV の {count} 語で辞書を置き換えました。")
+            tr!("appSettings.importDictionaryCsv2", count = count)
         } else {
-            format!(
-                "CSV から {count} 語を取り込みました（追加 {}・同じ用語の置き換え {}）。",
-                summary.added, summary.replaced
+            tr!(
+                "appSettings.importDictionaryCsv3",
+                count = count,
+                added = summary.added,
+                replaced = summary.replaced
             )
         };
         let mut events = self.dictionary_terms_event(id);

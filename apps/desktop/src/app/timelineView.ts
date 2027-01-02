@@ -6,12 +6,13 @@ import {
 } from "./keyboardShortcuts.ts";
 import type {
   ChunkEdge,
-  RecognitionLock,
   SegmentView,
   SpeakerView,
 } from "@desktop-asr/contract";
 import { loadPref, savePref } from "./localPref.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
+import { tr } from "../i18n.ts";
+import { BOUNDARY_FINE_MS, CHUNK_EDGE_MS } from "./limits.ts";
 
 /**
  * 縦タイムライン（v3.0, 波形ビューの代わり）の計算。
@@ -56,19 +57,6 @@ export function tickStepSeconds(pps: number, minGap = 48): number {
   return TICK_STEPS_SEC.find((step) => step * pps >= minGap) ?? 3600;
 }
 
-/**
- * 細かい目盛り（数字なし）の間隔（秒）。主目盛りを割り切れて、minGap px 以上あくもののうち最小。
- * 拡大するほど細かくなる（例: 128px/秒なら 0.5 秒ごとの数字に 0.1 秒の目盛り）。無ければ null。
- */
-export function minorTickStepSeconds(pps: number, minGap = 8): number | null {
-  const major = tickStepSeconds(pps);
-  const divides = (step: number) => {
-    const n = major / step;
-    return Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) > 1;
-  };
-  return TICK_STEPS_SEC.find((step) => step < major && step * pps >= minGap && divides(step)) ?? null;
-}
-
 /** 目盛りの数字。1 秒より細かい間隔では小数 1 桁まで出す（`00:12.5`）。 */
 export function formatTick(seconds: number, step: number): string {
   const whole = Math.floor(seconds + 1e-6);
@@ -80,6 +68,43 @@ export function formatTick(seconds: number, step: number): string {
   if (step >= 1) return base;
   const tenth = Math.round((seconds - whole) * 10) % 10;
   return `${base}.${tenth}`;
+}
+
+/** 時刻の目盛り（`14:05:30`）。`seconds` は 0 時からの秒で、日をまたいだら 0 時から数え直す。 */
+export function formatClockTick(seconds: number, step: number): string {
+  const day = ((seconds % 86_400) + 86_400) % 86_400;
+  const whole = Math.floor(day + 1e-6);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const base = [Math.floor(whole / 3600) % 24, Math.floor((whole % 3600) / 60), whole % 60].map(two).join(":");
+  return step >= 1 ? base : `${base}.${Math.round((day - whole) * 10) % 10}`;
+}
+
+/** 発話の区切りの前後は少し重なることがあるので、これより長く重なったときだけ列を分ける（秒）。 */
+const LANE_OVERLAP_SEC = 0.1;
+
+/**
+ * 同じ時間に話している発話（Web会議の自分と相手など）を、左右 2 列に分ける。1 列に重ねると、下の帯が
+ * 隠れて押せない。重ならない発話は入れない（帯の幅いっぱいに出す）。発話は開始順。
+ */
+export function bandLanes(
+  segments: readonly Pick<SegmentView, "id" | "start" | "end">[],
+  rate: number,
+): Map<string, 0 | 1> {
+  const lanes = new Map<string, 0 | 1>();
+  const margin = LANE_OVERLAP_SEC * rate;
+  /** 列ごとの、いちばん後まで続く発話。 */
+  const last: [typeof segments[number] | null, typeof segments[number] | null] = [null, null];
+  for (const segment of segments) {
+    const busy = (lane: 0 | 1) => last[lane] !== null && last[lane].end - segment.start > margin;
+    const lane = busy(0) && !busy(1) ? 1 : 0;
+    const other = last[lane === 0 ? 1 : 0];
+    if (busy(lane === 0 ? 1 : 0) && other) {
+      lanes.set(segment.id, lane);
+      if (!lanes.has(other.id)) lanes.set(other.id, lane === 0 ? 1 : 0);
+    }
+    if (!last[lane] || segment.end >= last[lane].end) last[lane] = segment;
+  }
+  return lanes;
 }
 
 /** 話者の色番号（1〜9。話者メニューの番号と Alt+数字に対応）。10 人目からは 9 色を繰り返す。 */
@@ -135,8 +160,8 @@ export function anchoredScroll(
   return Math.max(0, seconds * toPps - anchorY);
 }
 
-/** タイムラインの上下の余白（px）。先頭・末尾の帯が端に貼りつかないように。 */
-export const TIMELINE_PAD = 12;
+/** タイムラインの上下の余白（px）。先頭・末尾の帯と、その外側の切り取りのつまみが端に貼りつかないように。 */
+export const TIMELINE_PAD = 18;
 
 /** その時刻（サンプル）のタイムライン上の y（px、トラックの上端から）。 */
 export function timelineY(samples: number, rate: number, pps: number): number {
@@ -178,6 +203,90 @@ export function timelineScrollFor(
   return Math.max(0, timelineY(samples, rate, pps) - anchorOffset);
 }
 
+/** 再生中のセグメントを端に置くときの、上（下）の余白（px）。 */
+export const FOLLOW_MARGIN = 24;
+
+/** `samples` までに始まったセグメントのうち、最後のものの添字（無ければ -1）。 */
+export function startedIndex(segments: readonly Pick<SegmentView, "start">[], samples: number): number {
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid]!.start <= samples) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/**
+ * 再生中のタイムラインの scrollTop。セグメントが収まれば中央に、収まらなければ先頭を上端（余白を空けて）に置く。
+ * それで再生位置が見えなくなるなら、再生位置を上端に置く。どれも px（トラックの上端から）。
+ */
+export function followScroll({
+  top,
+  bottom,
+  playhead,
+  height,
+  max,
+}: {
+  top: number;
+  bottom: number;
+  playhead: number;
+  height: number;
+  max: number;
+}): number {
+  const margin = Math.min(FOLLOW_MARGIN, height / 4);
+  const fits = bottom - top <= height - margin * 2;
+  const wanted = fits ? (top + bottom - height) / 2 : top - margin;
+  const visible = playhead >= wanted && playhead <= wanted + height - margin;
+  return Math.min(max, Math.max(0, visible ? wanted : playhead - margin));
+}
+
+/** 本文で選んだセグメントを見せる scrollTop（再生中と同じ規則で、中央か、収まらなければ先頭を上端に）。 */
+export function segmentScroll(
+  segment: Pick<SegmentView, "start" | "end">,
+  rate: number,
+  pps: number,
+  height: number,
+  scrollHeight: number,
+): number {
+  const top = timelineY(segment.start, rate, pps);
+  const bottom = timelineY(segment.end, rate, pps);
+  return followScroll({ top, bottom, playhead: top, height, max: Math.max(0, scrollHeight - height) });
+}
+
+/**
+ * 再生位置 `at` で見せるセグメント（始まりの時刻、無ければ -1）と、その scrollTop。
+ * セグメントの後の無音で再生位置が外へ出るなら、先に次のセグメントを見せる（行き過ぎて戻らないように）。
+ */
+export function followTarget(
+  segments: readonly Pick<SegmentView, "start" | "end">[],
+  at: number,
+  rate: number,
+  pps: number,
+  height: number,
+  scrollHeight: number,
+): { key: number; top: number } {
+  const playhead = timelineY(at, rate, pps);
+  const max = Math.max(0, scrollHeight - height);
+  const put = (segment: Pick<SegmentView, "start" | "end"> | undefined) => {
+    const top = segment ? timelineY(segment.start, rate, pps) : playhead;
+    const bottom = segment ? timelineY(segment.end, rate, pps) : playhead;
+    const wanted = followScroll({ top, bottom, playhead, height, max });
+    // 再生位置に関係なく置ける所と同じなら、このセグメントを見せたまま再生位置も見える。
+    const fits = wanted === followScroll({ top, bottom, playhead: top, height, max });
+    return { key: segment?.start ?? -1, top: wanted, fits };
+  };
+  const index = startedIndex(segments, at);
+  const current = put(segments[index]);
+  const next = segments[index + 1];
+  if (next && !(index >= 0 && (current.fits || at <= segments[index]!.end))) {
+    const ahead = put(next);
+    if (ahead.fits) return ahead;
+  }
+  return current;
+}
+
 /** 引出線の形（ガターの左端の y1 から右端の y2 へ、直線で）。 */
 export function leaderPath(y1: number, y2: number, width: number): string {
   return `M0 ${y1.toFixed(1)}L${width} ${y2.toFixed(1)}`;
@@ -191,7 +300,7 @@ export function timelineBoundaryStep(
   pps: number,
   repeats: number,
 ): number {
-  const base = Math.max(Math.round(rate * 0.01), Math.round((rate / pps) * 2));
+  const base = Math.max(fineBoundaryStep(rate), Math.round((rate / pps) * 2));
   const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
   return base * factor;
 }
@@ -274,7 +383,7 @@ export function chunkIndexAt(chunks: readonly Span[], position: number): number 
 /** キーで端を動かす 1 回分（サンプル）。50 ms から、押し続けると速くなる。 */
 export function chunkEdgeStep(rate: number, repeats: number): number {
   const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
-  return Math.round(rate * 0.05) * factor;
+  return Math.round((rate * CHUNK_EDGE_MS) / 1000) * factor;
 }
 
 /** 動かせる境界を時刻順に並べる（同じ時刻ならチャンク境界が先）。 */
@@ -325,38 +434,6 @@ export function timelineBoundaries(
   return result.sort((a, b) => a.at - b.at || (a.kind === b.kind ? 0 : a.kind === "chunk" ? -1 : 1));
 }
 
-/** その位置にいちばん近い境界のキー。Alt+B で移る先。 */
-export function nearestBoundary(
-  boundaries: readonly TimelineBoundary[],
-  position: number,
-  kind?: TimelineBoundary["kind"],
-): string | null {
-  // 種類を指定したら、その種類があればその中から選ぶ（無ければ全部から）。
-  const pool =
-    kind && boundaries.some((b) => b.kind === kind)
-      ? boundaries.filter((b) => b.kind === kind)
-      : boundaries;
-  let best: { key: string; distance: number } | null = null;
-  for (const boundary of pool) {
-    const distance = Math.abs(boundary.at - position);
-    if (!best || distance < best.distance) best = { key: boundary.key, distance };
-  }
-  return best?.key ?? null;
-}
-
-/** 境界の前後に再認識中の区間が掛かる（境界を動かせない, §16.23.5）。 */
-export function boundaryLockedBy(
-  boundary: TimelineBoundary,
-  locks: readonly RecognitionLock[],
-): boolean {
-  return locks.some((lock) => {
-    const { before, target, after } = lock.window;
-    return [target, before, after].some(
-      (w) => "start" in w && w.start < boundary.max && w.end > boundary.min,
-    );
-  });
-}
-
 /** 時刻の表示（mm:ss.mmm）。 */
 export function formatPrecise(samples: number, rate: number): string {
   const ms = Math.max(0, Math.round((samples / rate) * 1000));
@@ -368,24 +445,11 @@ export function formatPrecise(samples: number, rate: number): string {
 /** 動かした量の表示（+0.120 秒）。 */
 export function formatDelta(samples: number, rate: number): string {
   const seconds = samples / rate;
-  return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
-}
-
-/** 仮境界の次の位置。動かせる範囲に収める（両端から `margin` 以上離す）。 */
-export function nudgeBoundary(
-  boundary: TimelineBoundary,
-  current: number,
-  delta: number,
-  margin: number,
-): number {
-  const min = boundary.min + margin;
-  const max = boundary.max - margin;
-  if (max <= min) return current;
-  return Math.min(max, Math.max(min, Math.round(current + delta)));
+  return tr("timelineView.formatDelta", { value: seconds >= 0 ? "+" : "−", abs: Math.abs(seconds).toFixed(3) });
 }
 
 /**
- * ←→（Shift ならチャンク境界だけ）で移る境界のキー（時刻順, §16.20.2）。
+ * Tab（Shift+←→ ならチャンク境界だけ）で移る境界のキー（時刻順, §16.20.2）。
  * 今の境界が無ければ、`position`（再生位置）より後（→）・前（←）の最も近い境界。
  * `kind` を指定したら、その種類の境界だけを順にたどる（今の境界が別の種類でも、その時刻から探す）。
  */
@@ -447,5 +511,5 @@ export function boundaryKeyAction(
 
 /** 細かく動かすときの 1 回分（10 ms）。 */
 export function fineBoundaryStep(rate: number): number {
-  return Math.max(1, Math.round(rate * 0.01));
+  return Math.max(1, Math.round((rate * BOUNDARY_FINE_MS) / 1000));
 }

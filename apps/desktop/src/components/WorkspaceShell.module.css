@@ -13,9 +13,10 @@
   align-items: center;
   gap: 12px;
   height: var(--layout-header-height);
-  padding: 0 12px;
+  padding-left: 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
+  user-select: none;
 }
 
 .app {
@@ -37,6 +38,15 @@
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 窓のボタンの手前に寄せる。 */
+.reservation {
+  margin-left: auto;
+}
+
+.reservation + * {
+  margin-left: 0;
 }
 
 .body {

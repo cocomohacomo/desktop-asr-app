@@ -8,6 +8,7 @@
 //! 出力を失ったとき（既定のデバイスが変わった・外れた）は、鳴らしていれば止めて知らせる。
 //! 開き直すのは次に鳴らすときで、その時点の既定のデバイスを使う。止まっている間に失っても知らせない。
 
+use messages::tr;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -42,9 +43,7 @@ pub trait OutputSink: Send {
     /// 使えなくなった出力を開き直す。音量は引き継ぐ。
     /// レート・チャンネル数・`played_frames` は変わることがある。
     fn reopen(&mut self) -> Result<(), AudioError> {
-        Err(AudioError::Device(
-            "この出力先はデバイスの再オープンに対応していません。".into(),
-        ))
+        Err(AudioError::Device(tr!("audioPlayer.reopen").into()))
     }
 }
 
@@ -212,7 +211,7 @@ impl Player {
         let worker = thread::Builder::new()
             .name("playback".into())
             .spawn(move || Worker::new(sink, on_report).run(&worker_control))
-            .map_err(|e| AudioError::Device(format!("再生スレッドを起動できません: {e}")))?;
+            .map_err(|e| AudioError::Device(tr!("audioPlayer.start", e = e)))?;
         Ok(Self {
             control,
             worker: Some(worker),
@@ -594,7 +593,7 @@ mod tests {
         fn reopen(&mut self) -> Result<(), AudioError> {
             let mut s = self.state.lock().unwrap();
             if s.gone {
-                return Err(AudioError::Device("デバイスが無い".into()));
+                return Err(AudioError::Device(tr!("audioPlayer.reopen2").into()));
             }
             s.failure = None;
             s.reopened += 1;
@@ -694,7 +693,9 @@ mod tests {
         let (player, sink, rx) = player();
         player.play(Box::new(Ramp(100_000)), once(0, 1_600));
         until_ended(&rx);
-        sink.state.lock().unwrap().failure = Some("既定のデバイスが変わった".into());
+        sink.state.lock().unwrap().failure = Some(
+            tr!("audioPlayer.losingTheOutputWhileStoppedIsSilentAndTheNextPlayReopensIt").into(),
+        );
         player.stop();
         player.set_volume(0.5);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
@@ -718,7 +719,9 @@ mod tests {
         thread::sleep(Duration::from_millis(60));
         {
             let mut s = sink.state.lock().unwrap();
-            s.failure = Some("抜かれた".into());
+            s.failure = Some(
+                tr!("audioPlayer.losingTheOutputWhilePlayingStopsOnceAndPlayWorksAgain").into(),
+            );
             s.gone = true;
         }
         let failed = |message: &str| {
@@ -729,12 +732,14 @@ mod tests {
                 }
             }
         };
-        failed("抜かれた");
+        failed(tr!(
+            "audioPlayer.losingTheOutputWhilePlayingStopsOnceAndPlayWorksAgain"
+        ));
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
 
         // 出力がまだ無ければ、鳴らすたびに理由を知らせる。戻れば鳴る。
         player.play(Box::new(Ramp(100_000)), once(0, 1_600));
-        failed(&AudioError::Device("デバイスが無い".into()).to_string());
+        failed(&AudioError::Device(tr!("audioPlayer.reopen2").into()).to_string());
         sink.state.lock().unwrap().gone = false;
         player.play(Box::new(Ramp(100_000)), once(0, 1_600));
         until_ended(&rx);

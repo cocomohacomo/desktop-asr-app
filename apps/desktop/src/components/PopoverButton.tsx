@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isTab } from "../app/keyboardShortcuts.ts";
 import { IconButton, type IconButtonProps } from "./IconButton.tsx";
 import styles from "./PopoverButton.module.css";
 
@@ -9,12 +10,16 @@ export interface MenuItem {
   label: string;
   /** 項目の下に出す短い説明。 */
   note?: string;
+  /** 載せたときの説明。 */
+  tip?: string;
   /** 右に出す値（A・B の時刻など）かキー。 */
   hint?: string;
   icon?: LucideIcon;
   /** 選択肢なら、今それを選んでいるか。 */
   checked?: boolean;
   disabled?: boolean;
+  /** この項目の前に区切りの線を引く。 */
+  divided?: boolean;
   /** 押しても閉じない（A・B を続けて置くなど）。 */
   stay?: boolean;
   onSelect: () => void;
@@ -23,13 +28,17 @@ export interface MenuItem {
 export interface PopoverButtonProps extends Omit<IconButtonProps, "onClick" | "children"> {
   /** 開いたときの中身。`close` で閉じ、ボタンへフォーカスを戻す。 */
   children: (close: () => void) => ReactNode;
+  /** 面を出す側。画面の下のバーでは上に出す。 */
+  side?: "below" | "above";
+  /** 開く直前に呼ぶ。 */
+  onOpen?: () => void;
 }
 
 /**
- * 押すと下に小さな面を開くボタン。ヘッダーの欄は横にスクロールするので、面は画面に固定して出す。
+ * 押すと下か上に小さな面を開くボタン。
  * 外を押す・Esc・幅が変わると閉じる。
  */
-export function PopoverButton({ children, ...button }: PopoverButtonProps) {
+export function PopoverButton({ children, side = "below", onOpen, ...button }: PopoverButtonProps) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -46,14 +55,21 @@ export function PopoverButton({ children, ...button }: PopoverButtonProps) {
     const at = anchor.getBoundingClientRect();
     const left = Math.min(at.left, window.innerWidth - panel.offsetWidth - 8);
     panel.style.left = `${Math.max(8, left)}px`;
-    panel.style.top = `${at.bottom + 4}px`;
-    panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
+    const below = window.innerHeight - at.bottom;
+    // 上に出すときは、タイトルバーの窓のボタンに重ねない。
+    if (side === "above" || (below < 240 && at.top > below)) {
+      panel.style.bottom = `${window.innerHeight - at.top + 4}px`;
+      panel.style.maxHeight = `${Math.max(120, at.top - 64)}px`;
+    } else {
+      panel.style.top = `${at.bottom + 4}px`;
+      panel.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
+    }
     const first =
       panel.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ??
       panel.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)");
     first?.focus({ preventScroll: true });
     first?.scrollIntoView({ block: "center" });
-  }, [open]);
+  }, [open, side]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +93,10 @@ export function PopoverButton({ children, ...button }: PopoverButtonProps) {
         {...button}
         aria-haspopup="true"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen(!open);
+        }}
       />
       {open &&
         createPortal(
@@ -87,13 +106,14 @@ export function PopoverButton({ children, ...button }: PopoverButtonProps) {
             role="group"
             aria-label={button.label}
             data-nontext=""
+            data-popover=""
             onKeyDown={(event) => {
               if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 event.stopPropagation();
                 close();
               }
-              if (event.key === "Tab") setOpen(false);
+              if (isTab(event.nativeEvent)) setOpen(false);
             }}
           >
             {children(close)}
@@ -128,8 +148,9 @@ export function MenuItems({ items, close }: { items: readonly MenuItem[]; close:
             type="button"
             role={item.checked === undefined ? "menuitem" : "menuitemradio"}
             aria-checked={item.checked}
-            className={styles.item}
+            className={`${styles.item} ${item.divided ? styles.divided : ""}`}
             disabled={item.disabled}
+            title={item.tip}
             onClick={() => {
               if (!item.stay) close();
               item.onSelect();

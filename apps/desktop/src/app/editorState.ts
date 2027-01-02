@@ -1,3 +1,5 @@
+import { tr } from "../i18n.ts";
+
 /**
  * 本文ペインの状態表示（pen.dev APP-01〜06 のフッター・見出し・保存の案内）。
  * コアの状態（録音・保存・再認識のロック・再生）と、画面だけが持つ編集中の状態から決める。
@@ -14,18 +16,18 @@ export interface EditorStateInput {
 
 /** フッターの状態文（優先度の高い状態だけを出す）。 */
 export function editorStateLabel(state: EditorStateInput): string {
-  if (state.saving) return "保存中は本文を編集できません";
-  if (state.recording) return "録音中 · 確定済みの本文は編集できます";
-  if (state.locked) return "対象区間をロック中 · 対象外は編集・再生できます";
+  if (state.saving) return tr("editorState.editorStateLabel");
+  if (state.recording) return tr("editorState.editorStateLabel2");
+  if (state.locked) return tr("editorState.editorStateLabel3");
   if (state.editing) {
-    return `${state.playing ? "再生中" : "再生停止中"} · 編集中`;
+    return tr("editorState.editorStateLabel6", { value: state.playing ? tr("editorState.editorStateLabel4") : tr("editorState.editorStateLabel5") });
   }
-  return state.playing ? "再生中 · 本文は編集できます" : "再生停止中";
+  return state.playing ? tr("editorState.editorStateLabel7") : tr("editorState.editorStateLabel5");
 }
 
 /** 本文ペインの見出し。 */
 export function transcriptTitle(saving: boolean): string {
-  return saving ? "文字起こし · 保存中は編集不可" : "文字起こし";
+  return saving ? tr("editorState.transcriptTitle") : tr("common.transcription");
 }
 
 export type SaveBanner =
@@ -69,13 +71,13 @@ export function nextSaveBanner(
 }
 
 export const SAVE_BANNER_TEXT = {
-  savingLock: "保存中 · 本文と音声区間の編集は一時停止",
+  savingLock: tr("editorState.saveBannerTextSavingLock"),
   savingSnapshot:
-    "保存開始時点までを保存します。以後の録音・認識結果は保存後に反映します。",
-  savedTitle: "開始時点まで保存しました",
+    tr("editorState.saveBannerTextSavingSnapshot"),
+  savedTitle: tr("editorState.saveBannerTextSavedTitle"),
   savedBody:
-    "保存開始後に届いた録音・認識結果は現在の文書に反映され、次の保存対象になります。",
-  failedTitle: "保存できませんでした",
+    tr("editorState.saveBannerTextSavedBody"),
+  failedTitle: tr("editorState.saveBannerTextFailedTitle"),
   failedBody:
-    "直前の .vdoc は変更されていません。原因を確かめて再試行してください。",
+    tr("editorState.saveBannerTextFailedBody"),
 } as const;

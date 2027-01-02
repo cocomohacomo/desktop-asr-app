@@ -1,4 +1,6 @@
 import type { DictionaryView } from "@desktop-asr/contract";
+import { DICTIONARY_TEXT_MAX } from "./limits.ts";
+import { tr } from "../i18n.ts";
 
 /**
  * 辞書ライブラリ（v3.0）の決まりごと。
@@ -12,12 +14,12 @@ export function dictionaryNameProblem(
   exceptId?: string,
 ): string | null {
   const trimmed = name.trim();
-  if (!trimmed) return "辞書名を入れてください";
-  if (trimmed.length > 64) return "辞書名は 64 文字までです";
+  if (!trimmed) return tr("dictionaryLibrary.dictionaryNameProblem");
+  if (trimmed.length > DICTIONARY_TEXT_MAX) return tr("dictionaryLibrary.dictionaryNameProblem2", { max: DICTIONARY_TEXT_MAX });
   const taken = dictionaries.some(
     (d) => d.id !== exceptId && d.name.trim().toLowerCase() === trimmed.toLowerCase(),
   );
-  return taken ? "同じ名前の辞書があります" : null;
+  return taken ? tr("dictionaryLibrary.dictionaryNameProblem3") : null;
 }
 
 /** 有効にする追加辞書の id（一覧の並び順。共通辞書は含めない）。 */

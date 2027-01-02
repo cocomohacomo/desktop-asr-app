@@ -14,6 +14,7 @@
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
 
+use messages::tr;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -53,6 +54,15 @@ pub enum AudioPayload {
     Original {
         source: AudioSource,
         /// 形式の拡張子（`audio/original.<ext>`）。
+        extension: String,
+        sample_rate: u32,
+        channels: u16,
+        frames: u64,
+        original_name: Option<String>,
+    },
+    /// 取り込んだばかりのファイル。動画なら音声だけを取り出して入れ、ほかは [`Self::Original`] と同じ。
+    Imported {
+        source: AudioSource,
         extension: String,
         sample_rate: u32,
         channels: u16,
@@ -128,8 +138,8 @@ fn io_error(context: &str) -> impl Fn(io::Error) -> VdocError + '_ {
 
 fn zip_error(e: zip::result::ZipError) -> VdocError {
     match e {
-        zip::result::ZipError::Io(io) => VdocError::io("書き込めません", &io),
-        other => VdocError::new(VdocErrorKind::Io, format!("書き込めません: {other}")),
+        zip::result::ZipError::Io(io) => VdocError::io(tr!("vdocWrite.zipError"), &io),
+        other => VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.zipError2", other = other)),
     }
 }
 
@@ -220,7 +230,8 @@ impl Writer {
 
     fn bytes(&mut self, name: &str, required: bool, bytes: &[u8]) -> VdocResult<String> {
         self.put_entry(name, Compression::Deflated, required, |w| {
-            w.write_all(bytes).map_err(io_error("書き込めません"))
+            w.write_all(bytes)
+                .map_err(io_error(tr!("vdocWrite.zipError")))
         })
     }
 
@@ -269,40 +280,30 @@ impl<R: Read> Read for Counted<R> {
 
 /// 読み出し元のバイト列をそのまま写す。
 pub(crate) fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
-    let mut file = File::open(&source.path).map_err(io_error("音声を開けません"))?;
+    let mut file = File::open(&source.path).map_err(io_error(tr!("vdocWrite.copyOriginal")))?;
     let mut reader: Box<dyn Read> = match source.slice {
         None => Box::new(file),
         Some(slice) => {
             file.seek(SeekFrom::Start(slice.offset))
-                .map_err(io_error("音声を読めません"))?;
+                .map_err(io_error(tr!("vdocWrite.copyOriginal2")))?;
             Box::new(file.take(slice.len))
         }
     };
-    io::copy(&mut Counted(&mut reader), out).map_err(io_error("音声を書き込めません"))?;
+    io::copy(&mut Counted(&mut reader), out).map_err(io_error(tr!("vdocWrite.copyOriginal3")))?;
     Ok(())
 }
 
 /// WAV の fmt チャンクに書く byte rate と block align を検証する。
 fn wav_format_fields(rate: u32, channels: u16) -> VdocResult<(u32, u16)> {
     if rate == 0 || channels == 0 {
-        return fail(
-            VdocErrorKind::Io,
-            "録音のサンプルレートまたはチャンネル数が不正です。",
-        );
+        return fail(VdocErrorKind::Io, tr!("vdocWrite.wavFormatFields"));
     }
     let block = u32::from(channels) * 4;
-    let byte_rate = rate.checked_mul(block).ok_or_else(|| {
-        VdocError::new(
-            VdocErrorKind::Io,
-            "録音の WAV byte rate が上限を超えています。",
-        )
-    })?;
-    let block_align = u16::try_from(block).map_err(|_| {
-        VdocError::new(
-            VdocErrorKind::Io,
-            "録音の WAV block align が上限を超えています。",
-        )
-    })?;
+    let byte_rate = rate
+        .checked_mul(block)
+        .ok_or_else(|| VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.wavFormatFields2")))?;
+    let block_align = u16::try_from(block)
+        .map_err(|_| VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.wavFormatFields3")))?;
     Ok((byte_rate, block_align))
 }
 
@@ -315,7 +316,7 @@ fn wav_header(rate: u32, channels: u16, frames: u64, riff_limit: u32) -> VdocRes
     let (byte_rate, block_align) = wav_format_fields(rate, channels)?;
     // `RIFF` の大きさに入る、音声より前の部分: WAVE・fmt・fact・data の見出し。
     let before_data: u64 = 4 + 26 + 12 + 8;
-    let too_long = || VdocError::new(VdocErrorKind::Io, "録音の大きさが上限を超えています。");
+    let too_long = || VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.ds64Len"));
     let data = frames
         .checked_mul(u64::from(block_align))
         .ok_or_else(too_long)?;
@@ -366,10 +367,12 @@ impl AudioPayload {
     /// この音声を書く仕事の大きさ（[`progress`] の単位。調べられなければ 0）。
     pub fn work(&self) -> u64 {
         match self {
-            Self::Original { source, .. } => source.slice.map_or_else(
-                || std::fs::metadata(&source.path).map_or(0, |m| m.len()),
-                |slice| slice.len,
-            ),
+            Self::Original { source, .. } | Self::Imported { source, .. } => {
+                source.slice.map_or_else(
+                    || std::fs::metadata(&source.path).map_or(0, |m| m.len()),
+                    |slice| slice.len,
+                )
+            }
             Self::Recording { source } => audio::open_source(source)
                 .map_or(0, |reader| pcm16_bytes(reader.frames(), reader.channels())),
             Self::Trimmed { source, keep, .. } => audio::open_source(source)
@@ -380,7 +383,7 @@ impl AudioPayload {
 
 fn open_reader(source: &AudioSource) -> VdocResult<Box<dyn AudioReader>> {
     audio::open_source(source)
-        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.openReader", e = e)))
 }
 
 /// 音声の `keep` だけを 1 つの音声として読ませる。
@@ -421,16 +424,16 @@ fn write_wav_within(
 ) -> VdocResult<(u32, u16, u64)> {
     let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
     let header = wav_header(rate, channels, frames, riff_limit)?;
-    let failed = io_error("録音を書き込めません");
+    let failed = io_error(tr!("vdocWrite.writeWavWithin"));
     out.write_all(&header).map_err(&failed)?;
     let (mut position, mut pcm, mut bytes) = (0u64, Vec::new(), Vec::new());
     while position < frames {
         pcm.clear();
         let n = reader
             .read_at(position, 1 << 15, &mut pcm)
-            .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+            .map_err(|e| VdocError::new(VdocErrorKind::Io, tr!("vdocWrite.openReader", e = e)))?;
         if n == 0 {
-            return fail(VdocErrorKind::Io, "録音が途中で終わっています。");
+            return fail(VdocErrorKind::Io, tr!("vdocWrite.writeWavWithin2"));
         }
         bytes.clear();
         for sample in &pcm {
@@ -443,8 +446,68 @@ fn write_wav_within(
     Ok((rate, channels, frames))
 }
 
-/// 原本音声を無圧縮で書く。
-fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> {
+/// 保存先のフォルダに作る、名前の残らない作業用のファイル。強制終了しても OS が片付ける。
+fn scratch_file(target: &Path) -> io::Result<File> {
+    let path = temp_path(target);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let file = options.open(&path)?;
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+/// 動画 `source` の音声だけを作業用のファイルに取り出し、拡張子と一緒に返す（ADR-0003 V-4a）。
+///
+/// 動画でない・取り出せない・小さくならないときは `None`（元のファイルのまま入れる）。
+fn extract_audio(
+    source: &AudioSource,
+    frames: u64,
+    target: &Path,
+) -> VdocResult<Option<(File, &'static str)>> {
+    if !audio::has_video(source).unwrap_or(false) {
+        return Ok(None);
+    }
+    let whole = std::fs::metadata(&source.path).map_or(0, |m| m.len());
+    let failed = io_error(tr!("vdocWrite.extractAudio"));
+    let mut file = scratch_file(target).map_err(&failed)?;
+    let copied = audio::copy_audio(source, frames, &file, &mut progress::advance)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, e.to_string()))?;
+    let extension = if copied {
+        "m4a"
+    } else {
+        // そのまま移せない音声（Vorbis・PCM など）は、復号して録音と同じ形にする。
+        file.set_len(0).map_err(&failed)?;
+        file.seek(SeekFrom::Start(0)).map_err(&failed)?;
+        let mut reader = Clamped(open_reader(source)?);
+        progress::release(whole);
+        progress::reserve(pcm16_bytes(reader.frames(), reader.channels()));
+        let mut out = BufWriter::new(&file);
+        // 壊れていて復号できない動画は、元のまま残す。
+        if !matches!(crate::flac::write(&mut reader, &mut out), Ok(Encoded::Done)) {
+            return Ok(None);
+        }
+        out.flush().map_err(&failed)?;
+        drop(out);
+        "flac"
+    };
+    let size = file.seek(SeekFrom::End(0)).map_err(&failed)?;
+    file.seek(SeekFrom::Start(0)).map_err(&failed)?;
+    if size >= whole {
+        return Ok(None);
+    }
+    progress::reserve(size);
+    Ok(Some((file, extension)))
+}
+
+/// 原本音声を無圧縮で書く。`target` は保存先（作業用のファイルを同じフォルダに作る）。
+fn write_audio(w: &mut Writer, payload: &AudioPayload, target: &Path) -> VdocResult<AudioMeta> {
     Ok(match payload {
         AudioPayload::Original {
             source,
@@ -453,10 +516,25 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
             channels,
             frames,
             original_name,
+        }
+        | AudioPayload::Imported {
+            source,
+            extension,
+            sample_rate,
+            channels,
+            frames,
+            original_name,
         } => {
-            let entry = audio_entry_name(extension);
-            w.put(&entry, Compression::Stored, |out| {
-                copy_original(source, out)
+            let extracted = match payload {
+                AudioPayload::Imported { .. } => extract_audio(source, *frames, target)?,
+                _ => None,
+            };
+            let entry = audio_entry_name(extracted.as_ref().map_or(extension, |(_, e)| e));
+            w.put(&entry, Compression::Stored, |out| match extracted {
+                Some((file, _)) => io::copy(&mut Counted(file), out)
+                    .map(drop)
+                    .map_err(io_error(tr!("vdocWrite.extractAudio"))),
+                None => copy_original(source, out),
             })?;
             AudioMeta {
                 entry,
@@ -476,7 +554,7 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
         } => {
             let inner = open_reader(source)?;
             if keep.end().0 > inner.frames() {
-                return fail(VdocErrorKind::Io, "切り取る範囲が音声の外に出ています。");
+                return fail(VdocErrorKind::Io, tr!("vdocWrite.writeAudio"));
             }
             let cut = Box::new(Cut { inner, keep: *keep });
             write_recording(w, &mut Clamped(cut), original_name.clone())?
@@ -532,12 +610,12 @@ fn copy_entry(
     let sha256 = w.put_entry(&entry.path, entry.compression, entry.required, |out| {
         io::copy(&mut source, out)
             .map(drop)
-            .map_err(io_error("元のファイルの中身を写せません"))
+            .map_err(io_error(tr!("vdocWrite.copyEntry")))
     })?;
     if sha256 != entry.sha256 {
         return fail(
             VdocErrorKind::Corrupt,
-            format!("元のファイルの {} が壊れています。", entry.path),
+            tr!("vdocWrite.copyEntry2", path = entry.path),
         );
     }
     // 未知の項目も含めて、元の Manifest の記録を残す。
@@ -552,18 +630,15 @@ fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
     }
     {
         let Some(source) = &preserved.source else {
-            return fail(
-                VdocErrorKind::Io,
-                "保持しているエントリの元のファイルがありません。",
-            );
+            return fail(VdocErrorKind::Io, tr!("vdocWrite.copyUnknown"));
         };
-        let file = File::open(source).map_err(io_error("元のファイルを開けません"))?;
+        let file = File::open(source).map_err(io_error(tr!("vdocWrite.copyUnknown2")))?;
         let mut old = ZipArchive::new(io::BufReader::new(file)).map_err(zip_error)?;
         for entry in &preserved.unknown_entries {
             let Some(index) = old.index_for_name(&entry.path) else {
                 return fail(
                     VdocErrorKind::Corrupt,
-                    format!("元のファイルに {} がありません。", entry.path),
+                    tr!("vdocWrite.copyUnknown3", path = entry.path),
                 );
             };
             copy_entry(w, &mut old, index, entry.clone())?;
@@ -589,16 +664,16 @@ fn copy_blobs(
         let name = blob_name(sha);
         if old.is_none() {
             let Some(source) = source else {
-                return fail(VdocErrorKind::Io, "保存履歴の元のファイルがありません。");
+                return fail(VdocErrorKind::Io, tr!("vdocWrite.copyBlobs"));
             };
-            let file = File::open(source).map_err(io_error("元のファイルを開けません"))?;
+            let file = File::open(source).map_err(io_error(tr!("vdocWrite.copyUnknown2")))?;
             old = Some(ZipArchive::new(io::BufReader::new(file)).map_err(zip_error)?);
         }
         let archive = old.as_mut().expect("直前で開いた");
         let Some(index) = archive.index_for_name(&name) else {
             return fail(
                 VdocErrorKind::Corrupt,
-                format!("元のファイルに {name} がありません。"),
+                tr!("vdocWrite.copyBlobs2", name = name),
             );
         };
         let raw = archive.by_index_raw(index).map_err(zip_error)?;
@@ -624,6 +699,7 @@ fn copy_blobs(
 fn write_container(
     file: File,
     snapshot: &ProjectSnapshot,
+    target: &Path,
 ) -> VdocResult<(File, Manifest, History)> {
     let mut w = Writer {
         zip: ZipWriter::new(BufWriter::new(file)),
@@ -633,7 +709,7 @@ fn write_container(
     let rate = snapshot.document.sample_rate().hertz();
 
     let audio_meta = match &snapshot.audio {
-        Some(payload) => Some(write_audio(&mut w, payload)?),
+        Some(payload) => Some(write_audio(&mut w, payload, target)?),
         None => None,
     };
 
@@ -721,7 +797,7 @@ fn write_container(
         .finish()
         .map_err(zip_error)?
         .into_inner()
-        .map_err(|e| VdocError::io("書き込めません", e.error()))?;
+        .map_err(|e| VdocError::io(tr!("vdocWrite.zipError"), e.error()))?;
     Ok((file, manifest, history))
 }
 
@@ -763,7 +839,7 @@ fn sync_dir(target: &Path) -> std::io::Result<()> {
 fn sync_dir(_target: &Path) -> std::io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "この OS ではディレクトリエントリの同期を確認できません",
+        tr!("vdocWrite.syncDir"),
     ))
 }
 
@@ -813,20 +889,15 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
     };
     match FileStamp::of(target) {
         Ok(now) if now == expected => Ok(()),
-        Ok(_) => fail(
-            VdocErrorKind::Conflict,
-            "開いた後に別の場所でファイルが更新されています。上書きせずに保存を止めました。",
-        ),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fail(
-            VdocErrorKind::Conflict,
-            "開いた後にファイルが移動・削除されています。上書きせずに保存を止めました。",
-        ),
+        Ok(_) => fail(VdocErrorKind::Conflict, tr!("vdocWrite.checkUnchanged")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fail(VdocErrorKind::Conflict, tr!("vdocWrite.checkUnchanged2"))
+        }
         // 開いたときは読めた ZIP が、今は ZIP として読めない: 外で書き換えられている。
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => fail(
-            VdocErrorKind::Conflict,
-            "開いた後に別の場所でファイルが書き換えられています（ZIP として読めません）。上書きせずに保存を止めました。",
-        ),
-        Err(e) => Err(VdocError::io("保存先を確かめられません", &e)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            fail(VdocErrorKind::Conflict, tr!("vdocWrite.checkUnchanged3"))
+        }
+        Err(e) => Err(VdocError::io(tr!("vdocWrite.checkUnchanged4"), &e)),
     }
 }
 
@@ -878,12 +949,12 @@ fn save_with_stage_hook(
         .write(true)
         .create_new(true)
         .open(&temp)
-        .map_err(io_error("一時ファイルを作れません"))?;
+        .map_err(io_error(tr!("vdocWrite.saveWithStageHook")))?;
     let cleanup = |e: VdocError| {
         let _ = std::fs::remove_file(&temp);
         e
     };
-    let (file, manifest, history) = write_container(file, snapshot).map_err(|e| {
+    let (file, manifest, history) = write_container(file, snapshot, target).map_err(|e| {
         let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
         cleanup(match crate::storage_error::single_file_limit(written) {
             Some(reason) if e.kind == VdocErrorKind::Io => {
@@ -894,17 +965,17 @@ fn save_with_stage_hook(
     })?;
     progress::stage(ProgressStage::Syncing);
     file.sync_all()
-        .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
+        .map_err(|e| cleanup(VdocError::io(tr!("vdocWrite.saveWithStageHook2"), &e)))?;
     drop(file);
     stage_hook(SaveStage::TempSynced)
-        .map_err(|e| cleanup(VdocError::io("一時ファイル同期後の検証障害", &e)))?;
+        .map_err(|e| cleanup(VdocError::io(tr!("vdocWrite.saveWithStageHook3"), &e)))?;
 
     progress::stage(ProgressStage::Verifying);
     progress::release(work);
     let mut project = open_with_limits(&temp, &Limits::default()).map_err(|e| {
         cleanup(VdocError::new(
             e.kind,
-            format!("保存したファイルを検証できません: {}", e.message),
+            tr!("vdocWrite.saveWithStageHook4", message = e.message),
         ))
     })?;
     if !same_files(
@@ -915,18 +986,18 @@ fn save_with_stage_hook(
     {
         return Err(cleanup(VdocError::new(
             VdocErrorKind::Corrupt,
-            "保存したファイルを読み直した内容が一致しません。",
+            tr!("vdocWrite.saveWithStageHook5"),
         )));
     }
 
     stage_hook(SaveStage::TempValidated)
-        .map_err(|e| cleanup(VdocError::io("一時ファイル検証後の障害", &e)))?;
+        .map_err(|e| cleanup(VdocError::io(tr!("vdocWrite.saveWithStageHook6"), &e)))?;
     // 置き換えの直前にもう一度確かめる（書いている間の外部更新）。
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
     stage_hook(SaveStage::BeforeReplace)
-        .map_err(|e| cleanup(VdocError::io("保存先置き換え前の障害", &e)))?;
+        .map_err(|e| cleanup(VdocError::io(tr!("vdocWrite.saveWithStageHook7"), &e)))?;
     crate::storage_error::retry_transient(|| replace_file(&temp, target))
-        .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
+        .map_err(|e| cleanup(VdocError::io(tr!("vdocWrite.saveWithStageHook8"), &e)))?;
     // rename が成功した時点で保存先は新しい内容になっている。ここから先の失敗を
     // Err として返すと、呼び出し側が旧 stamp のままになり次回保存が Conflict する。
     // 検証済み temp の stamp は rename で保持されるため、それをそのまま採用する。

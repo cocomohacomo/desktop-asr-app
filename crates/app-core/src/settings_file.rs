@@ -10,6 +10,7 @@
 //!   ホットワードは足し、辞書は名前で合わせて語を足す（`Store::import`）。
 //! - ファイルは小さいので、コアのスレッドで読み書きする（16 MiB まで）。
 
+use messages::tr;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -130,26 +131,35 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned>(
     version: u32,
 ) -> Result<T, Rejection> {
     let size = std::fs::metadata(path)
-        .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?
+        .map_err(|e| {
+            rejected(
+                RejectCode::FileAccess,
+                tr!("appSettingsFile.readVersioned", e = e),
+            )
+        })?
         .len();
     if size > MAX_FILE_BYTES {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            "設定のファイルとしては大きすぎます。",
+            tr!("appSettingsFile.readVersioned2"),
         ));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?;
+    let bytes = std::fs::read(path).map_err(|e| {
+        rejected(
+            RejectCode::FileAccess,
+            tr!("appSettingsFile.readVersioned", e = e),
+        )
+    })?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
         rejected(
             RejectCode::InvalidSetting,
-            "設定のファイルではありません（JSON として読めません）。",
+            tr!("appSettingsFile.readVersioned3"),
         )
     })?;
     if value.get("format").and_then(|f| f.as_str()) != Some(format) {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            "この取り込みで使うファイルではありません（設定とキーの割り当ては別のファイルです）。",
+            tr!("appSettingsFile.readVersioned4"),
         ));
     }
     match value.get("version").and_then(serde_json::Value::as_u64) {
@@ -157,20 +167,20 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned>(
         Some(v) if v > u64::from(version) => {
             return Err(rejected(
                 RejectCode::InvalidSetting,
-                format!("新しい版（{v}）のアプリで書き出した設定です。アプリを更新してください。"),
+                tr!("appSettingsFile.readVersioned5", v = v),
             ));
         }
         _ => {
             return Err(rejected(
                 RejectCode::InvalidSetting,
-                "設定のファイルの版がわかりません。",
+                tr!("appSettingsFile.readVersioned6"),
             ));
         }
     }
     serde_json::from_value(value).map_err(|e| {
         rejected(
             RejectCode::InvalidSetting,
-            format!("設定のファイルの形が違います: {e}"),
+            tr!("appSettingsFile.readVersioned7", e = e),
         )
     })
 }
@@ -190,7 +200,11 @@ fn prepare(
     if let Err(message) = check_hotwords(&hotwords) {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            format!("ホットワード（合わせて {MAX_HOTWORDS} 語まで）: {message}"),
+            tr!(
+                "appSettingsFile.prepare",
+                max_hotwords = MAX_HOTWORDS,
+                message = message
+            ),
         ));
     }
     if file
@@ -204,7 +218,7 @@ fn prepare(
     {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            "自動保存・バックアップの間隔が正しくありません。",
+            tr!("appSettingsFile.prepare2"),
         ));
     }
     let mut common_seen = false;
@@ -214,13 +228,13 @@ fn prepare(
             if std::mem::replace(&mut common_seen, true) {
                 return Err(rejected(
                     RejectCode::InvalidSetting,
-                    "共通辞書が 2 つあります。",
+                    tr!("appSettingsFile.prepare3"),
                 ));
             }
         } else if !names.insert(d.name.as_str()) {
             return Err(rejected(
                 RejectCode::InvalidSetting,
-                format!("同じ名前の辞書が 2 つあります: 「{}」", d.name),
+                tr!("appSettingsFile.prepare4", d = d.name),
             ));
         }
     }
@@ -247,17 +261,22 @@ fn prepare(
 
 /// 取り込んだ結果の知らせ。`summary` は、ファイルに辞書があったときだけ。
 fn imported_message(summary: Option<&store::ImportSummary>, skipped: &[&str]) -> String {
-    let mut message = String::from("設定を取り込みました");
+    let mut message = String::from(tr!("appSettingsFile.importedMessage"));
     if let Some(summary) = summary {
         let _ = write!(
             message,
-            "（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）",
-            summary.created_dictionaries, summary.added_terms, summary.merged_terms
+            "{}",
+            tr!(
+                "appSettingsFile.importedMessage2",
+                created_dictionaries = summary.created_dictionaries,
+                added_terms = summary.added_terms,
+                merged_terms = summary.merged_terms
+            )
         );
     }
     message.push('。');
     if !skipped.is_empty() {
-        message.push_str("取り込まなかった項目: ");
+        message.push_str(tr!("appSettingsFile.importedMessage3"));
         message.push_str(&skipped.join("、"));
         message.push('。');
     }
@@ -294,7 +313,7 @@ impl Core {
             Err(e) => {
                 return rejected(
                     RejectCode::InvalidSetting,
-                    format!("表示の設定を読めません: {e}"),
+                    tr!("appSettingsFile.exportSettings", e = e),
                 );
             }
         };
@@ -334,18 +353,18 @@ impl Core {
                 vec![CoreEvent::Notice {
                     level: NoticeLevel::Info,
                     code: "settingsExported".into(),
-                    message: "設定を書き出しました（辞書・キーの割り当て・声紋は含みません）。"
-                        .into(),
+                    message: tr!("appSettingsFile.exportSettings2").into(),
                 }],
             ),
             Err(e) => rejected(
                 RejectCode::FileAccess,
-                format!("ファイルに書き込めません: {e}"),
+                tr!("appSettingsFile.exportSettings3", e = e),
             ),
         }
     }
 
     /// `ImportSettings`。
+    #[allow(clippy::too_many_lines)] // 文言の引数を改行して書く分だけ長い
     pub fn import_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
         let mut file = match read_versioned::<SettingsFile>(Path::new(path), FORMAT, VERSION) {
             Ok(file) => file,
@@ -360,7 +379,7 @@ impl Core {
         let mut skipped = Vec::new();
         let english = match file.asr.english {
             Some(true) if self.settings.english_unavailable.is_some() => {
-                skipped.push("英語認識（この PC では使えません）");
+                skipped.push(tr!("appSettingsFile.importSettings"));
                 None
             }
             english => english,
@@ -368,7 +387,7 @@ impl Core {
         let primary_language = file.asr.primary_language.take().filter(|code| {
             let usable = language_unavailable(code).is_none();
             if !usable {
-                skipped.push("主言語（この版では使えません）");
+                skipped.push(tr!("appSettingsFile.importSettings2"));
             }
             usable
         });
@@ -404,7 +423,10 @@ impl Core {
             values.push((HOTWORDS, serde_json::json!(hotwords)));
         }
         let Some(store) = self.settings.store.as_mut() else {
-            return rejected(RejectCode::FeatureUnavailable, "設定を保存できません。");
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                tr!("appSettingsFile.importSettings3"),
+            );
         };
         let summary = match store.import(&values, &dictionaries) {
             Ok(summary) => summary,

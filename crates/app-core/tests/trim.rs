@@ -129,6 +129,7 @@ fn 保存するまでは本文も音声も変えず元に戻せる() {
     assert!(core.project_state().is_dirty());
 
     // 鳴らすのは残す範囲だけ。
+    core.set_loop(contract::LoopMode::Off);
     let (_, _, actions) = core.set_playback_mode(PlaybackMode::Playing);
     let span = actions.iter().find_map(|a| match a {
         app_core::PlaybackAction::Play { range, .. } => Some((range.start, range.end)),
@@ -164,6 +165,18 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
     let dir = dir("save");
     let mut core = recognized(&dir);
     let target = dir.join("会議.vdoc");
+    let metadata = contract::ProjectMetadataView {
+        title: None,
+        description: None,
+        author: None,
+        recorded_at: Some("2026-12-30T10:00:00".into()),
+        recorded_end_at: Some("2026-12-30T10:10:00".into()),
+        location: None,
+        participants: Vec::new(),
+        tags: Vec::new(),
+        custom: Vec::new(),
+    };
+    accept(&mut core, &Command::SetProjectMetadata { metadata });
     save_now(&mut core, target.to_str());
     accept(&mut core, &trim(2 * SECOND, 5 * SECOND));
 
@@ -195,6 +208,14 @@ fn 保存すると音声と本文を廃棄し時刻を数え直す() {
 
     let saved = vdoc::open(&target).unwrap();
     assert_eq!(texts(&saved.document), expected);
+    // 頭の 2 秒を切り取ったので、録音開始時刻も 2 秒遅らせる。
+    let started = Some("2026-12-30T10:00:02");
+    assert_eq!(saved.metadata.recorded_at.as_deref(), started);
+    // 後ろの 1 秒も切り取ったので、終了時刻は 1 秒早める。
+    let ended = saved.metadata.recorded_end_at.as_deref();
+    assert_eq!(ended, Some("2026-12-30T10:09:59"));
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::ProjectChanged { project } if project.metadata.recorded_at.as_deref() == started)));
     let entry = saved.audio.as_ref().unwrap();
     assert_eq!(entry.meta.frames, 3 * SECOND);
     let mut reader = audio::open_source(&entry.source(&target)).unwrap();

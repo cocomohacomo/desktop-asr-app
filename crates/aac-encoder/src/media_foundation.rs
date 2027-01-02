@@ -1,5 +1,6 @@
 //! Windows の Media Foundation で AAC（LC）を MP4 の入れ物に書く。
 
+use messages::tr;
 use std::marker::PhantomData;
 use std::path::Path;
 
@@ -25,9 +26,10 @@ const TICKS: u64 = 10_000_000;
 
 fn failed(what: &str) -> impl Fn(windows::core::Error) -> String {
     move |e| {
-        format!(
-            "Windows の AAC の変換で{what}に失敗しました（{:#010x}）。MP3 か FLAC を選んでください。",
-            e.code().0
+        tr!(
+            "aacMediaFoundation.failed",
+            what = what,
+            code = format_args!("{:#010x}", e.code().0)
         )
     }
 }
@@ -42,10 +44,10 @@ impl Session {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED)
                 .ok()
-                .map_err(failed("準備"))?;
+                .map_err(failed(tr!("aacMediaFoundation.start")))?;
             if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
                 CoUninitialize();
-                return Err(failed("準備")(e));
+                return Err(failed(tr!("aacMediaFoundation.start"))(e));
             }
         }
         Ok(Self(PhantomData))
@@ -83,29 +85,38 @@ impl AacWriter {
     /// `path` に書き始める。`rate` は [`RATES`]、`channels` は [`MAX_CHANNELS`] まで。
     pub fn create(path: &Path, rate: u32, channels: u16) -> Result<Self, String> {
         if !RATES.contains(&rate) || channels == 0 || channels > MAX_CHANNELS {
-            return Err(format!(
-                "AAC で書けない形式です（{rate} Hz・{channels} チャンネル）。"
+            return Err(tr!(
+                "aacMediaFoundation.create",
+                rate = rate,
+                channels = channels
             ));
         }
         let session = Session::start()?;
         // SAFETY: どの呼び出しも、上で始めた Media Foundation の中で、有効な引数だけを渡す。
         let (writer, stream) = unsafe {
             let mut attributes = None;
-            MFCreateAttributes(&raw mut attributes, 1).map_err(failed("準備"))?;
-            let attributes = attributes.ok_or("AAC の変換の準備に失敗しました。")?;
+            MFCreateAttributes(&raw mut attributes, 1)
+                .map_err(failed(tr!("aacMediaFoundation.start")))?;
+            let attributes = attributes.ok_or(tr!("aacMediaFoundation.create2"))?;
             // 拡張子では決めない（書きかけの一時ファイルの名前に書く）。
             attributes
                 .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
-                .map_err(failed("準備"))?;
+                .map_err(failed(tr!("aacMediaFoundation.start")))?;
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attributes)
-                .map_err(failed("ファイルの作成"))?;
-            let output = media_type(rate, channels, true).map_err(failed("形式の設定"))?;
-            let stream = writer.AddStream(&output).map_err(failed("形式の設定"))?;
-            let input = media_type(rate, channels, false).map_err(failed("形式の設定"))?;
+                .map_err(failed(tr!("aacMediaFoundation.create3")))?;
+            let output = media_type(rate, channels, true)
+                .map_err(failed(tr!("aacMediaFoundation.create4")))?;
+            let stream = writer
+                .AddStream(&output)
+                .map_err(failed(tr!("aacMediaFoundation.create4")))?;
+            let input = media_type(rate, channels, false)
+                .map_err(failed(tr!("aacMediaFoundation.create4")))?;
             writer
                 .SetInputMediaType(stream, &input, None)
-                .map_err(failed("形式の設定"))?;
-            writer.BeginWriting().map_err(failed("開始"))?;
+                .map_err(failed(tr!("aacMediaFoundation.create4")))?;
+            writer
+                .BeginWriting()
+                .map_err(failed(tr!("aacMediaFoundation.create5")))?;
             (writer, stream)
         };
         Ok(Self {
@@ -138,7 +149,7 @@ impl AacWriter {
 
     fn usable(&self) -> Result<(), String> {
         if self.failed {
-            return Err("AAC の書き込みに失敗しているため、続けられません。".into());
+            return Err(tr!("aacMediaFoundation.usable").into());
         }
         Ok(())
     }
@@ -148,35 +159,44 @@ impl AacWriter {
         let frames = (interleaved.len() / usize::from(self.channels)) as u64;
         #[cfg(test)]
         if self.fail_at.is_some_and(|at| self.frames >= at) {
-            return Err("書き込みの失敗（試験）".into());
+            return Err(tr!("aacMediaFoundation.writeBlock").into());
         }
         let bytes: Vec<u8> = interleaved
             .iter()
             .flat_map(|s| crate::pcm16(*s).to_le_bytes())
             .collect();
-        let len = u32::try_from(bytes.len()).map_err(|_| "一度に渡す音が長すぎます。")?;
+        let len = u32::try_from(bytes.len()).map_err(|_| tr!("aacMediaFoundation.writeBlock2"))?;
         let start = self.ticks(self.frames);
         let end = self.frames + frames;
         let duration = self.ticks(end) - start;
         // SAFETY: `Lock` が返した領域は `len` バイト以上あり、`Unlock` までの間だけ写す。
         unsafe {
-            let buffer = MFCreateMemoryBuffer(len).map_err(failed("書き込み"))?;
+            let buffer =
+                MFCreateMemoryBuffer(len).map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
             let mut target = std::ptr::null_mut();
             buffer
                 .Lock(&raw mut target, None, None)
-                .map_err(failed("書き込み"))?;
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
-            buffer.Unlock().map_err(failed("書き込み"))?;
-            buffer.SetCurrentLength(len).map_err(failed("書き込み"))?;
-            let sample = MFCreateSample().map_err(failed("書き込み"))?;
-            sample.AddBuffer(&buffer).map_err(failed("書き込み"))?;
-            sample.SetSampleTime(start).map_err(failed("書き込み"))?;
+            buffer
+                .Unlock()
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
+            buffer
+                .SetCurrentLength(len)
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
+            let sample = MFCreateSample().map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
+            sample
+                .AddBuffer(&buffer)
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
+            sample
+                .SetSampleTime(start)
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
             sample
                 .SetSampleDuration(duration)
-                .map_err(failed("書き込み"))?;
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
             self.writer
                 .WriteSample(self.stream, &sample)
-                .map_err(failed("書き込み"))?;
+                .map_err(failed(tr!("aacMediaFoundation.writeBlock3")))?;
         }
         // 渡せた分だけ時刻を進める。
         self.frames = end;
@@ -187,7 +207,7 @@ impl AacWriter {
     pub fn finish(self) -> Result<(), String> {
         self.usable()?;
         // SAFETY: 書き始めた書き手を 1 回だけ終える。
-        unsafe { self.writer.Finalize() }.map_err(failed("仕上げ"))
+        unsafe { self.writer.Finalize() }.map_err(failed(tr!("aacMediaFoundation.finish")))
     }
 
     fn ticks(&self, frames: u64) -> i64 {

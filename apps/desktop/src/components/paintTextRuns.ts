@@ -96,7 +96,9 @@ export function paintTextRuns(
   // 確定した直後は、画面の文字がそのまま文書の文字になる。
   if (matchesRuns(host, next)) return;
   // 作り直すときは、中にあった選択・キャレットを同じ文字の位置へ戻す（文字数が変わっていれば合わせる）。
-  const selection = doc.getSelection();
+  // タイムラインや入力欄を使っている間は戻さない（選択を置くと、フォーカスが本文へ移ってしまう）。
+  const using = !doc.activeElement || doc.activeElement.contains(host);
+  const selection = using ? doc.getSelection() : null;
   const edge = (node: Node | null, offset: number) =>
     node && host.contains(node) ? pointFromDom(node, offset) : null;
   const anchor = edge(selection?.anchorNode ?? null, selection?.anchorOffset ?? 0);

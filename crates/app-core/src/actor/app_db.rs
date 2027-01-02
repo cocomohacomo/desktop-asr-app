@@ -1,5 +1,6 @@
 //! アプリ管理 DB のバックアップの作成・復元（ファイルとスレッド, [`crate::db_backup`]）。
 
+use messages::tr;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
@@ -64,10 +65,7 @@ impl Actor {
                 Err(reason) => self.app_db.unavailable = Some(reason),
             },
             None => {
-                self.app_db.unavailable = Some(
-                    "この環境ではバックアップを暗号化できないため、設定・辞書のバックアップを作りません。"
-                        .into(),
-                );
+                self.app_db.unavailable = Some(tr!("appActorAppDb.openAppDb").into());
             }
         }
         let mut events = Vec::new();
@@ -78,20 +76,19 @@ impl Actor {
             Ok(InterruptedRestore::Completed { aside }) => events.push(notice(
                 NoticeLevel::Warning,
                 "appDbRestoreFinished",
-                format!(
-                    "前回、設定・辞書の復元の途中で終了していましたが、復元は終わっていました。\
-                     戻す前のデータベースは {} に残しています。",
-                    aside.display()
-                ),
+                tr!("appActorAppDb.openAppDb2", aside = aside.display()),
             )),
             Ok(InterruptedRestore::RolledBack) => events.push(notice(
                 NoticeLevel::Warning,
                 "appDbRestoreRolledBack",
-                "前回、設定・辞書の復元の途中で終了したため、復元する前のデータベースに戻しました。"
-                    .into(),
+                tr!("appActorAppDb.openAppDb3").into(),
             )),
             Err(reason) => {
-                events.push(notice(NoticeLevel::Error, "appDbRestoreStuck", reason.clone()));
+                events.push(notice(
+                    NoticeLevel::Error,
+                    "appDbRestoreStuck",
+                    reason.clone(),
+                ));
                 self.app_db.unavailable = Some(reason);
                 events.extend(self.app_db_changed());
                 return events;
@@ -128,11 +125,10 @@ impl Actor {
                         return vec![notice(
                             NoticeLevel::Warning,
                             "appDbRecovered",
-                            format!(
-                                "設定・辞書のデータベースが壊れていたため、{} のバックアップから復元しました。\
-                                 それより後の設定・辞書の変更は失われています。壊れたファイルは {} に残しています。",
-                                info.created_at,
-                                aside.display()
+                            tr!(
+                                "appActorAppDb.recoverAppDb",
+                                created_at = info.created_at,
+                                aside = aside.display()
                             ),
                         )];
                     }
@@ -150,10 +146,7 @@ impl Actor {
         vec![notice(
             NoticeLevel::Error,
             "appDbRecoveryFailed",
-            format!(
-                "壊れた設定・辞書のデータベースをバックアップから戻せません: {}",
-                problems.join(" / ")
-            ),
+            tr!("appActorAppDb.recoverAppDb2", join = problems.join(" / ")),
         )]
     }
 
@@ -166,13 +159,13 @@ impl Actor {
         else {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                "アプリ管理領域が設定されていません。",
+                tr!("appActorAppDb.startAppDbBackup"),
             );
         };
         if !self.core.settings_attached() {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                "設定・辞書のデータベースを開けていないため、バックアップを作れません。",
+                tr!("appActorAppDb.startAppDbBackup2"),
             );
         }
         if self.app_db.working {
@@ -191,7 +184,7 @@ impl Actor {
             self.app_db.working = false;
             return rejected(
                 RejectCode::FileAccess,
-                format!("バックアップを始められません: {e}"),
+                tr!("appActorAppDb.startAppDbBackup3", e = e),
             );
         }
         (
@@ -211,7 +204,10 @@ impl Actor {
             Ok(info) if manual => events.push(notice(
                 NoticeLevel::Info,
                 "appDbBackedUp",
-                format!("設定・辞書をバックアップしました（{}）。", info.created_at),
+                tr!(
+                    "appActorAppDb.appDbBackupFinished",
+                    created_at = info.created_at
+                ),
             )),
             Ok(_) => {}
             Err(reason) => {
@@ -220,7 +216,7 @@ impl Actor {
                 events.push(notice(
                     NoticeLevel::Warning,
                     "appDbBackupFailed",
-                    format!("設定・辞書のバックアップを作れません: {reason}"),
+                    tr!("appActorAppDb.appDbBackupFinished2", reason = reason),
                 ));
             }
         }
@@ -264,20 +260,14 @@ impl Actor {
                 self.app_db
                     .unavailable
                     .clone()
-                    .unwrap_or_else(|| "アプリ管理領域が設定されていません。".into()),
+                    .unwrap_or_else(|| tr!("appActorAppDb.startAppDbBackup").into()),
             );
         };
         if self.app_db.working {
-            return rejected(
-                RejectCode::Locked,
-                "バックアップの作成中です。終わってから戻してください。",
-            );
+            return rejected(RejectCode::Locked, tr!("appActorAppDb.restoreAppDb"));
         }
         let Some(info) = backups.list().into_iter().find(|b| b.id == id) else {
-            return rejected(
-                RejectCode::UnknownItem,
-                "そのバックアップはありません。一覧を読み直してください。",
-            );
+            return rejected(RejectCode::UnknownItem, tr!("appActorAppDb.restoreAppDb2"));
         };
         let scratch = backups.scratch("restore");
         let restored = match backups.extract(id, &scratch) {
@@ -298,13 +288,13 @@ impl Actor {
             .as_ref()
             .map(|c| losses(c, &restored))
             .unwrap_or_default();
-        let mut message = format!(
-            "設定・辞書を {} のバックアップへ戻しました。戻す前のデータベースは {} に残しています。",
-            info.created_at,
-            aside.display()
+        let mut message = tr!(
+            "appActorAppDb.restoreAppDb3",
+            created_at = info.created_at,
+            aside = aside.display()
         );
         if !lost.is_empty() {
-            message.push_str("失われたもの: ");
+            message.push_str(tr!("appActorAppDb.restoreAppDb4"));
             message.push_str(&lost.join("、"));
             message.push('。');
         }

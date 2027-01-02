@@ -3,6 +3,7 @@ import type { BatchView, StatusView } from "@desktop-asr/contract";
 import { useEffect, useRef } from "react";
 import type { Backend } from "../backend/index.ts";
 import { batchFinishMessage, batchFinished, recordingActive, taskbarStatus } from "./windowStatus.ts";
+import { tr } from "../i18n.ts";
 
 export interface WindowStatusInput {
   status: StatusView | null;
@@ -42,7 +43,7 @@ export function useWindowStatus(
   // 閉じるときは題と進み具合を戻す。
   useEffect(
     () => () => {
-      void backend.setTaskbarStatus?.({ label: null, minimizedLabel: "待機中", progress: "none" }).catch(() => {});
+      void backend.setTaskbarStatus?.({ label: null, minimizedLabel: tr("useWindowStatus.minimizedLabel"), progress: "none" }).catch(() => {});
     },
     [backend],
   );

@@ -91,6 +91,7 @@ describe("MockBackend APP-02/03 Stream", () => {
     const stream: StreamEvent[] = [];
     backend.subscribe((e) => events.push(e));
     backend.subscribeStream((e) => stream.push(e));
+    await backend.invoke({ type: "SetLoop", mode: "off" });
     await nextTick();
 
     await expect(
@@ -115,6 +116,7 @@ describe("MockBackend APP-02/03 Stream", () => {
     const backend = createMockBackend("editing");
     const events: CoreEvent[] = [];
     backend.subscribe((e) => events.push(e));
+    await backend.invoke({ type: "SetLoop", mode: "off" });
     await backend.invoke({ type: "Seek", position: 0 });
     await backend.invoke({ type: "SetPlaybackMode", mode: "playing" });
     await backend.invoke({ type: "SetPlaybackMode", mode: "paused" });

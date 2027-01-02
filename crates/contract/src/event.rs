@@ -404,9 +404,12 @@ pub struct ProjectMetadataView {
     /// 作成者・担当者。
     #[serde(default)]
     pub author: Option<String>,
-    /// 収録日時（自由な書き方。画面は `YYYY-MM-DDTHH:MM` で入れる）。
+    /// 録音開始時刻（自由な書き方。画面は `YYYY-MM-DDTHH:MM` で入れる）。録音を始めると本体が入れる。
     #[serde(default)]
     pub recorded_at: Option<String>,
+    /// 録音終了時刻（書き方は `recordedAt` と同じ）。録音を終えると本体が入れる。
+    #[serde(default)]
+    pub recorded_end_at: Option<String>,
     /// 収録場所。
     #[serde(default)]
     pub location: Option<String>,

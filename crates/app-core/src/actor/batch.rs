@@ -1,5 +1,6 @@
 //! バッチ文字起こしの受け付け・状態・実行の管理（ADR-0006）。Job の実行は [`crate::batch`]。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,18 +100,13 @@ fn stage_view(stage: Stage) -> BatchStage {
 }
 
 fn partial_copy(paths: &str) -> String {
-    format!(
-        "途中まで写したとみられるファイルが残っています。中身を確かめ、要らなければ消してください（{paths}）"
-    )
+    tr!("appActorBatch.partialCopy", paths = paths)
 }
 
 /// 待機中の Job を取り消す。公開の続きを待つものは、できている成果物の記録を失わないよう元へ戻す。
 fn cancel(db: &JobDb, job: &Job) -> batch::BatchResult<()> {
     if job.resumes_publish() {
-        db.mark_unconfirmed(
-            &job.id,
-            "成果物の公開の続きを取り消しました。認識の結果は残してあり、「再試行」で続きを行えます。",
-        )
+        db.mark_unconfirmed(&job.id, tr!("appActorBatch.cancel"))
     } else {
         db.set_state(&job.id, JobState::Cancelled, None)
     }
@@ -187,17 +183,16 @@ impl Actor {
     pub(super) fn attach_batch(&mut self, data_dir: Option<&Path>) -> Vec<CoreEvent> {
         let mut events = Vec::new();
         let Some(data_dir) = data_dir else {
-            self.batch.unavailable = Some("アプリ管理領域が設定されていません。".into());
+            self.batch.unavailable = Some(tr!("appActorBatch.attachBatch").into());
             events.extend(self.batch_changed());
             return events;
         };
         if self.services.engines.is_none() {
-            self.batch.unavailable =
-                Some("音声認識のエンジンを作れないため、バッチ処理を使えません。".into());
+            self.batch.unavailable = Some(tr!("appActorBatch.attachBatch2").into());
         }
         let path = data_dir.join(BATCH_DB);
         let opened = std::fs::create_dir_all(data_dir)
-            .map_err(|e| batch::BatchError(format!("アプリ管理領域を作れません: {e}")))
+            .map_err(|e| batch::BatchError(tr!("appActorBatch.attachBatch3", e = e)))
             .and_then(|()| JobDb::open(&path));
         match opened {
             Ok(db) => {
@@ -205,27 +200,25 @@ impl Actor {
                     Ok(report) => {
                         let mut parts = Vec::new();
                         if !report.interrupted.is_empty() {
-                            parts.push(format!(
-                                "処理中だった {} 件を先頭から処理し直します",
-                                report.interrupted.len()
+                            parts.push(tr!(
+                                "appActorBatch.attachBatch4",
+                                count = report.interrupted.len()
                             ));
                         }
                         if !report.completed.is_empty() {
-                            parts.push(format!(
-                                "公開の途中だった {} 件を完了にしました",
-                                report.completed.len()
+                            parts.push(tr!(
+                                "appActorBatch.attachBatch5",
+                                count = report.completed.len()
                             ));
                         }
                         if !report.lost.is_empty() {
-                            parts.push(format!(
-                                "完了した {} 件の成果物が見つかりません（再処理はしていません）",
-                                report.lost.len()
-                            ));
+                            parts
+                                .push(tr!("appActorBatch.attachBatch6", count = report.lost.len()));
                         }
                         if !report.unconfirmed.is_empty() {
-                            parts.push(format!(
-                                "{} 件は成果物を公開し終えたことを確かめられません（一覧のエラーを確かめてください）",
-                                report.unconfirmed.len()
+                            parts.push(tr!(
+                                "appActorBatch.attachBatch7",
+                                count = report.unconfirmed.len()
                             ));
                         }
                         if !report.partial.is_empty() {
@@ -249,14 +242,14 @@ impl Actor {
                                     NoticeLevel::Warning
                                 },
                                 "batchRestored",
-                                format!("前回のバッチ処理を復元しました: {}。", parts.join("、")),
+                                tr!("appActorBatch.attachBatch8", join = parts.join("、")),
                             ));
                         }
                     }
                     Err(e) => events.push(notice(
                         NoticeLevel::Error,
                         "batchRecoveryFailed",
-                        format!("前回のバッチ処理を確かめられません: {e}"),
+                        tr!("appActorBatch.attachBatch9", e = e),
                     )),
                 }
                 self.batch.paused = db.meta(META_PAUSED).ok().flatten().as_deref() == Some("true");
@@ -358,7 +351,7 @@ impl Actor {
                 let Some(db) = self.batch.db.as_ref() else {
                     return events;
                 };
-                let message = format!("処理を始められません: {e}");
+                let message = tr!("appActorBatch.batchSchedule", e = e);
                 let _ = if resuming {
                     db.mark_unconfirmed(&id, &message)
                 } else {
@@ -392,7 +385,7 @@ impl Actor {
             .handle
             .take()
             .and_then(|h| h.join().ok())
-            .unwrap_or_else(|| JobOutcome::Failed("処理が異常終了しました。".into()));
+            .unwrap_or_else(|| JobOutcome::Failed(tr!("appActorBatch.batchDone").into()));
         let mut events = self.record_outcome(id, &outcome, running.reason);
         events.extend(self.batch_schedule());
         events.extend(self.batch_changed());
@@ -425,8 +418,10 @@ impl Actor {
                         NoticeLevel::Warning
                     },
                     "batchFinished",
-                    format!(
-                        "バッチ処理が終わりました（完了 {completed} 件、要対応 {failed} 件）。"
+                    tr!(
+                        "appActorBatch.batchDone2",
+                        completed = completed,
+                        failed = failed
                     ),
                 ));
             }
@@ -462,27 +457,37 @@ impl Actor {
                 events.push(notice(
                     NoticeLevel::Warning,
                     "batchJobFailed",
-                    format!("「{name}」の成果物を確かめられません: {message}"),
+                    tr!(
+                        "appActorBatch.recordOutcome",
+                        name = name,
+                        message = message
+                    ),
                 ));
                 Ok(events)
             }
-            JobOutcome::Failed(message) => db
-                .set_state(id, JobState::Failed, Some(message))
-                .map(|()| {
+            JobOutcome::Failed(message) => {
+                db.set_state(id, JobState::Failed, Some(message)).map(|()| {
                     vec![notice(
                         NoticeLevel::Warning,
                         "batchJobFailed",
-                        format!("「{name}」を処理できませんでした: {message}"),
+                        tr!(
+                            "appActorBatch.recordOutcome2",
+                            name = name,
+                            message = message
+                        ),
                     )]
-                }),
+                })
+            }
             JobOutcome::NeedsInput(message) => db
                 .set_state(id, JobState::NeedsInput, Some(message))
                 .map(|()| {
                     vec![notice(
                         NoticeLevel::Warning,
                         "batchJobNeedsInput",
-                        format!(
-                            "「{name}」の入力ファイルを確かめられません: {message} ファイルを指定し直してください。"
+                        tr!(
+                            "appActorBatch.recordOutcome3",
+                            name = name,
+                            message = message
                         ),
                     )]
                 }),
@@ -491,11 +496,11 @@ impl Actor {
                     Some(StopReason::Cancel) => (JobState::Cancelled, None),
                     Some(StopReason::Shutdown) => (
                         JobState::Interrupted,
-                        Some("アプリの終了で中断しました。次回の起動時に先頭から処理し直します。"),
+                        Some(tr!("appActorBatch.recordOutcome4")),
                     ),
                     Some(StopReason::Pause) | None => (
                         JobState::Interrupted,
-                        Some("一時停止で中断しました。再開すると先頭から処理し直します。"),
+                        Some(tr!("appActorBatch.recordOutcome5")),
                     ),
                 };
                 db.set_state(id, state, message).map(|()| Vec::new())
@@ -506,7 +511,7 @@ impl Actor {
             Err(e) => vec![notice(
                 NoticeLevel::Error,
                 "batchStateNotSaved",
-                format!("バッチの状態を記録できません: {e}"),
+                tr!("appActorBatch.recordOutcome6", e = e),
             )],
         }
     }
@@ -549,7 +554,7 @@ impl Actor {
         self.batch.db.as_ref().ok_or_else(|| {
             CommandResult::rejected(
                 RejectCode::FeatureUnavailable,
-                "バッチの記録を開けていません。",
+                tr!("appActorBatch.batchReady"),
             )
         })
     }
@@ -557,7 +562,7 @@ impl Actor {
     fn batch_job(&self, id: &str) -> Result<Job, CommandResult> {
         let db = self.batch_ready()?;
         db.job(id).ok().flatten().ok_or_else(|| {
-            CommandResult::rejected(RejectCode::UnknownItem, "その Job はありません。")
+            CommandResult::rejected(RejectCode::UnknownItem, tr!("appActorBatch.batchJob"))
         })
     }
 
@@ -575,7 +580,12 @@ impl Actor {
                 job_id,
                 discard_result,
             } => self.remove_batch_job(job_id, discard_result.unwrap_or(false)),
-            _ => return rejected(RejectCode::NotImplemented, "バッチの操作ではありません。"),
+            _ => {
+                return rejected(
+                    RejectCode::NotImplemented,
+                    tr!("appActorBatch.executeBatch"),
+                );
+            }
         };
         let (result, mut events) = outcome;
         if matches!(result, CommandResult::Accepted) {
@@ -593,11 +603,14 @@ impl Actor {
         if output_dir.trim().is_empty() || !dir.is_dir() {
             return rejected(
                 RejectCode::InvalidSetting,
-                "出力先には既にあるフォルダを指定してください。",
+                tr!("appActorBatch.enqueueBatch"),
             );
         }
         if paths.is_empty() {
-            return rejected(RejectCode::InvalidSetting, "入力ファイルを選んでください。");
+            return rejected(
+                RejectCode::InvalidSetting,
+                tr!("appActorBatch.enqueueBatch2"),
+            );
         }
         let mut jobs = Vec::new();
         let mut skipped = Vec::new();
@@ -621,13 +634,13 @@ impl Actor {
         if jobs.is_empty() {
             return rejected(
                 RejectCode::InvalidSetting,
-                format!("登録できるファイルがありません: {}", skipped.join(" / ")),
+                tr!("appActorBatch.enqueueBatch3", join = skipped.join(" / ")),
             );
         }
         let Some(db) = self.batch.db.as_mut() else {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                "バッチの記録を開けていません。",
+                tr!("appActorBatch.batchReady"),
             );
         };
         if let Err(e) = db.enqueue(&jobs) {
@@ -635,12 +648,12 @@ impl Actor {
         }
         let _ = db.set_meta(META_OUTPUT_DIR, output_dir);
         let message = if skipped.is_empty() {
-            format!("{} 件をバッチに登録しました。", jobs.len())
+            tr!("appActorBatch.enqueueBatch4", count = jobs.len())
         } else {
-            format!(
-                "{} 件をバッチに登録しました。登録できなかったファイル: {}",
-                jobs.len(),
-                skipped.join(" / ")
+            tr!(
+                "appActorBatch.enqueueBatch5",
+                count = jobs.len(),
+                join = skipped.join(" / ")
             )
         };
         (
@@ -684,7 +697,7 @@ impl Actor {
         if !job.state.runnable() {
             return rejected(
                 RejectCode::InvalidSetting,
-                "待機・中断・処理中の Job だけを取り消せます。",
+                tr!("appActorBatch.cancelBatchJob"),
             );
         }
         Self::written(self.batch.db.as_ref().map(|db| cancel(db, &job)))
@@ -720,7 +733,7 @@ impl Actor {
             Some(Err(e)) => rejected(RejectCode::FileAccess, e.0),
             None => rejected(
                 RejectCode::FeatureUnavailable,
-                "バッチの記録を開けていません。",
+                tr!("appActorBatch.batchReady"),
             ),
         }
     }
@@ -733,11 +746,12 @@ impl Actor {
         match job.state {
             JobState::Completed => rejected(
                 RejectCode::InvalidSetting,
-                "完了した Job は再処理しません（成果物を上書きしません）。もう一度処理するなら、ファイルを新しく登録してください。",
+                tr!("appActorBatch.retryBatchJob"),
             ),
-            JobState::Queued | JobState::Running | JobState::Publishing => {
-                rejected(RejectCode::InvalidSetting, "待機中・処理中の Job です。")
-            }
+            JobState::Queued | JobState::Running | JobState::Publishing => rejected(
+                RejectCode::InvalidSetting,
+                tr!("appActorBatch.retryBatchJob2"),
+            ),
             JobState::Unconfirmed => {
                 Self::written(self.batch.db.as_ref().map(|db| db.queue_publish(id)))
             }
@@ -778,14 +792,14 @@ impl Actor {
         {
             return rejected(
                 RejectCode::InvalidSetting,
-                "再指定待ち・エラー・取り消し・中断の Job だけ入力を指定し直せます。",
+                tr!("appActorBatch.relocateBatchInput"),
             );
         }
         let new_path = Path::new(path);
         let mismatch = || {
             rejected(
                 RejectCode::InvalidSetting,
-                "登録したファイルと内容が違います。元の Job の入力は差し替えません。別のファイルとして処理するなら、新しく登録してください。",
+                tr!("appActorBatch.relocateBatchInput2"),
             )
         };
         match job.input.check_at(new_path) {
@@ -807,7 +821,7 @@ impl Actor {
         let Some(db) = self.batch.db.as_ref() else {
             return rejected(
                 RejectCode::FeatureUnavailable,
-                "バッチの記録を開けていません。",
+                tr!("appActorBatch.batchReady"),
             );
         };
         if let Err(e) = db
@@ -827,13 +841,13 @@ impl Actor {
         if !job.state.finished() {
             return rejected(
                 RejectCode::InvalidSetting,
-                "終わった Job だけを一覧から外せます（先に取り消してください）。",
+                tr!("appActorBatch.removeBatchJob"),
             );
         }
         if job.state == JobState::Unconfirmed && !discard_result {
             return rejected(
                 RejectCode::InvalidSetting,
-                "認識の結果を公開し終えたことを確かめられていません。「再試行」で続きを行うか、結果を捨てることを確かめてから外してください。",
+                tr!("appActorBatch.removeBatchJob2"),
             );
         }
         // 一時成果物を先に消す。残ったなら記録も残し（再試行と片付けの手掛かり）、そのファイルが無くなれば
@@ -846,7 +860,7 @@ impl Actor {
         if let Some(message) = left {
             return rejected(
                 RejectCode::FileAccess,
-                format!("{message}そのファイルを消すか移すと、この処理を一覧から外せます。"),
+                tr!("appActorBatch.removeBatchJob3", message = message),
             );
         }
         Self::written(self.batch.db.as_ref().map(|db| db.remove(id)))

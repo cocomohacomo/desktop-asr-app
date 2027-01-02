@@ -1,18 +1,20 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { nextTrapIndex } from "../app/focusTrap.ts";
+import { isTab } from "../app/keyboardShortcuts.ts";
 import styles from "./SettingsPanel.module.css";
+import { tr } from "../i18n.ts";
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * 右上の歯車から開く設定のパネル（認識・話者と辞書・エンジン・表示）。
+ * 上部の「設定」から開くパネル（認識・話者と辞書・エンジン・表示）。
  * 本文の上に重ねて出し、外を押す・Esc で閉じる。開いている間は Tab をパネルの中で回し、
- * 閉じたら開く前にフォーカスがあったところ（歯車）へ戻す（R7）。
+ * 閉じたら開く前にフォーカスがあったところ（設定のボタン）へ戻す（R7）。
  */
 export function SettingsPanel({
   onClose,
-  label = "設定",
+  label = tr("common.settings"),
   children,
 }: {
   onClose: () => void;
@@ -30,10 +32,10 @@ export function SettingsPanel({
         ? document.activeElement
         : null;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
         closeRef.current();
       }
-      if (event.key !== "Tab" || !ref.current) return;
+      if (!isTab(event) || !ref.current) return;
       const items = [
         ...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE),
       ].filter((el) => el.offsetParent !== null);
@@ -47,7 +49,7 @@ export function SettingsPanel({
       items[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
-    ref.current?.focus();
+    (ref.current?.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current)?.focus();
     return () => {
       window.removeEventListener("keydown", onKey);
       opener?.focus?.();

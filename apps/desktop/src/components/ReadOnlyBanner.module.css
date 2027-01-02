@@ -12,6 +12,7 @@
 }
 
 .title {
+  flex: none;
   font-weight: 600;
 }
 
@@ -22,4 +23,23 @@
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 狭い窓: 理由を次の段に回し、途中で切らない。 */
+@media (max-width: 600px) {
+  .banner {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: 6px;
+  }
+
+  .title {
+    flex: 1 1 auto;
+  }
+
+  .reason {
+    flex-basis: 100%;
+    order: 1;
+    white-space: normal;
+  }
 }

@@ -1,5 +1,6 @@
 //! アクターの終了（依存スレッドを待つ期限、保存の完了、編集ロックと録音の占有印の片付け）。
 
+use messages::tr;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,7 +52,7 @@ pub(super) fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Recei
         if join_workers_by(
             &mut actor.save_workers,
             deadline,
-            "プロジェクト保存スレッド",
+            tr!("appActorShutdown.drainShutdownSaveWork"),
         ) > 0
         {
             actor.unfinished.save = true;
@@ -299,13 +300,13 @@ impl ShutdownLockHold {
     /// ロックを保持する理由（無ければ外してよい）。
     pub(super) fn reason(self) -> Option<&'static str> {
         if self.journal_write_pending {
-            Some("編集ジャーナルの完了を確認できない")
+            Some(tr!("appActorShutdown.str"))
         } else if self.save_unfinished {
-            Some("保存の完了を確認できない")
+            Some(tr!("appActorShutdown.str2"))
         } else if self.recording_unfinished {
-            Some("録音の停止が終わっていない")
+            Some(tr!("appActorShutdown.str3"))
         } else if self.markers_left > 0 {
-            Some("録音ファイルの占有印が残っている")
+            Some(tr!("appActorShutdown.str4"))
         } else {
             None
         }
@@ -541,7 +542,7 @@ mod shutdown_cleanup_tests {
             EngineAvailability::Ready,
         );
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let recoveries = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(

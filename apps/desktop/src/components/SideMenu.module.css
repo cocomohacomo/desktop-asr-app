@@ -1,0 +1,205 @@
+/* サイドメニュー（APP-01 v5.1）。 */
+.side {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+.rail {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
+  width: calc(66px + var(--icon-grow) * 0.75);
+  padding: 8px 2px;
+  overflow: hidden auto;
+  border-left: 1px solid var(--border-subtle);
+  /* 低い窓で下に続きがあるときは、スクロールできると分かるようにする。 */
+  scrollbar-width: thin;
+}
+
+/* 「＋」のボタンの外側。 */
+.rail > span {
+  flex-direction: column;
+}
+
+.rail button[aria-label] {
+  flex: none;
+  width: 100%;
+  height: auto;
+  min-height: calc(40px + var(--icon-grow));
+  padding: 4px 0;
+  border-radius: 8px;
+}
+
+.rail button span {
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* アイコンの大きさ「小（アイコンだけ）」: 名前を出さず、列も細くする。 */
+.rail[data-command-labels="none"] {
+  width: 44px;
+  padding-inline: 4px;
+}
+
+/* 幅はドラッグで変えられる。窓が狭くても、本文を読める幅は残す。 */
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 480px);
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.handle::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+}
+
+.handle:hover::after,
+.handle:active::after,
+.handle:focus-visible::after {
+  background: var(--accent);
+}
+
+/* ピン留めしていない・狭い窓: 本文を押しのけずに、見出しの列の左へ重ねる。 */
+.overlay {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  z-index: 20;
+  max-width: calc(100vw - 80px);
+  box-shadow: -8px 0 28px rgb(0 0 0 / 16%);
+}
+
+.head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 6px 16px;
+}
+
+.title,
+.sub {
+  margin: 0;
+  font-size: var(--type-heading-size);
+  font-weight: 600;
+}
+
+.headButtons {
+  display: flex;
+  gap: 2px;
+}
+
+.head button.close {
+  border-radius: 6px;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 16px 16px;
+  overflow: hidden auto;
+  font-size: var(--type-ui-size);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.facts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 10px;
+}
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.when {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  white-space: nowrap;
+}
+
+.fileName {
+  margin: 0 0 10px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note {
+  margin: 14px 0 0;
+}
+
+.note dt {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.note dd {
+  margin: 2px 0 8px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sub {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.speakers {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.speakers li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
