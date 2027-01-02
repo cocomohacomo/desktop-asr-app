@@ -6244,3 +6244,56 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでも未照合のapp実装/テストまたはcrateモジュールを関連単位で選び、3-passを継続する。
 
 **結論:** Batch94は6ファイル・483行を3-pass静的レビュー。RES-P3-105を新規記録。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
+
+
+## Batch 95: 辞書CSV保存境界・画面/Core定数契約の3-passレビュー（2027-01-02）
+
+### 対象（baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232`）
+- `apps/desktop/src/app/dictionaryBulkSave.ts`（29行、blob `038682b9341f12d38ed6d0237a29ef7c5ba8ca06`）
+- `apps/desktop/src/app/dictionaryCsv.test.ts`（95行、blob `2575874854fc634637b14d373382d27fb945c492`）
+- `apps/desktop/src/app/limits.ts`（37行、blob `f192210760e139f5f84023ee6c979c01aaf033e7`）
+- `apps/desktop/src/app/limits.test.ts`（36行、blob `5b68840692dc9599f1164a1849de42cb0d593cc9`）
+- 合計4ファイル、197行。baseline refから内容とblob SHAを取得。Batch94までの明示対象節に同一pathがない4件として追加。
+- 関連実装を照合: `apps/desktop/src/app/dictionaryCsv.ts`（216行、blob `8e3e3fa82771896aca9541833291aa725e98018b`）、`crates/app-core/src/dictionary_csv.rs`（300行、blob `7a61e6ab87b08a1bb1dfe5f82571a5a16fd68988`）、`crates/store/src/lib.rs`（1,032行、blob `448abfeb878e4f09ae473119c8fcf5ce00a26444`）、DictionaryDialogs / DictionaryBulkGrid の呼出経路。これらは関連参照であり今回の新規対象path数には含めない。
+
+### Pass 1: 制御フロー・契約・保存境界
+- dictionaryBulkSave: saving開始 → onSave await → messageをproblemへ反映 → null/空文字のみ成功扱い → finallyでsaving解除 → 成功時のみonClose、例外時は翻訳済みエラーを表示しdialogを維持する制御を確認。setSaving(false)はonSave完了/失敗後に必ず通る。onCloseはfinally後に実行される。
+- dictionaryCsv.test: termsToCsv/parseCsvTerms round-trip、引用符/カンマ/別名/boost、UTF-8 BOM、TSV、16MiB境界超過、UTF-8 decode失敗、filename sanitization、mergeTerms、カテゴリ順、共有Core/Mock fixture、Term validatorの主要契約を確認。
+- limits: 再生rate、volume、cursor/boundary/chunk、dictionary、CSV、passphrase、enrollment/SNR、backup/autosaveのUI側定数と用途コメントを照合。
+- limits.test: import.meta.globでCore Rustソースをraw importし、const宣言値を抽出してUI定数と比較する。対象定数の値配列比較により単純な定数乖離を検出する構成を確認。
+
+### Pass 2: 競合・境界値・文字コード・メモリ
+- **新規 RES-P3-106**: `dictionaryCsv.ts::decodeCsvBytes` のUTF-16LE/BE経路は既定の `TextDecoder`（fatal=false）でdecodeするため、不正なサロゲート列をU+FFFDへ置換して続行する。一方Core `dictionary_csv.rs::decode` は `String::from_utf16` を使い、不正UTF-16をエラーにする。ファイル選択UIはbytesを先にdecodeしてtext sourceとしてImportDictionaryCsvへ渡す経路があるため、不正UTF-16ファイルが置換文字入りの用語として通る可能性がある一方、OS pathを直接Coreへ渡す経路では拒否される。入力経路によって不正UTF-16の受理結果が異なる。既存テストは正常UTF-16/UTF-8不正byteのみで、孤立サロゲートを検証しない。P3（入力契約/文字コード検証差）。コード・テスト修正なし。
+- **新規 RES-P3-107**: Core `dictionary_csv.rs::read_path` は `metadata(path).len()` で16MiB上限を確認した後、別操作の `std::fs::read(path)` で全体を読み込む。検査とreadの間に同一パスのファイルが差し替え/拡張されると、上限を超えるサイズを全量allocateしてdecode/parseへ渡し得る。ローカルファイルと競合更新が必要なため通常操作での発生可能性は低いが、上限をメモリ保護として扱う場合にTOCTOUで迂回可能。bounded read（上限+1で検出）または開いたfile handleのmetadataとbounded readの一貫性が必要。P3（ローカル入力由来のメモリ上限迂回）。今回は関連Core実装の追跡で確認した追加finding。
+- 既存 **RES-P3-006** を再確認: Core UTF-16 decodeの `chunks_exact(2)` は奇数byte末尾を捨てる。今回も未修正/未解消として扱う。RES-P3-106は奇数byte末尾とは別の孤立サロゲート検証差であり重複ではない。
+- 既存 **RES-P3-082**（AboutPanelのmetadata→read TOCTOU）と同じパターンだが対象ファイル/上限/入力経路が異なるため、辞書CSV側の個別指摘RES-P3-107を追加。共通bounded-read helper化は修正段階で検討事項とする。
+- dictionaryCsv.tsのMock/UI Term validatorは `Array.from(value).length` でUnicode scalar数を数える一方、Batch94 RES-P3-105で指摘した辞書名validatorは `trimmed.length` でUTF-16 code unit数を数える。termと辞書名でCoreのMAX_TEXT_CHARS契約への一致度が異なる。RES-P3-105を再確認し、重複起票しない。
+- `parseCsvTerms` は16MiBをTextEncoderで計測し、Core parseは既にString化された入力を受ける。file-path経路のread_path上限とは別の層であり、text sourceではUTF-8 byte length制限が適用されることを確認。
+- `limits.test` はRustソースの定数表記を正規表現で抽出するため、定数が別名/式/改行形式に変わると誤検出ではなく空配列不一致としてテスト失敗する。現状の定義形式とは一致し、現在のfalse-greenは確認できない。
+- dictionaryBulkSaveはonSaveがnever-resolvingならsaving状態が継続するが、UIの保存Promiseが完了しない以上、timeout/取消契約は上位Command層に依存する。今回の関数単独の責務違反とは断定しない。
+- P0/P1/P2なし。新規P3はRES-P3-106/107。
+
+### Pass 3: cross-file / adversarial / test coverage / false-positive
+- DictionaryBulkGrid → saveDictionaryGrid → DictionaryEditDialogのSetDictionaryTerms commandを追跡。CommandResult rejected時はmessageを表示し閉じず、success時のみ閉じる。onSave throwもcatchされ閉じない。保存成功を誤認して閉じる経路は確認しない。
+- DictionaryCsvActions/DictionaryEditDialog/DictionaryCreateDialogのファイル選択・画面drop・OS path dropを比較。選択/画面dropではFile.arrayBuffer→decodeCsvBytes→text source、OS dropではpath sourceとなり、RES-P3-106の経路差が成立することを確認。
+- Core `read_path` はmetadata→readで上限確認、`decode` はUTF-16 BOM判定、`parse` はCSV構文/行番号/Term validation/重複を検証。RES-P3-107はparse/term validationより前のread allocation段階の問題である。
+- dictionaryCsv shared fixtureはMock parserとCore parserの受理/拒否を比較するが、decodeCsvBytes/Core decodeのbyte-level parityは対象外。孤立サロゲート/odd trailing byte/UTF-16BE異常系は共有fixtureでカバーされない。
+- limits.testの定数比較はRATE_RANGE、MAX_TEXT_CHARS、MAX_CSV_BYTES、MIN_PASSPHRASE_CHARS、ENROLL_SECONDS、MIN_SNR_DB、BACKUP_RANGE、AUTOSAVE_RANGE、MINUTES_STEP、MIN_NEW_CHUNK_MSを対象にする。コメント上のCURSOR_STEP_MS等はCore同等定数が存在しない/比較対象に含まれないため、ここでの定数差分テスト対象とは解釈しない。
+- Vitest/typecheck/build/Cargo test/CI/実機テストは実行していない。P3-106/107の再現テストも未実施。コード変更なし。
+
+### Batch 95 判定
+| 対象 | 判定 | 留意点 |
+|---|---|---|
+| dictionaryBulkSave.ts | 3-pass | success/reject/throwのclose/save state |
+| dictionaryCsv.test.ts | 3-pass | fixture/CSV/encoding/limits |
+| limits.ts + limits.test.ts | 3-pass | UI/Core numeric contract |
+| 新規P0/P1/P2 | なし | 保存状態/上限検査を確認 |
+| 新規P3 | RES-P3-106/107 | UTF-16 malformed surrogate parity / read_path TOCTOU |
+| 既存再確認 | RES-P3-006/082/105 | 未解消または関連境界を再確認 |
+
+### Phase 0 path coverage update
+- Batch94終了時の記録値451/947に、今回新規対象4 pathを追加し **455/947**。docs 69/97、non-docs 386/850、未照合492 path（docs 28、non-docs 464）。この進捗は明示対象pathの累計であり、3-pass証跡は各BatchのPass 1/2/3記録とblob SHAで別途担保する。
+- path抽出の機械照合では対象節の見出し境界/同一pathの参照文を含むため、過去の集計に1件の差異が生じる可能性を確認。累計はBatchごとの新規unique path加算（Batch94記録値を起点）で維持し、次回に全Batch対象pathの重複排除付き再集計を行う。差異が解消するまでこの値を暫定とし、全域完了判定には使用しない。
+- **未検査/未証跡領域は残存。全域完了とは報告しない。** 次Batchでもbaseline treeの未照合pathから対象を選び、3-passを継続する。
+
+**結論:** Batch95は4ファイル・197行を3-pass静的レビュー。RES-P3-106/107を新規記録。RES-P3-006/082/105を再確認。コード修正なし、テスト/CI/実機検証なし、mainマージなし。
