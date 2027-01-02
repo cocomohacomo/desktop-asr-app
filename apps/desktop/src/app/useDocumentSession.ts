@@ -341,6 +341,8 @@ export function useDocumentSession(backend: Backend): DocumentSession {
       unsubscribe();
       if (partialRaf.current != null) {
         cancelAnimationFrame(partialRaf.current);
+        // 「描く予定がある」という印も捨てる。残すと、つなぎ直した後に途中の文字が描かれない。
+        partialBuffer.current = new PartialDisplayBuffer();
       }
     };
   }, [backend]);

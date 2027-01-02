@@ -20,7 +20,7 @@
 | 層 | 採用 |
 |---|---|
 | デスクトップシェル | Tauri 2 |
-| UI | React + TypeScript + Vite。本文エディターは CodeMirror 6 を基盤に拡張 |
+| UI | React + TypeScript + Vite。本文エディターは発話ごとの独自の編集欄（当初の CodeMirror 6 を基盤にする案は採っていない） |
 | コア | Rust（Cargo workspace） |
 | ASR接続 | `asr_c_api.h` から bindgen でFFIを生成し、同一プロセスで呼ぶ。C#ラッパーは使わない |
 | UIとコアの型共有 | ts-rs（Rust → TypeScript 生成） |

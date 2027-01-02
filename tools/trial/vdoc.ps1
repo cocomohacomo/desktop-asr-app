@@ -53,8 +53,13 @@ function Update-App {
   if ($hash -ne $next.sha256) { throw '取り込んだファイルが壊れています' }
   $asr = (Get-Content -LiteralPath (Join-Path $app 'asr-commit.txt') -TotalCount 1).Trim()
   if ($next.asr -ne $asr) { throw '音声認識の一式も新しくする必要があります。Claude に知らせてください' }
+  # 先に隣へ写し終える。入れ替えられなければ前の版へ戻す（どちらで止まっても、起動できる版が残る）。
+  Copy-Item -Force -LiteralPath (Join-Path $new 'desktop-asr.exe') "$exe.new"
   if (Test-Path -LiteralPath $exe) { Move-Item -Force -LiteralPath $exe "$exe.old" }
-  Copy-Item -LiteralPath (Join-Path $new 'desktop-asr.exe') $exe
+  try { Move-Item -LiteralPath "$exe.new" $exe } catch {
+    if (Test-Path -LiteralPath "$exe.old") { Move-Item -LiteralPath "$exe.old" $exe }
+    throw
+  }
   Copy-Item -LiteralPath (Join-Path $new 'trial.json') $info
   Copy-Item -LiteralPath (Join-Path $new 'vdoc.ps1') (Join-Path $PSScriptRoot 'vdoc.ps1')
   Remove-Item -Recurse -Force -LiteralPath $new

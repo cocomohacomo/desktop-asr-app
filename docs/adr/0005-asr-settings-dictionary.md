@@ -75,8 +75,8 @@
 
 ## 8. 設定のインポート／エクスポート（契約 v0.13.0, 16.19.8）
 
-- `ExportSettings { path }` は JSON（`{"format": "desktop-asr-settings", "version": 1, "exportedBy", "asr": { english, normalize, speakers, suggestTerms }, "hotwords": [...], "dictionaries": [{ name, common, terms: [{ term, reading?, aliases?, boost? }] }] }`）を一時ファイルから置き換えて書く。
-- 入れないもの: 声紋（ライブラリの暗号化ストア。PC・ユーザーに結び付き、持ち出すと生体情報の扱いになる）、プロジェクトの設定（.vdoc の中にある）、バックアップの設定（PC ごとの置き場に関わる）。モデルは配布物なので入れない（英語認識は値だけを持ち、英語モデルの無い PC では取り込まずに知らせる）。
+- `ExportSettings { path }` は JSON（`{"format": "desktop-asr-settings", "version": 1, "exportedBy", "asr": { english, normalize, speakers, suggestTerms, livePartials, recognitionMode, primaryLanguage }, "hotwords": [...], "save": { autosaveMinutes, backupMinutes }, "history": { recordChanges }, "display": {...} }`）を一時ファイルから置き換えて書く。辞書は CSV で別に書き出す（以前の版のファイルにある `dictionaries` は取り込める）。
+- 入れないもの: 声紋（ライブラリの暗号化ストア。PC・ユーザーに結び付き、持ち出すと生体情報の扱いになる）、プロジェクトの設定（.vdoc の中にある）、バックアップの置き場（PC ごとに違う。間隔は入れる）。モデルは配布物なので入れない（英語認識は値だけを持ち、英語モデルの無い PC では取り込まずに知らせる）。
 - `ImportSettings { path }` は全体を確かめてから、アプリ DB の 1 つのトランザクションで取り込む（`Store::import`）。1 つでも規則に合わなければ何も変えない（`InvalidSetting` と理由）。
   - 設定の値は置き換える。ホットワードは今の一覧に足す（合わせて 200 語まで）。
   - 辞書は消さない。共通辞書は共通辞書へ、追加辞書は同じ名前の辞書へ（無ければ作る）。同じ用語は別名を足し、読み・重みは今の値を保つ（無ければ取り込んだ値）。無い語は後ろへ足す。2 回取り込んでも増えない。

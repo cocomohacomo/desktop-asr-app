@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { FOCUSABLE, nextTrapIndex } from "./focusTrap.ts";
+import { isTab } from "./keyboardShortcuts.ts";
 
 const MODAL = '[aria-modal="true"]';
 
@@ -10,6 +12,7 @@ export function openModal(page: Document = window.document): HTMLElement | null 
 /**
  * モーダルの外側や説明文を押してもフォーカスをモーダルに残す。
  * フォーカスがどこにも無くなると、Esc で閉じられず、キーが後ろの本文に届いてしまう。
+ * Tab も、端まで行ったらモーダルの中で回す（後ろのボタンへ出ない）。
  */
 export function useModalFocus() {
   useEffect(() => {
@@ -26,10 +29,22 @@ export function useModalFocus() {
         modal.focus({ preventScroll: true });
       }, 0);
     };
+    const onTab = (event: KeyboardEvent) => {
+      if (!isTab(event) || event.defaultPrevented) return;
+      const modal = openModal(page);
+      if (!modal?.contains(page.activeElement)) return;
+      const items = [...modal.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      const next = nextTrapIndex(items.indexOf(page.activeElement as HTMLElement), items.length, event.shiftKey);
+      if (next === null) return;
+      event.preventDefault();
+      items[next]?.focus();
+    };
+    page.addEventListener("keydown", onTab);
     page.addEventListener("focusout", check);
     page.addEventListener("pointerup", check, true);
     return () => {
       window.clearTimeout(timer);
+      page.removeEventListener("keydown", onTab);
       page.removeEventListener("focusout", check);
       page.removeEventListener("pointerup", check, true);
     };

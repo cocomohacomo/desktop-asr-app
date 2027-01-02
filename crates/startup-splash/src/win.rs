@@ -100,7 +100,10 @@ pub fn run(text: Text, limit: Duration, done: &AtomicBool) {
     unsafe {
         ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
-        SetTimer(window, 1, FRAME_MS, None);
+        if SetTimer(window, 1, FRAME_MS, None) == 0 {
+            // 閉じる合図を見られないので、出したままにしない。
+            DestroyWindow(window);
+        }
     }
     let mut message = MSG::default();
     // SAFETY: `message` は書ける。0 は終了、-1 は失敗。

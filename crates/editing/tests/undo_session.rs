@@ -281,3 +281,42 @@ fn 後から届いた中身は_作った操作と1回で戻せる() {
     history.undo(&again).unwrap();
     assert!(!history.amend_segment(&new, &old));
 }
+
+#[test]
+fn まとめて差し替えられなければ_どの単位も変えない() {
+    let d = doc(
+        vec![chunk(1, 0, 8000)],
+        vec![
+            aligned(1, 0, 4000, "あいうえ", None),
+            aligned(2, 4000, 8000, "かきくけ", None),
+        ],
+    );
+    let mut ids = SequentialIdSource::default();
+    let mut history = UndoHistory::new();
+    let split = split_segment(&d, at(1, 2), &mut ids).unwrap().document;
+    history.record("改段落", DocumentChange::compute(&d, &split));
+    // 2つ目の発話を作った単位は無いので、まとめては差し替えられない。
+    let shorter = |i: usize| {
+        let old = Arc::clone(&split.segments()[i]);
+        let new = Arc::new(old.with_chars(old.chars()[..1].to_vec()).unwrap());
+        (old, new)
+    };
+    let last = split.segments().len() - 1;
+    let replaced = [shorter(0), shorter(last)];
+    assert!(!history.amend_segments(&replaced));
+    // 別の単位として記録し、2回で元へ戻せる。
+    let mut segments = split.segments().to_vec();
+    segments[0] = Arc::clone(&replaced[0].1);
+    segments[last] = Arc::clone(&replaced[1].1);
+    let refined = split.with_segments(segments).unwrap();
+    let change = DocumentChange::compute(&split, &refined);
+    history.record_result("再認識", change, (), &replaced);
+    let once = history.undo(&refined).unwrap();
+    assert_eq!(once.segments(), split.segments());
+    assert_eq!(history.undo(&once).unwrap().segments(), d.segments());
+
+    let both = [shorter(0), shorter(1)];
+    let mut history = UndoHistory::<()>::new();
+    history.record("改段落", DocumentChange::compute(&d, &split));
+    assert!(history.amend_segments(&both));
+}

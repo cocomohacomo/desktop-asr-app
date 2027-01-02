@@ -31,7 +31,8 @@ export function PlayingHighlight({
     );
     els.forEach((el) => el.setAttribute("data-playing", ""));
     return () => els.forEach((el) => el.removeAttribute("data-playing"));
-  }, [id]);
+    // 段落の組み替えで要素が作り直されることがあるので、文書が変わったら付け直す。
+  }, [id, segments]);
   return null;
 }
 

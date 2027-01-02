@@ -130,7 +130,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   closeState.current = { status: session.status, batch: session.batch };
   // 状態が条件を満たすのを待つ（保存して終了: 録音の停止・保存の完了）。
   const statusWaiters = useRef<
-    { predicate: (status: StatusView) => boolean; resolve: (status: StatusView) => void }[]
+    {
+      predicate: (status: StatusView) => boolean;
+      resolve: (status: StatusView) => void;
+    }[]
   >([]);
   useEffect(() => {
     const status = session.status;
@@ -141,11 +144,25 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       return false;
     });
   }, [session.status]);
-  const waitForStatus = (predicate: (status: StatusView) => boolean) =>
-    new Promise<StatusView>((resolve) => {
+  /** `limit`（ms）を過ぎたら、待つのをやめて失敗にする。 */
+  const waitForStatus = (predicate: (status: StatusView) => boolean, limit?: number) =>
+    new Promise<StatusView>((resolve, reject) => {
       const now = closeState.current.status;
-      if (now && predicate(now)) resolve(now);
-      else statusWaiters.current.push({ predicate, resolve });
+      if (now && predicate(now)) return resolve(now);
+      let timer = 0;
+      const waiter = {
+        predicate,
+        resolve: (status: StatusView) => {
+          window.clearTimeout(timer);
+          resolve(status);
+        },
+      };
+      statusWaiters.current.push(waiter);
+      if (limit === undefined) return;
+      timer = window.setTimeout(() => {
+        statusWaiters.current = statusWaiters.current.filter((w) => w !== waiter);
+        reject(new Error(tr("appShell.waitForError")));
+      }, limit);
     });
   /** 本文の未確定の入力を確定する関数（編集画面が出ているときだけ入る）。 */
   const commitDraftsRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -164,15 +181,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const { supported: canReserve, reservation, reserve } = useReservation(backend, {
     status: () => closeState.current.status,
     // 終わらないものを待ち続けて、録音を逃さない。
-    waitFor: (predicate) =>
-      Promise.race([
-        waitForStatus(predicate),
-        new Promise<never>((_, reject) => {
-          window.setTimeout(() => reject(new Error(tr("appShell.waitForError"))), RESERVE_WAIT_MS);
-        }),
-      ]),
+    waitFor: (predicate) => waitForStatus(predicate, RESERVE_WAIT_MS),
     run: session.run,
-    commitDrafts: async () => commitDraftsRef.current?.(),
+    commitDrafts: async () => (await commitDraftsRef.current?.()) ?? true,
     trimmed: () => Boolean(documentRef.current?.trim),
     jobs: () => locksRef.current.map((lock) => lock.jobId),
     rescuePath: async () => {
@@ -464,12 +475,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   };
 
   /** 選んだ・落としたファイルを確認に出す。1 件ならファイルから作成、複数（か `batch`）ならバッチ。 */
+  const acceptSerial = useRef(0);
   const acceptMedia = async (paths: string[], batch = false) => {
     const first = paths[0];
     if (!first) return;
     // 題名と保存先の確認はホームに出す（編集画面のカード・落としたファイルから来ることもある）。
     setScreen("home");
+    acceptSerial.current += 1;
+    const serial = acceptSerial.current;
     const place = await placeFor(first);
+    // 調べている間に別のファイルを選んだ・落としたら、後のほうを出す。
+    if (serial !== acceptSerial.current) return;
     setImportSaveFallback(place.fallback);
     setImportPaths(paths);
     setImportTitle("");
@@ -492,17 +508,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       kind === "audio" ? "import" : kind === "video" ? "importVideo" : kind === "media" ? "importMedia" : "batchPaths";
     void (async () => {
       const picked = await backend.choosePaths?.(PATH_KINDS[prompt]);
-      const raw =
-        picked === undefined
-          ? await askPrompt({ type: prompt })
-          : picked
-            ? picked.join("\n")
-            : null;
-      if (!raw) return;
-      const paths = raw
-        .split(/[\n,;]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
+      // OS のダイアログの答えは、そのまま使う（「,」「;」を含むファイル名を分けない）。
+      const typed = picked === undefined ? await askPrompt({ type: prompt }) : null;
+      const paths = picked ?? (typed ?? "").split(/[\n,;]/).map((item) => item.trim()).filter(Boolean);
       await acceptMedia(paths, kind === "batch");
     })();
   };

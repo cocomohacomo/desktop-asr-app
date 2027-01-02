@@ -107,12 +107,15 @@ function CaptureButton({
  * 次に押したキーを割り当てる（Esc で取り消し）。ほかの操作が使っているキーは、付け替えられる。
  */
 export function ShortcutSettings({
-  overrides,
+  overrides: saved,
   onCommand,
   layout = "bar",
   find = [],
   marked = false,
 }: ShortcutSettingsProps) {
+  /** 受け付けられ、まだ届いていない変更。続けて割り当てても、前の変更を消さない。 */
+  const [sent, setSent] = useState<{ saved: KeyBinding[]; next: KeyBinding[] } | null>(null);
+  const overrides = sent?.saved === saved ? sent.next : saved;
   const bindings = useMemo(() => resolveBindings(overrides), [overrides]);
   useUiPrefs(); // 「戻る」「進む」の名前に入る秒数が変わったら書き直す。
   const [query, setQuery] = useState("");
@@ -129,10 +132,10 @@ export function ShortcutSettings({
   const [toggled, setToggled] = useState<ReadonlySet<ShortcutCategory>>(new Set());
 
   const save = async (next: Bindings) => {
-    const result = await onCommand({
-      type: "SetKeyBindings",
-      bindings: overridesFrom(next),
-    });
+    const changes = overridesFrom(next);
+    setSent({ saved, next: changes });
+    const result = await onCommand({ type: "SetKeyBindings", bindings: changes });
+    if (result.status === "rejected") setSent(null);
     setProblem(result.status === "rejected" ? { message: result.message } : null);
   };
 

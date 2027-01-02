@@ -56,14 +56,23 @@ pub struct HungPage {
 impl HungPage {
     /// 閉じる操作を画面へ送った。見張りを始めるなら true。
     fn ask(&self) -> bool {
-        self.asked.fetch_add(1, Ordering::AcqRel);
-        !self.watching.swap(true, Ordering::AcqRel)
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        !self.watching.swap(true, Ordering::SeqCst)
     }
 
     /// 画面が受け取った（それまでに送った分すべて）。
     fn answer(&self) {
         self.answered
             .store(self.asked.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// 見張りを終える。`seen` より後に頼んだ分が残っていれば、続けて見張る（`true`）。
+    /// 終わりぎわの操作は [`Self::ask`] が「もう見張っている」と見て、見張りを始めていない。
+    fn rewatch(&self, seen: u64) -> bool {
+        self.watching.store(false, Ordering::SeqCst);
+        self.asked.load(Ordering::SeqCst) > seen
+            && self.unanswered()
+            && !self.watching.swap(true, Ordering::SeqCst)
     }
 
     fn unanswered(&self) -> bool {
@@ -157,11 +166,20 @@ pub fn close_requested(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(ANSWER_WAIT);
         let page = app.state::<HungPage>();
-        if page.unanswered() {
-            applog::log(tr!("shellHungPage.closeRequested"));
-            offer_reopen(&app, &page);
+        loop {
+            let mut seen = page.asked.load(Ordering::SeqCst);
+            if page.unanswered() {
+                applog::log(tr!("shellHungPage.closeRequested"));
+                offer_reopen(&app, &page);
+                // 確認画面を出している間の操作は、その返事で済んでいる。
+                seen = page.asked.load(Ordering::SeqCst);
+            }
+            if !page.rewatch(seen) {
+                return;
+            }
+            // 見ている終わりぎわに、もう一度閉じる操作があった。
+            std::thread::sleep(ANSWER_WAIT);
         }
-        page.watching.store(false, Ordering::Release);
     });
 }
 
@@ -263,6 +281,20 @@ mod tests {
         assert!(page.unanswered());
         page.answer();
         assert!(!page.unanswered());
+    }
+
+    #[test]
+    fn a_request_at_the_end_of_a_watch_is_watched_again() {
+        let page = HungPage::default();
+        assert!(page.ask());
+        let seen = page.asked.load(Ordering::Acquire);
+        // 「このまま待つ」を選んだ分は、もう聞かない。
+        assert!(!page.rewatch(seen));
+        assert!(page.ask());
+        let seen = page.asked.load(Ordering::Acquire);
+        assert!(!page.ask());
+        assert!(page.rewatch(seen));
+        assert!(!page.ask());
     }
 
     #[test]

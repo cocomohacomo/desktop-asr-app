@@ -87,7 +87,7 @@ impl SpokenFinals {
             self.pending.clear();
         }
         self.pending.push(event.clone());
-        if event.turn_index + 1 < event.speaker_count {
+        if event.turn_index.saturating_add(1) < event.speaker_count {
             return Vec::new();
         }
         let pieces = std::mem::take(&mut self.pending);

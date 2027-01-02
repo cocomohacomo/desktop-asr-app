@@ -433,7 +433,7 @@ impl RelabelFilter {
             self.delivered = true;
             return true;
         }
-        self.delivered && event.turn_index + 1 >= event.speaker_count
+        self.delivered && event.turn_index.saturating_add(1) >= event.speaker_count
     }
 }
 

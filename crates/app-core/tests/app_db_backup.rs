@@ -66,9 +66,10 @@ fn start(data: &Path, sealer: Option<Arc<dyn Sealer>>) -> (CoreHandle, Receiver<
 }
 
 fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let event = rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .expect("イベントが届きません");
         if pred(&event) {
             return event;

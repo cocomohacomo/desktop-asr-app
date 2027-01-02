@@ -33,7 +33,7 @@ Rust ドメイン層（`crates/`）と UI↔コア契約文書が進んでいる
 | 層 | 採用 |
 |---|---|
 | シェル | Tauri 2 |
-| UI | React + TypeScript + Vite。本文は CodeMirror 6 拡張 |
+| UI | React + TypeScript + Vite。本文は発話ごとの独自の編集欄 |
 | コア | Rust（Cargo workspace） |
 | ASR | `asr_c_api.h` → bindgen。C# ラッパー不使用 |
 | 型共有 | ts-rs（Rust → TypeScript） |

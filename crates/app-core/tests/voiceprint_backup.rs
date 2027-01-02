@@ -189,6 +189,11 @@ impl Recognizer for PackEngine {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let body = bytes.strip_prefix(PACK_MAGIC).ok_or("形式が違う")?;
         let (&k, data) = body.split_first().ok_or("短い")?;
+        if passphrase == "break the store" {
+            // 途中まで書いて失敗する。
+            std::fs::write(&self.store, b"half").map_err(|e| e.to_string())?;
+            return Err("ERR_IO".into());
+        }
         if k != pack_key(passphrase) {
             return Err("ERR_ACCESS_DENIED".into());
         }
@@ -530,11 +535,24 @@ fn パスフレーズのバックアップは別の_pc_で戻せる() {
     );
     assert!(!b.store.exists(), "ストアを作っていない");
 
+    // 途中まで書き換えて失敗しても、前の状態へ戻す（無かったなら消す）。
+    assert_eq!(restore("break the store"), CommandResult::Accepted);
+    settled(&b.events, |_| true);
+    assert_eq!(notice(&b.events).1, "voiceprintFailed");
+    assert!(!b.store.exists());
+
     assert_eq!(restore("correct horse battery"), CommandResult::Accepted);
     let view = settled(&b.events, |v| v.profiles.len() == 2);
     assert_eq!(view.profiles[0].display_name, "山田");
     // 戻した声紋はこの PC の鍵で暗号化されている。
-    assert!(unseal(0x63, &std::fs::read(&b.store).unwrap()).is_some());
+    let kept = std::fs::read(&b.store).unwrap();
+    assert!(unseal(0x63, &kept).is_some());
+    notice(&b.events);
+    assert_eq!(restore("break the store"), CommandResult::Accepted);
+    let view = settled(&b.events, |_| true);
+    assert_eq!(notice(&b.events).1, "voiceprintFailed");
+    assert_eq!(view.profiles.len(), 2);
+    assert_eq!(std::fs::read(&b.store).unwrap(), kept);
     drop(b);
     let _ = std::fs::remove_dir_all(root);
 }

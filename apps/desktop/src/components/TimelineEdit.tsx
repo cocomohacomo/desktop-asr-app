@@ -176,7 +176,10 @@ export function useTimelineEdit(options: TimelineEditOptions) {
   };
 
   const focusCursor = () => cursorRef.current?.focus({ preventScroll: true });
+  /** つかむ・離す・動かすたびに増える。境界の移動を待つ間に次の操作を始めたかを見分ける。 */
+  const turn = useRef(0);
   const release = () => {
+    turn.current += 1;
     setGrip(null);
     setTo(null);
   };
@@ -266,6 +269,7 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     const own = gripRange(next, { chunks, segments }, boundaries, rate, total);
     if (!own) return onProblem(tr("timeline.lockReason"));
     onProblem(blocked(own));
+    turn.current += 1;
     place({ at: own.at, anchor: null });
     setGrip(next);
     setTo(null);
@@ -277,18 +281,20 @@ export function useTimelineEdit(options: TimelineEditOptions) {
     onProblem(reason);
     if (reason) return;
     const next = Math.round(Math.min(range.max, Math.max(range.min, position)));
+    turn.current += 1;
     setTo(next);
     options.reveal(next, next);
   };
   const commit = async (own: Grip | null = grip, position = to, at = range?.at) => {
     if (!own || position === null || position === at) return release();
     onProblem(null);
+    const started = turn.current;
     const problem =
       own.kind === "edge"
         ? await options.onMoveEdge(own.chunkId, own.edge, position)
         : await options.onMoveInner(own.segmentId, position);
     if (problem) onProblem(problem);
-    else {
+    else if (turn.current === started) {
       place({ at: inside(position), anchor: null });
       release();
     }

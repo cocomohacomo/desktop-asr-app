@@ -83,7 +83,7 @@ describe("予約の時刻に始める", () => {
     status: "rejected", code, message: code,
   });
   /** 保存していない文書。`path` が無ければ保存先を求める。 */
-  const setup = (init: { dirty?: boolean; path?: boolean; saveFails?: boolean; job?: string; recording?: boolean; trimmed?: boolean }) => {
+  const setup = (init: { dirty?: boolean; path?: boolean; saveFails?: boolean; job?: string; recording?: boolean; trimmed?: boolean; refusals?: number; cancelAfter?: string }) => {
     const state = { ...init };
     let saves = 0;
     const sent: string[] = [];
@@ -113,7 +113,11 @@ describe("予約の時刻に始める", () => {
         if (!predicate(s)) throw new Error("終わらない");
         return s;
       },
-      commitDrafts: async () => sent.push("drafts"),
+      commitDrafts: async () => {
+        sent.push("drafts");
+        return sent.filter((s) => s === "drafts").length > (state.refusals ?? 0);
+      },
+      cancelled: () => state.cancelAfter !== undefined && sent.includes(state.cancelAfter),
       trimmed: () => Boolean(state.trimmed),
       jobs: () => [],
       rescuePath: async () => "/docs/x.vdoc",
@@ -138,6 +142,21 @@ describe("予約の時刻に始める", () => {
     expect((await setup({ job: "j", trimmed: true })).sent).toEqual([
       "drafts", "CancelJob", "TrimAudio", "NewProject", "StartRecording",
     ]);
+  });
+  it("打った文字を入れられなければ、止めるものを止めてからもう一度入れ、それでもだめなら始めない", async () => {
+    expect((await setup({ job: "j", refusals: 1 })).sent).toEqual([
+      "drafts", "CancelJob", "drafts", "NewProject", "StartRecording",
+    ]);
+    const { r, sent } = await setup({ refusals: 2 });
+    expect(r.ok).toBe(false);
+    expect(sent).toEqual(["drafts", "drafts"]);
+  });
+  it("始めるまでの間に取り消されたら、その先へ進まない", async () => {
+    const cancelled = { ok: false, cancelled: true };
+    expect(await setup({ cancelAfter: "drafts" })).toEqual({ r: cancelled, sent: ["drafts"] });
+    const saving = await setup({ dirty: true, path: true, cancelAfter: "Save" });
+    expect(saving).toEqual({ r: cancelled, sent: ["drafts", "NewProject", "Save"] });
+    expect((await setup({ cancelAfter: "NewProject" })).sent).not.toContain("StartRecording");
   });
   it("録音中や、変更を残せないときは始めない", async () => {
     expect(await setup({ recording: true })).toEqual({ r: { ok: false, reason: "録音中でした" }, sent: [] });

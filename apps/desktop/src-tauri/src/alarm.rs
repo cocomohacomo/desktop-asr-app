@@ -30,7 +30,10 @@ pub fn set_alarm(app: AppHandle, alarm: State<'_, Alarm>, at: Option<u64>) {
     let Some(at) = at else {
         return;
     };
-    let at = UNIX_EPOCH + Duration::from_millis(at);
+    // 表せない先の時刻は、来ないのと同じ。
+    let Some(at) = UNIX_EPOCH.checked_add(Duration::from_millis(at)) else {
+        return;
+    };
     std::thread::spawn(move || {
         // 待っている間に PC が眠ると、時刻になっても始められない。
         let _awake = asr_adapter::power::StayAwake::new();

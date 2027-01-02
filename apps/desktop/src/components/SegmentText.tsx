@@ -21,7 +21,7 @@ import { pastedLines } from "../app/bodyText.ts";
 import { SEGMENT_TEXT_ATTR, pointFromDom } from "../app/documentSelection.ts";
 import { decideEditKey, keyInput } from "../app/editKeyPolicy.ts";
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
-import { graphemes } from "../app/textOffsets.ts";
+import { graphemes, nextBoundary, previousBoundary } from "../app/textOffsets.ts";
 import type { DraftCommits } from "../app/useDrafts.ts";
 import type { CrossSelect } from "../app/useCrossSelection.ts";
 import { moveCaretVertically, type CaretGoal } from "../app/verticalCaret.ts";
@@ -63,7 +63,7 @@ function extendAcrossEdge(
   event.stopPropagation();
   select(
     { node: selection.anchorNode, offset: selection.anchorOffset },
-    { node: target, offset: forward ? 1 : target.length - 1 },
+    { node: target, offset: forward ? nextBoundary(target.data, 0) : previousBoundary(target.data, target.length) },
   );
   return true;
 }
@@ -199,7 +199,9 @@ export function SegmentText({
       }
       closeTyping(host);
     }
-    return true;
+    // 待つたびに続きが打たれた: 入れ終えていなければ、続きの操作へ進ませない。
+    const host = ref.current;
+    return !host || sameBody(host, segmentRef.current);
   };
   const commitDraft = () => {
     inflight.current ??= sendDraft().finally(() => {

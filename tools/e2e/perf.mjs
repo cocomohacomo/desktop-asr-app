@@ -57,5 +57,5 @@ try {
   await w.sleep(200);
   log(`scroll ${Date.now() - tscroll}ms`);
   await w.shot(`${W}/done.png`);
-} catch (e) { console.log("FAIL", e.message); await w.shot(`${W}/fail.png`); }
+} catch (e) { process.exitCode = 1; console.log("FAIL", e.message); await w.shot(`${W}/fail.png`); }
 finally { await w.quit(); }

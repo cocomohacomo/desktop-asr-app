@@ -1,5 +1,6 @@
 import type { LoopMode, PlaybackView } from "@desktop-asr/contract";
 import { tr } from "../i18n.ts";
+import { latestEndsOf, startedIndex } from "./timelineView.ts";
 
 /**
  * 再生の操作（再生・一時停止・停止）とループのしかた（なし・発話・A-B）は別の軸。
@@ -29,19 +30,15 @@ export function nextLoopMode(
   return pointsReady ? "range" : "segment";
 }
 
-/** 並んだ発話から、位置を含む発話の id（二分探索）。 */
+/** 発話の並び（開始順）の中で、位置を含む発話の id。重なって話していれば、後から始まったほう。 */
 export function segmentAt(
   segments: readonly { id: string; start: number; end: number }[],
   position: number,
 ): string | null {
-  let lo = 0;
-  let hi = segments.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const s = segments[mid]!;
-    if (position < s.start) hi = mid - 1;
-    else if (position >= s.end) lo = mid + 1;
-    else return s.id;
+  const ends = latestEndsOf(segments);
+  // そこまでの発話がどれも終わっていれば、含むものは無い。
+  for (let i = startedIndex(segments, position); i >= 0 && ends[i]! > position; i -= 1) {
+    if (segments[i]!.end > position) return segments[i]!.id;
   }
   return null;
 }

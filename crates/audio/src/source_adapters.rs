@@ -32,7 +32,7 @@ impl PickChannels {
             if c >= total {
                 return Err(tr!(
                     "audioSourceAdapters.pickChannelsNew",
-                    c = c + 1,
+                    c = u32::from(c) + 1,
                     total = total
                 ));
             }

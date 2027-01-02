@@ -9,6 +9,10 @@ LIB=$(realpath "${2:-$ROOT/build/libsherpa_embed_asr.so}")
 OUT=${3:-$(dirname "$0")/../../apps/desktop/src-tauri/asr}
 CHECK=$(dirname "$LIB")/asr_bundle_check
 
+# 出力先は作り直す。入力やこのリポジトリを含むフォルダーを指定していたら、消す前に止める。
+for input in "$ROOT" "$LIB" "$(realpath "$(dirname "$0")/../..")"; do
+  case "$input/" in "$(realpath -m "$OUT")"/*) echo "出力先 $OUT は $input を含むため使えません" >&2; exit 1 ;; esac
+done
 rm -rf "$OUT"; mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 
 # ライブラリと、それが使う ONNX Runtime・sherpa-onnx（runpath を $ORIGIN にして隣から読む）。

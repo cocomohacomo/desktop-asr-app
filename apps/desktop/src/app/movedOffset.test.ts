@@ -18,3 +18,13 @@ describe("movedOffset（差し替えの後の選択）", () => {
     expect(movedOffset("あいうえお", "か", 4, false)).toBeLessThanOrEqual(1);
   });
 });
+
+describe("文字の途中", () => {
+  it("濁点や絵文字の途中には置かない", () => {
+    const after = "か\u3099く";
+    expect(movedOffset("かく", after, 1, false)).not.toBe(1);
+    for (let at = 0; at <= 2; at += 1) {
+      for (const end of [true, false]) expect([0, 2, 3]).toContain(movedOffset("かく", after, at, end));
+    }
+  });
+});

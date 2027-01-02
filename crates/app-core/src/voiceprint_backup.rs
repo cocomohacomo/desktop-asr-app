@@ -346,15 +346,16 @@ pub fn replace_store(store_file: &Path, backup: &Path) -> Result<(), String> {
 }
 
 /// 退避したストアを元へ戻す（ストアが無かったなら消す）。
-pub fn put_back(store_file: &Path, aside: Option<&Path>) {
-    match aside {
-        Some(aside) => {
-            if let Ok(bytes) = std::fs::read(aside) {
-                let _ = write_atomically(store_file, &bytes);
-            }
-        }
-        None => {
-            let _ = std::fs::remove_file(store_file);
-        }
+pub fn put_back(store_file: &Path, aside: Option<&Path>) -> std::io::Result<()> {
+    let Some(aside) = aside else {
+        return match std::fs::remove_file(store_file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    let bytes = std::fs::read(aside)?;
+    if std::fs::read(store_file).is_ok_and(|now| now == bytes) {
+        return Ok(());
     }
+    write_atomically(store_file, &bytes)
 }

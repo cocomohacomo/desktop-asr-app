@@ -76,6 +76,10 @@ pub fn decode(bytes: &[u8]) -> Result<String, String> {
         return utf8(rest);
     }
     let utf16 = |little: bool, rest: &[u8]| {
+        // 途中で切れたファイル。終わりの 1 バイトを黙って捨てない。
+        if rest.len() % 2 != 0 {
+            return Err(tr!("appDictionaryCsv.decode").to_string());
+        }
         let units: Vec<u16> = rest
             .chunks_exact(2)
             .map(|c| {
@@ -293,6 +297,9 @@ mod tests {
             bytes.extend(unit.to_le_bytes());
         }
         assert_eq!(decode(&bytes).unwrap(), "用語\n議事録");
+        // 1 文字の途中で切れたファイル。
+        bytes.push(0x42);
+        assert!(decode(&bytes).is_err());
         // Shift_JIS の「議」(0x8B 0x63) は UTF-8 として読めない。
         assert!(decode(&[0x8B, 0x63]).unwrap_err().contains("UTF-8"));
     }

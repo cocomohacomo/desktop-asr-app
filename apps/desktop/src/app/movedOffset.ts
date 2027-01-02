@@ -1,3 +1,5 @@
+import { previousBoundary } from "./textOffsets.ts";
+
 /** 文字を 1 つずつ比べる上限（前と後の文字数の積）。超えたら、長さの割合で合わせる。 */
 const COMPARE_LIMIT = 4_000_000;
 
@@ -36,10 +38,9 @@ function alignedOffset(before: string, after: string, offset: number): number {
   return kept;
 }
 
-/** サロゲートペアの途中なら、その前へ。 */
+/** 文字（書記素）の途中なら、その前へ。途中の位置は文書の範囲に直せず、キャレットを戻せない。 */
 function onCharacter(text: string, offset: number): number {
-  const code = text.charCodeAt(offset);
-  return offset > 0 && code >= 0xdc00 && code <= 0xdfff ? offset - 1 : offset;
+  return offset > 0 && offset < text.length ? previousBoundary(text, offset + 1) : offset;
 }
 
 /**
@@ -59,8 +60,8 @@ export function movedOffset(before: string, after: string, offset: number, end: 
   }
   const shifted = offset + after.length - before.length;
   const inTail = offset >= before.length - tail;
-  if (offset < head || (offset === head && !(end && inTail))) return offset;
-  if (inTail) return shifted;
+  if (offset < head || (offset === head && !(end && inTail))) return onCharacter(after, offset);
+  if (inTail) return onCharacter(after, shifted);
   const inner = alignedOffset(
     before.slice(head, before.length - tail),
     after.slice(head, after.length - tail),

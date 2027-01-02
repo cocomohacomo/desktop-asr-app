@@ -9,6 +9,10 @@ DIST=$(realpath "${1:?sherpa-embed-asr の Windows 配布フォルダを指定�
 OUT=${2:-$(dirname "$0")/../../apps/desktop/src-tauri/asr}
 [ -f "$DIST/bin/sherpa_embed_asr.dll" ] || { echo "$DIST/bin/sherpa_embed_asr.dll がありません" >&2; exit 1; }
 
+# 出力先は作り直す。入力やこのリポジトリを含むフォルダーを指定していたら、消す前に止める。
+for input in "$DIST" "$(realpath "$(dirname "$0")/../..")"; do
+  case "$input/" in "$(realpath -m "$OUT")"/*) echo "出力先 $OUT は $input を含むため使えません" >&2; exit 1 ;; esac
+done
 rm -rf "$OUT"; mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 # ライブラリと依存する DLL を同じフォルダへ（アプリはこのフォルダの DLL を先に探す）。
 for dll in "$DIST"/bin/*.dll; do cp "$dll" "$OUT/"; done

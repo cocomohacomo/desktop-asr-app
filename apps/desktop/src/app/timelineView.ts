@@ -128,20 +128,35 @@ export function bandColor(
   return index ? `var(--speaker-${index})` : "var(--speaker-none)";
 }
 
+/** 並びごとの、そこまででいちばん遅い終わり。並びは描き直しのたびには変わらないので、1 度だけ求める。 */
+const latestEnds = new WeakMap<object, readonly number[]>();
+
+/** `segments[0..=i]` のいちばん遅い終わり。長い発話の中に短い発話があると、終わりは開始順に並ばない。 */
+export function latestEndsOf(segments: readonly { end: number }[]): readonly number[] {
+  let ends = latestEnds.get(segments);
+  if (!ends) {
+    let latest = -Infinity;
+    ends = segments.map((s) => (latest = Math.max(latest, s.end)));
+    latestEnds.set(segments, ends);
+  }
+  return ends;
+}
+
 /**
  * 表示範囲 [from, to]（サンプル）にかかるセグメントの添字範囲 [first, last)。
- * セグメントは開始順に並んでいる前提（終わりも単調とみなす）。
+ * セグメントは開始順に並んでいる前提。長い発話に重なって話していると、範囲の外のものも間に入る。
  */
 export function visibleRange(
   segments: readonly Pick<SegmentView, "start" | "end">[],
   from: number,
   to: number,
 ): [number, number] {
+  const ends = latestEndsOf(segments);
   let lo = 0;
   let hi = segments.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (segments[mid]!.end < from) lo = mid + 1;
+    if (ends[mid]! < from) lo = mid + 1;
     else hi = mid;
   }
   let last = lo;

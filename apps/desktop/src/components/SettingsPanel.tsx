@@ -1,11 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { nextTrapIndex } from "../app/focusTrap.ts";
+import { FOCUSABLE, nextTrapIndex } from "../app/focusTrap.ts";
 import { isTab } from "../app/keyboardShortcuts.ts";
 import styles from "./SettingsPanel.module.css";
 import { tr } from "../i18n.ts";
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * 上部の「設定」から開くパネル（認識・話者と辞書・エンジン・表示）。

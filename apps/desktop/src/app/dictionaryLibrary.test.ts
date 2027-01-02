@@ -4,6 +4,7 @@ import {
   orderedSelection,
   sameSelection,
 } from "./dictionaryLibrary.ts";
+import { DICTIONARY_TEXT_MAX } from "./limits.ts";
 
 describe("辞書ライブラリ", () => {
   it("辞書名は空・重複・長すぎを断る（自分の名前は除く）", () => {
@@ -22,5 +23,9 @@ describe("辞書ライブラリ", () => {
     expect(orderedSelection(dicts, new Set(["a", "c", "b"]))).toEqual(["b", "a"]);
     expect(sameSelection(["a", "b"], ["b", "a"])).toBe(true);
     expect(sameSelection(["a"], ["a", "b"])).toBe(false);
+  });
+  it("絵文字の多い名前も、コアと同じ数え方で決める", () => {
+    expect(dictionaryNameProblem("😀".repeat(DICTIONARY_TEXT_MAX), [])).toBeNull();
+    expect(dictionaryNameProblem("😀".repeat(DICTIONARY_TEXT_MAX + 1), [])).not.toBeNull();
   });
 });

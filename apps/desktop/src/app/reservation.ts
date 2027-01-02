@@ -73,7 +73,7 @@ export function parseReservation(raw: string | null): Reservation | null {
   try {
     const v = raw ? (JSON.parse(raw) as Partial<Reservation>) : null;
     if (!v || typeof v.startAt !== "number" || !Number.isFinite(v.startAt)) return null;
-    const minutes = typeof v.minutes === "number" && v.minutes > 0 ? v.minutes : null;
+    const minutes = typeof v.minutes === "number" && Number.isFinite(v.minutes) && v.minutes > 0 ? v.minutes : null;
     return { startAt: v.startAt, minutes, ...(v.started === true ? { started: true } : {}) };
   } catch {
     return null;
@@ -101,8 +101,10 @@ export interface ReservedStart {
   /** 状態が条件を満たすまで待つ。 */
   waitFor: (predicate: (status: StatusView) => boolean) => Promise<StatusView>;
   run: (command: Command) => Promise<CommandResult>;
-  /** 打っている途中の文字を文書へ入れる。 */
-  commitDrafts: () => Promise<unknown>;
+  /** 打っている途中の文字を文書へ入れる。断られたら false。 */
+  commitDrafts: () => Promise<boolean>;
+  /** 始めるまでの間に、予約が取り消された・変えられた。 */
+  cancelled: () => boolean;
   /** 保存していない切り取りがある（保存すると音声を捨てるので、やめてから保存する）。 */
   trimmed: () => boolean;
   /** 動いている再認識の Job。 */
@@ -111,7 +113,7 @@ export interface ReservedStart {
   rescuePath: () => Promise<string>;
 }
 
-export type ReservedResult = { ok: true; rescued: string | null } | { ok: false; reason: string };
+export type ReservedResult = { ok: true; rescued: string | null } | { ok: false; reason: string } | { ok: false; cancelled: true };
 
 /**
  * 予約の時刻に録音を始める。だれも見ていないかもしれないので、聞かずに進める。
@@ -121,7 +123,7 @@ export async function startReserved(deps: ReservedStart): Promise<ReservedResult
   const fail = (reason: string): ReservedResult => ({ ok: false, reason });
   const status = deps.status();
   if (status && recordingActive(status.recording.state)) return fail(tr("reservation.startReservedFail"));
-  await deps.commitDrafts();
+  let committed = await deps.commitDrafts();
   // 文字起こしの途中なら止める（後で続きから始められる）。
   const jobs = [status?.asr.jobId, ...deps.jobs()].filter((id): id is string => Boolean(id));
   for (const jobId of jobs) await deps.run({ type: "CancelJob", jobId });
@@ -130,6 +132,11 @@ export async function startReserved(deps: ReservedStart): Promise<ReservedResult
   }
   if (deps.trimmed()) await deps.run({ type: "TrimAudio", keep: null });
   await deps.waitFor(({ save }) => save.state !== "saving");
+  // 保存中・再認識中の発話には入れられない。どちらも終わったので、もう一度入れる。
+  // それでも入らなければ、新しい文書へ移ると打った文字が消えるので、始めない。
+  committed ||= await deps.commitDrafts();
+  if (!committed) return fail(tr("reservation.startReservedDrafts"));
+  if (deps.cancelled()) return { ok: false, cancelled: true };
   let rescued: string | null = null;
   let created = await deps.run({ type: "NewProject" });
   if (created.status === "rejected" && created.code === "UnsavedChanges") {
@@ -140,9 +147,11 @@ export async function startReserved(deps: ReservedStart): Promise<ReservedResult
         return fail(tr("reservation.startReservedFail2"));
       }
     }
+    if (deps.cancelled()) return { ok: false, cancelled: true };
     created = await deps.run({ type: "NewProject" });
   }
   if (created.status === "rejected") return fail(created.message);
+  if (deps.cancelled()) return { ok: false, cancelled: true };
   const started = await deps.run({ type: "StartRecording" });
   return started.status === "rejected" ? fail(started.message) : { ok: true, rescued };
 }

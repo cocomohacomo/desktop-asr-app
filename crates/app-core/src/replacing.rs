@@ -129,6 +129,8 @@ pub(crate) fn replace_with<E>(
         .map_err(|e| ReplaceError::Sync(e, temp.written()))?;
     let written = temp.written();
     std::fs::rename(&temp.path, path).map_err(ReplaceError::Replace)?;
+    // 電源が切れても、新しい名前が残るようにする。できない保存先でも、置き換えは済んでいる。
+    let _ = vdoc::sync_parent_dir(path);
     Ok(written)
 }
 

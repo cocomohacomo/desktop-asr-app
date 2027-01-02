@@ -5,8 +5,11 @@ import {
   graphemeOffsetFromCodeUnit,
   graphemeSlice,
   graphemes,
+  nextBoundary,
+  previousBoundary,
   textLines,
 } from "./textOffsets.ts";
+import { stepPoint } from "./useCrossSelection.ts";
 
 describe("grapheme-safe text offsets", () => {
   it("keeps combining marks, emoji modifiers, and ZWJ sequences intact", () => {
@@ -46,5 +49,27 @@ describe("textLines（複数行の貼り付け）", () => {
     expect(textLines("一\r\n\r\n　\n二\n")).toEqual(["一", "二"]);
     expect(textLines(" ")).toEqual([" "]);
     expect(textLines("\r\n")).toEqual([]);
+  });
+});
+
+describe("文字の境目", () => {
+  const text = "か\u3099👨‍👩‍👧x"; // か＋濁点、家族の絵文字、x
+  it("結合文字と絵文字の途中で止まらない", () => {
+    const stops = [0];
+    while (stops.at(-1)! < text.length) stops.push(nextBoundary(text, stops.at(-1)!));
+    expect(stops).toEqual([0, 2, text.length - 1, text.length]);
+    const back = [text.length];
+    while (back.at(-1)! > 0) back.push(previousBoundary(text, back.at(-1)!));
+    expect(back.reverse()).toEqual(stops);
+    expect(nextBoundary(text, 1)).toBe(2);
+    expect(previousBoundary(text, 1)).toBe(0);
+  });
+  it("発話の中と、隣の発話へ 1 文字ずつ動く", () => {
+    const nodes = ["あか\u3099", "👨‍👩‍👧い"].map((data) => ({ data, length: data.length })) as unknown as Text[];
+    const [a, b] = nodes as [Text, Text];
+    expect(stepPoint(nodes, { node: a, offset: 1 }, 1)).toEqual({ node: a, offset: 3 });
+    expect(stepPoint(nodes, { node: a, offset: 3 }, 1)).toEqual({ node: b, offset: b.length - 1 });
+    expect(stepPoint(nodes, { node: b, offset: 0 }, -1)).toEqual({ node: a, offset: 1 });
+    expect(stepPoint(nodes, { node: a, offset: 0 }, -1)).toBeNull();
   });
 });
