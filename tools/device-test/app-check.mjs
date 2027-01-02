@@ -4,6 +4,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 const [APP, ASR, WD, WAV, OLDVP, ONLY, FROM] = process.argv.slice(2), S = JSON.stringify, PORT = 9351, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (existsSync(WD)) throw new Error("作業フォルダーが既にある"); mkdirSync(WD, { recursive: true });
 if (FROM) for (const f of ["base.vdoc", "longbase.vdoc"]) copyFileSync(join(FROM, f), join(WD, f)); // 前の回の HOME で作った文書を使う
@@ -43,9 +44,9 @@ const spk = (d, s) => { const c = {}; for (const x of s.speakerSpans) c[x.speake
 const key2 = (d, i) => S(d.segments.filter((_, k) => k !== i).map((s) => [s.text, s.start, s.end, spk(d, s)])), full = (d) => S(d.segments.map((s) => [s.text, s.start, s.end, spk(d, s), s.heading, s.note, !!s.paragraph]));
 const ok = (v, what, extra = "") => { if (!v) throw new Error("NG " + what + " " + (typeof extra === "string" ? extra : S(extra))); console.log("    ok", what, typeof extra === "string" ? extra : S(extra)); };
 const saved = async () => until(async () => (await status()).save.state === "saved", 120000, "保存");
-async function launch(store, data = "data") {
+async function launch(store, data = "data", o = {}) { // o: { app, asr (false なら同梱のものを探させる), env, args }
   const D = join(WD, data); mkdirSync(D, { recursive: true }); mkdirSync(join(WD, "rec"), { recursive: true }); gone = false;
-  app = spawn(join(APP, "desktop-asr.exe"), [], { cwd: APP, stdio: "ignore", env: { ...process.env, SHERPA_EMBED_ASR_LIB: join(ASR, "sherpa_embed_asr.dll"), SHERPA_EMBED_ASR_ROOT: ASR, DESKTOP_ASR_DATA_DIR: D, DESKTOP_ASR_RECORDING_DIR: join(WD, "rec"), DESKTOP_ASR_VOICEPRINT_STORE: store ?? join(WD, "voiceprints.oed"), DESKTOP_ASR_PATH_PROMPT: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+  const home = o.app ?? APP; app = spawn(join(home, "desktop-asr.exe"), o.args ?? [], { cwd: home, stdio: "ignore", env: { ...process.env, ...(o.asr === false ? {} : { SHERPA_EMBED_ASR_LIB: join(ASR, "sherpa_embed_asr.dll"), SHERPA_EMBED_ASR_ROOT: ASR }), DESKTOP_ASR_DATA_DIR: D, DESKTOP_ASR_RECORDING_DIR: join(WD, "rec"), DESKTOP_ASR_VOICEPRINT_STORE: store ?? join(WD, "voiceprints.oed"), DESKTOP_ASR_PATH_PROMPT: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, ...o.env } });
   app.on("exit", () => { gone = true; });
   await until(async () => { const p = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((p) => p.type === "page" && p.url.startsWith("http://tauri.localhost")); if (!p) return false; const w = new WebSocket(p.webSocketDebuggerUrl); await new Promise((a, b) => { w.onopen = a; w.onerror = b; }); w.onmessage = (m) => { const d = JSON.parse(m.data); pend.get(d.id)?.(d); pend.delete(d.id); }; ws = w; return (await ev("document.documentElement.dataset.window ?? 'main'")) === "main"; }, 90000, "画面", 300);
   await until(() => ev("document.querySelectorAll('button').length>3"), 60000, "ボタン");
@@ -154,6 +155,7 @@ const tests = {
     const e = await doc(), sr = e.audio.sampleRate; await run({ type: "TrimAudio", keep: { start: 0, end: 10 * sr } }); await sleep(900); ok((await doc()).segments.length < e.segments.length || !!(await doc()).trim, "切り取り"); await run({ type: "Undo" }); await sleep(700); ok(full(await doc()) === b, "切り取りを元に戻す"); for (const f of ["mp3", "flac"]) { const o = join(WD, "x." + f); await run({ type: "ExportAudio", path: o, format: f }); await until(() => existsSync(o), 60000, "書き出し " + f); } ok(true, "MP3・FLAC の書き出し");
   },
 };
+if (process.env.EXTRA) Object.assign(tests, (await import(pathToFileURL(process.env.EXTRA))).default({ WD, S, ps, ev, send, until, sleep, btn, click, jsel, key, type, path, shot, run, st, status, doc, edit, notices, clearN, notice, idle, spk, full, ok, saved, launch, quit, fresh, caret, back, seg, app: () => app, gone: () => gone, importCard })); // 追加の試験 (release-check.mjs)
 const list = ONLY ? ONLY.split(",") : Object.keys(tests).filter((t) => t !== "OLDMAKE");
-for (const t of list) { console.log("==", t); try { if (!["OLDMAKE", "OLDVP", "HOME"].includes(t)) { if (gone) await launch(); base ??= join(WD, "base.vdoc"); } await tests[t](); res[t] = "PASS"; } catch (e) { res[t] = e.message; console.log("    " + e.message); await shot("NG-" + t); try { console.log("    知らせ", S((await notices()).slice(-4))); await key("Escape"); await key("Escape"); } catch {} } }
+for (const t of list) { console.log("==", t); try { if (!["OLDMAKE", "OLDVP", "HOME"].includes(t) && !tests[t].own) { if (gone) await launch(); } base ??= join(WD, "base.vdoc"); await tests[t](); res[t] = "PASS"; } catch (e) { res[t] = e.message; console.log("    " + e.message); await shot("NG-" + t); try { console.log("    知らせ", S((await notices()).slice(-4))); await key("Escape"); await key("Escape"); } catch {} } }
 console.log("結果", S(res, null, 1)); try { await quit(); } catch {} process.exit(Object.values(res).every((r) => r === "PASS") ? 0 : 1);
