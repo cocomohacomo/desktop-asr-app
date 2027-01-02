@@ -5544,3 +5544,53 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の8文書を全文確認:
 - **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchは残り文書を種別ごとに3-passし、source/test/configのpath coverage mappingを継続する。
 
 **結論:** Batch81の8文書を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし。Windows実機/CI/自動テストは今回実施していない。mainへのマージなし。
+
+## Batch 82: 旧UI設計・統合レビュー・配布変更・Pen.dev指示書の3-passレビュー（2027-01-02）
+
+### 対象
+baseline 8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232 の次の4文書を全文確認:
+- docs/distribution-refactor-2026-12-19.md（37行）
+- docs/editor-simplification-plan.md（308行）
+- docs/final-integration-review-2026-12-11.md（95行）
+- docs/pen-dev-ui-design-instructions.md（1,041行）
+- 関連実装・正本: basic-specification v3.14、ui-state-contract、implementation-roadmap、distribution、acceptance-ledger、現行UI/Backend/Tauri/Audio/Contract実装。既存Batchの照合結果を参照。今回は静的レビューのみ。
+
+### Pass 1: 要求・設計・作業完了証跡
+- distribution-refactorのVDoc Studio名称変更、portable data/WebView2、ASR不足案内、.vdoc関連付け、署名見送り、WSOLA倍速再生、Markdown export、offline helpの「実装済み/今回実装」項目を確認。実機で必要な関連付け・旧版からの設定/辞書/声紋移行・倍速音質確認は別項目として分離されている。
+- editor-simplification-planの3ペイン廃止、連続本文、話者段落、タイムライン、境界操作、ショートカット、検索、speaker rename、段階1〜9の実装記録、Core契約依頼§8を確認。§3.3冒頭の2026-12-26後発改訂（Enter=BreakParagraph、Escで編集内容を破棄しない）と、その直下に残る改訂前キー表（Enter確定/Esc破棄）を同じ節内の履歴として識別。
+- final-integration-reviewの対象SHA 6d69046/PR #28〜31、CI結果、連続本文編集・speaker CRUD・device selection・ASR mode/language・import preflightの当時の未完了判定を確認。CI GreenとWindows hardware acceptance未実施が分離されている。
+- pen-dev instructions全15節・主要APP/FLOW/STEP/acceptance criteriaを確認。v3.13/3-pane/右ASR pane/Enter確定Esc破棄は当時のdesign instructionで、冒頭に「完了済みの作業指示」「現行正本はbasic-spec v3.14とui-state-contract」と明記される。デザインファイルの作成指示と実機/アクセシビリティの実測は分離されている。
+
+### Pass 2: 現行コード・仕様・後続Batchとの整合
+- distribution-refactorはBatch74 distribution plan、Batch71 release/package workflow、Batch80 ASR bundle確認と照合。名称変更で変えた表示と変えない内部識別子の方針は、当時の配布計画と矛盾しない。.vdoc関連付け/二重起動受け渡しは既存launch_files実装レビューの対象で、旧レビューのREV5-003を現行欠陥として再掲しない。WSOLA速度変更は旧REV5-001/002のCI済み是正履歴であり、現行P2/P3一覧に重複させない。実機の関連付け/upgrade/音質確認は依然として実施証跡が必要。
+- editor-simplification-planの段階実装記録は現行Segment DOM editor、Timeline、LeaderLines、cross-selection、shortcut/command menuの既存コードレビュー結果と照合。§3.3の古いキー表は直前の明示改訂によりhistoricalと解釈し、現行動作の仕様として扱わない。P3-093（roadmap/code-plan側のEnter/Esc記載）と同種の履歴残存だが、この文書は改訂前記録と明記しているため、現行契約違反として新規起票しない。
+- editor planの§2.3 chunkLoop未対応時のdisabled/準備中表示と、§8-1でCore契約追加を要求した記録を、現行PlaybackMode/contract実装のレビュー済み結果と照合。後続実装の有無をこの古い計画だけから判断しない。§8-2は「隣り合う2発話境界を一操作で動かす」形へ仕様変更済みと文書内に追記されているため、旧MoveSegmentBoundary案を現行要求として扱わない。
+- final-integration-reviewのUX-04/05/06/07/08未完了は2026-12-11の基点に限定。後続実装で連続本文UI、speaker CRUD、device selection、ASR settings、import preflightの進捗があるため、古い未完了表を現行未実装と誤認しない。現在の残課題は既存RES/acceptance ledgerへ集約し、過去スナップショットを二重計上しない。
+- pen.dev指示書はv3.13/旧3-pane/波形/ASR右pane/Enter-Esc仕様を基準とする歴史資料であり、v3.14 basic specification、ui-state-contract、後続editor simplification planに優先しない。指示書自体がこの優先順位と現行正本を冒頭に明記する。デザイン上の3ペイン案が現行UIと異なることは、設計の時系列差であって現行コードのバグとはしない。
+- 新規P0/P1/P2/P3は確認しなかった。既存RES-P3-090（CodeMirror/editor architecture documentation drift）・RES-P3-093（roadmap Enter/Esc mismatch）およびUI/Timeline既存指摘に統合できる重複を除外。
+
+### Pass 3: adversarial / false-positive / acceptance boundary
+- 「実装済み」「CI済み」は各文書に記録された当時の対象SHA・テスト条件に限定。distribution-refactorの倍速テストは合成220Hz/速度比条件であり、実会話の音質やWindows実機の聴感受入を保証しない。関連付けと設定移行も実機試験予定として残る。
+- editor-simplification-planの「済」は段階ごとの2026-12-16時点の実装メモ。現在の全操作・全状態が受入済みという意味ではない。本文中の「現行」表記は作成当時の現行を指し、後発の2026-12-26改訂注記・basic-spec v3.14・ui-state-contractに従う。
+- final-integration-reviewのCI run成功は対象main SHA 6d69046のGitHub Actions記録であり、baseline 8e9ba8eやreview branchのCI成功へ転用しない。実機受入をCI Greenから推定しない。
+- pen.dev指示書はデザイン指示であり、Penファイルが存在すること、画面が設計どおりであること、実装がその設計に準拠すること、アクセシビリティ試験を通過したことの証明ではない。デザイン成果物の視覚的・レイヤー単位検査は別途必要。
+- pen.dev文書のv3.13仕様、UIレイアウト、Enter/Esc等は歴史的仕様として明記されているため、誤った現行記述としてP3を増やさない。design/README等で歴史的ファイルの現行適用範囲を再整理する場合は、既存のdesign coverage taskとして扱う。
+- false-positive排除後、新規P0/P1/P2/P3なし。
+
+### Batch 82 判定
+| 文書 | 判定 | 残作業 |
+|---|---|---|
+| distribution-refactor | 37行3-pass | .vdoc関連付け/旧設定移行/倍速音質の実機受入 |
+| editor-simplification-plan | 308行3-pass | 現行契約との差分は基本仕様/既存RESを正本として追跡 |
+| final-integration-review | 95行3-pass | 旧CI/UX未完了記録は当時の証跡として保持 |
+| pen.dev UI instructions | 1,041行3-pass | design資産の視覚・レイヤー検査は別途 |
+| 新規指摘 | なし | 既存RES/acceptance項目へ統合 |
+
+### Phase 0 ファイル台帳（更新）
+- Baseline tree 8e9ba8e...: 947 tracked blobs、tree truncated=false。docs/97ファイル（Markdown 80、その他17）。
+- Batch82で上記4文書をファイル単位で3-pass確認。前回までの62件に加算し、**docs確認済み66/97、残り31ファイル**。残りにはMarkdown文書とPOC JSON/UI比較画像など非Markdown資産を含む。
+- design/6件のうち本文3件の既存確認と、pen.dev指示書の文書レビューを完了。Pen 2資産の全画面/全レイヤー・視覚内容・参照asset・出典の検査、assets/.gitkeepの台帳処理は未完了。
+- 947-path全体のファイル単位coverage mappingは未完。apps/desktop、crates、packages、tools、.github、locales、rootのソース/テスト/設定/fixture/生成物について、過去Batchのレビュー証跡と各パスの1:1対応を引き続き行う。
+- **未検査領域はまだゼロではない。全コードレビュー完了とは報告しない。** 次Batchでは残りの過去レビュー/実装計画/受入/故障注入文書をさらに分割し、同時にsource/test/configのpath coverage mappingを継続する。
+
+**結論:** Batch82の4文書（計1,481行）を3-pass静的レビュー。新規P0/P1/P2/P3なし。コード変更なし。テスト/CI/実機は今回実施していない。mainへのマージなし。
