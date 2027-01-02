@@ -6006,3 +6006,11 @@ baseline `8e9ba8ea7b9f7349c73a35de3fdfe3db30af0232` の以下3文書を確認:
 - **未検査領域は残存。全コードレビュー完了とは報告しない。** 次BatchではRust/TypeScriptの実装ファイルをpath単位で選び、関連テストも同じ3-pass対象として明示する。コードとテストの組を優先し、基準blob SHAと対象範囲を記録する。
 
 **結論:** Batch90は5 workflow/config filesを3-pass静的レビュー。新規P0/P1/P2なし、新規P3-103。コード修正なし、workflow実行なし、テスト/CI/実機再実行なし、mainマージなし。
+
+
+### Batch 90追記: 947-path対象欄の再照合（旧暫定カウント訂正）
+- Batch 89以前の「128 unique paths」「docs 56/97」「非docs未照合754」およびBatch90本文の「最大133」「754から5減」は、過去Batch対象欄の全件再照合前の暫定値であり、正規化後のcoverage値としては使用しない。
+- baseline recursive tree（947 blobs、docs 97 / non-docs 850、truncated=false）に対し、全Batchの「### 対象」節からbaseline treeの実在pathを完全path境界で照合した結果、**426 unique paths**が明示的対象に一致。内訳はdocs **70/97**、non-docs **356/850**。未照合はdocs **27**、non-docs **494**。
+- これは計画書の対象節にパス名が現れることの機械的照合であり、3-pass証跡の品質・対象範囲の十分性を自動保証するものではない。個別Batchにおける対象SHA、全文/範囲、3-pass記録を引き続き確認する。曖昧なディレクトリ名・glob・文中の参照だけではcoverageへ算入しない運用を維持する。
+- Batch90の5 workflow/config pathsは上記426 pathsに含まれている。今回の追加で新規unique pathが5増えたと単純加算しない。
+- 旧カウントを使った過去のBatch報告は当時の保守的な進捗報告として保持するが、今後の全体進捗・完了判定は本追記の再照合値を基準にする。未検査/未証跡領域はなお521 paths（docs 27 + non-docs 494）相当残る。さらに対象範囲/3-pass記録の妥当性確認も必要であり、全域完了ではない。
